@@ -1,4 +1,4 @@
-![Kaman AI Translator v3.2.3 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
+![Kaman AI Translator v3.3.0 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
 
 ### 🌐 Telegram: [@mohaka_programmer](https://t.me/mohaka_programmer)
 
@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/platform-Windows-0078D6?logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/python-3.11%2B-orange?logo=python" alt="Python">
   <img src="https://img.shields.io/badge/UI-PyQt6%20·%20FA%2FEN-3b82f6" alt="UI: PyQt6, Persian/English">
-  <img src="https://img.shields.io/badge/tests-365%20offline%20checks-brightgreen" alt="365 offline tests">
+  <img src="https://img.shields.io/badge/tests-422%20offline%20checks-brightgreen" alt="422 offline tests">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
 </p>
 
@@ -191,7 +191,7 @@ smart chunking (paragraph boundaries, configurable budget)
    │             + book structure template   (headings & recurring labels)
    │             + completeness rules        (never omit / never summarize)
    ▼
-provider (Gemini or any OpenAI-compatible server)
+provider (Gemini, Anthropic Claude, or any OpenAI-compatible server)
    │  JSON-safe parsing with raw-JSON fallback
    ▼
 optional QC pass — translation compared against the source & corrected
@@ -220,7 +220,7 @@ The UI runs on `QThread` workers — translation, structure analysis and exports
 
 ### Option A — Windows executable (recommended)
 
-Download `kaman-ai-translator-3.2.3-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
+Download `kaman-ai-translator-3.3.0-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
 
 ### Option B — Run from source
 
@@ -235,7 +235,7 @@ python translator_app_v3.py
 
 ## Quick start
 
-1. **⚙️ Settings** → pick the engine (Gemini or OpenAI-compatible), paste your API key, optionally set the model name (blank uses Gemini's default or discovers a server model - see **Automatic model selection**), then press **Test connection**.
+1. **⚙️ Settings** → pick the engine (Gemini, Anthropic Claude, or OpenAI-compatible), paste your API key, optionally set the model name (blank uses Gemini's default, Claude's default `claude-sonnet-5-5`, or discovers a server model - see **Automatic model selection**), then press **Test connection**.
 2. **📂 Open book (PDF / EPUB)** → open your book.
 3. **Single page:** *Translate this page* · **Whole book:** *Translate the whole book* and in the dialog:
    - choose the page range,
@@ -256,14 +256,24 @@ The Gemini engine needs a free Google AI Studio key - no card required:
 
 Google AI Studio is available only in supported regions. If the page does not open or reports that the service is unavailable in your region, connect from a supported region first - the app needs the same route every time it calls the Gemini API.
 
+### Getting an Anthropic API key
+
+The Anthropic engine needs an Anthropic API key (a paid API - see the cost estimate in **Settings** before a long translation):
+
+1. Open [console.anthropic.com](https://console.anthropic.com) and sign in.
+2. Choose **API keys** -> **Create key**, and copy the key.
+3. In the app: **Settings -> Anthropic Claude**, paste the key, keep the default model `claude-sonnet-5-5` (or set your own), and press **Test connection**.
+
+If you do not want to call Anthropic directly, the Anthropic engine also offers a **Custom Base URL** for an Anthropic-compatible gateway: pick it in Settings and enter the gateway address. Before a long Claude translation starts, the app shows a rough cost estimate and asks for confirmation when it reaches $1 or more.
+
 ---
 
 ## Settings reference
 
 | Setting | Description |
 |---|---|
-| Engine | Google Gemini, or any OpenAI-compatible server (local or cloud). |
-| Base URL | OpenAI-compatible endpoint, or an optional Gemini-native API gateway URL for Gemini. |
+| Engine | Google Gemini, Anthropic Claude, or any OpenAI-compatible server (local or cloud). |
+| Base URL | OpenAI-compatible endpoint, an optional Gemini-native API gateway URL for Gemini, or the Anthropic server choice (Anthropic default / Custom Base URL). |
 | Gemini proxy | Optional HTTP(S) network proxy for Gemini (for example `http://127.0.0.1:7890`). If blank, the SDK uses the system `HTTPS_PROXY` setting. |
 | Model | Model name, e.g. `gemini-3.8-flash` or a local model id. Leave blank for Gemini's default, or for automatic discovery from an OpenAI-compatible server (see **Automatic model selection**: capability metadata decides when a server sends it; metadata-less local servers keep the first advertised model). |
 | API Key | Stored encrypted with Windows DPAPI; masked in the UI. |
@@ -294,7 +304,7 @@ pyinstaller --noconfirm --clean --onefile --windowed `
   --add-data "icon.png;." `
   --collect-data google.genai `
   --collect-all pydantic --collect-all pydantic_core `
-  --name kaman-ai-translator-3.2.3 `
+  --name kaman-ai-translator-3.3.0 `
   translator_app_v3.py
 ```
 

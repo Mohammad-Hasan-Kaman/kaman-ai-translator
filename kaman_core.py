@@ -25,7 +25,7 @@ from collections import Counter
 import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی است و هشدار می‌دهد)
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.2.3"
+APP_VERSION = "3.3.0"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
