@@ -99,9 +99,11 @@ Translating a 300-page book with a chat window does not work: context windows ar
 
 ### 3. Engines & providers
 
-- **Google Gemini** (official SDK), or **any OpenAI-compatible endpoint** — Ollama / LM Studio / llama.cpp locally, or cloud aggregators.
+- **Google Gemini** (official SDK), **Anthropic Claude** (native Messages API), or **any OpenAI-compatible endpoint** — Ollama / LM Studio / llama.cpp locally, or cloud aggregators.
 - **Per-engine memory:** each engine keeps its own base URL, API key and model — switching engines never leaks one engine's values into the other, and switching back restores yours.
 - Built-in **Test connection** with a clear success/failure report; for OpenAI-compatible servers it also verifies structured (JSON) output and warns about small local context windows.
+- **Claude cost estimate:** Claude is a paid API, so before a long translation starts with the Anthropic engine the app shows a rough token and USD estimate (from Anthropic's published per-token prices) and asks for confirmation when the estimate reaches $1 or more. Small translations start without the prompt, and the choice is never blocked.
+- **Anthropic Base URL:** the Anthropic engine offers a server choice in Settings: "Anthropic (default)" for the direct endpoint, or "Custom Base URL" for an Anthropic-compatible gateway if you do not want to call Anthropic directly. The address field is editable only when Custom is selected.
 - Automatic **retry** on transient failures and quota detection with a safe pause.
 
 > **A note on output quality.** This app sends your text to the provider and model **you** configure, and returns what that model produces. Translation quality, completeness and accuracy therefore depend on the provider and model you choose, on their current load, and on your plan's limits: an overloaded, rate-limited or entry-level model can produce weaker, incomplete or occasionally incorrect output, and when the selected model is unavailable a fallback model may answer in its place - the **Test connection** report tells you which model actually responded. If a translation looks off, check the provider and model first, or switch to a stronger model, and always review important translations before relying on them. This is a property of the AI service you connect to, not of the app itself.

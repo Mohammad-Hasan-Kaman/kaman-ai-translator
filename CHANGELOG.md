@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Anthropic Claude as a third translation engine (native Messages API, no extra dependency): enter an Anthropic API key and a Claude model ID in Settings (default `claude-sonnet-5-5`). It has its own per-engine memory for key and model, like the other engines, and Test connection works the same way.
+- Configurable Base URL for the Anthropic engine: Settings offers a server choice for Claude — "Anthropic (default)" for the direct endpoint, or "Custom Base URL" for an Anthropic-compatible gateway if you do not want to call Anthropic directly. The address field is editable only in Custom mode; the choice and the custom address are stored per engine, validated, and used for the `/v1/messages` call.
+- Cost estimate for Claude: before a long translation starts with the Anthropic engine, the app shows a rough token and USD estimate (from Anthropic's published per-token prices) and asks for confirmation when the estimate reaches $1 or more. Small translations start without the prompt.
+
 ## [3.2.3] - 2026-11-12
 
 ### Fixed

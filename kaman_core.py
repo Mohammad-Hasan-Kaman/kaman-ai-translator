@@ -4,7 +4,7 @@ kaman_core — هستهٔ منطقی kaman ai translator نسخهٔ ۳ (بدون
 
 شامل: پیکربندی + رمزنگاری کلید API (DPAPI ویندوز)، پرامپت‌های دوطرفه،
 تکه‌تکه‌سازی خودکار، کنترل هوشمند کانتکست، تحلیل ساختار کتاب،
-موتورهای ترجمه (Google Gemini و سازگار با OpenAI/لوکال)، QC،
+موتورهای ترجمه (Google Gemini، سازگار با OpenAI/لوکال و Anthropic Claude)، QC،
 ذخیرهٔ وضعیت کار (Job) و خروجی کامل کتاب (Markdown/HTML).
 """
 
@@ -26,6 +26,31 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 
 APP_NAME = "kaman-ai-translator"
 APP_VERSION = "3.2.3"
+
+# Anthropic (Claude), a secondary adapter over the native Messages API.
+# Prices are USD per million tokens, from the Anthropic models overview
+# (docs.anthropic.com/en/docs/about-claude/models/overview), checked
+# 2026-12-02. Prices change over time; the estimate is rough, never a bill.
+ANTHROPIC_API_BASE_URL = "https://api.anthropic.com"
+ANTHROPIC_API_VERSION = "2023-06-01"
+ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-5-5"
+ANTHROPIC_DEFAULT_MAX_TOKENS = 8192
+ANTHROPIC_PRICES_AS_OF = "2026-12-02"
+ANTHROPIC_PRICES_PER_MTOK = {
+    "claude-opus-5-5": (4.00, 20.00),
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-fable-5-2": (8.00, 40.00),
+    "claude-opus-5": (5.00, 25.00),
+    "claude-sonnet-5": (2.00, 10.00),
+    "claude-sonnet-4.5": (3.00, 15.00),
+    "claude-haiku-4.5": (1.00, 5.00),
+    "claude-opus-4.5": (5.00, 25.00),
+    "claude-opus-4.1": (15.00, 75.00),
+    "claude-opus-4": (15.00, 75.00),
+}
+# A scanned page carries no text; one page image is roughly 1,600 input tokens.
+ANTHROPIC_SCANNED_PAGE_TOKENS = 1600
 
 # --------------------------------------------------------------------------
 # خطاهای قابل تشخیص
@@ -113,6 +138,16 @@ _MSGS = {
         "gemini_error": "خطای API جمینای: {detail}",
         "gemini_recitation": "مدل به دلیل گارد کپی‌رایت (finish_reason=RECITATION) پاسخی برنگرداند. این بخش برای بازبینی دستی علامت‌گذاری شد.",
         "gemini_no_response": "پاسخی از سرور جمینای دریافت نشد.",
+        "anthropic_key_empty": "کلید API آنتروپیک تنظیم نشده است. از دکمهٔ «تنظیمات» آن را وارد کنید.",
+        "anthropic_key_missing": "کلید API آنتروپیک تنظیم نشده است.",
+        "anthropic_key_error": "کلید Anthropic معتبر نیست. کلید را بررسی کنید.",
+        "anthropic_model_error": "مدل Claude «{model}» در دسترس این کلید نیست یا شناسهٔ آن معتبر نیست. شناسهٔ مدل را بررسی کنید.",
+        "anthropic_http_error": "درخواست Anthropic با خطای دسترسی/API ({code}) رد شد. کلید و دسترسی API را بررسی کنید. جزئیات: {detail}",
+        "anthropic_api_error": "خطای API آنتروپیک ({code}): {detail}",
+        "anthropic_network_error": "ارتباط با Anthropic برقرار نشد یا بیش از حد طول کشید. اینترنت و دسترسی شبکه را بررسی کنید. جزئیات: {detail}",
+        "anthropic_quota": "سهمیه یا محدودیت نرخ Anthropic پر شد (خطای 429). کمی بعد دوباره ادامه دهید.",
+        "anthropic_base_url_empty": "آدرس سرور Anthropic (Base URL) خالی است.",
+        "anthropic_base_url_invalid": "آدرس سرور Anthropic معتبر نیست. یک آدرس http یا https کامل وارد کنید.",
         "server_quota": "سرور درخواست‌ها را محدود کرد (429):\n{detail}",
         "server_http_error": "خطای HTTP {code} از سرور:\n{detail}",
         "server_connect_failed": "اتصال به سرور برقرار نشد ({url}):\n{detail}",
@@ -175,6 +210,16 @@ _MSGS = {
         "gemini_error": "Gemini API error: {detail}",
         "gemini_recitation": "The model returned no text because of the copyright guard (finish_reason=RECITATION). This section was marked for manual review.",
         "gemini_no_response": "No response was received from the Gemini server.",
+        "anthropic_key_empty": "The Anthropic API key is not set. Enter it from the Settings button.",
+        "anthropic_key_missing": "The Anthropic API key is not set.",
+        "anthropic_key_error": "The Anthropic API key is invalid. Check the key.",
+        "anthropic_model_error": "Claude model '{model}' is unavailable to this key or the model ID is invalid. Check its ID.",
+        "anthropic_http_error": "The Anthropic request was rejected ({code}). Check the API key and API access. Details: {detail}",
+        "anthropic_api_error": "Anthropic API error ({code}): {detail}",
+        "anthropic_network_error": "Could not reach Anthropic before the request timed out. Check your internet connection and network access. Details: {detail}",
+        "anthropic_quota": "Anthropic quota or rate limit reached (error 429). Wait a bit, then resume.",
+        "anthropic_base_url_empty": "The Anthropic server address (Base URL) is empty.",
+        "anthropic_base_url_invalid": "The Anthropic server address is not valid. Enter a full http or https address.",
         "server_quota": "The server rate-limited the requests (429):\n{detail}",
         "server_http_error": "HTTP {code} error from the server:\n{detail}",
         "server_connect_failed": "Could not connect to the server ({url}):\n{detail}",
@@ -199,7 +244,8 @@ def msg(key, **kwargs):
 
 CONFIG_DEFAULTS = {
     "api_key": "",
-    "provider": "gemini",                 # gemini | openai
+    "provider": "gemini",                 # gemini | openai | anthropic
+    "anthropic_base_mode": "default",      # default | custom — سرور Anthropic یا آدرس دلخواه
     "base_url": "http://localhost:11434/v1",
     "gemini_proxy": "",
     "gemini_endpoint_version": 1,
@@ -344,6 +390,12 @@ def default_profiles():
             "base_url": "http://localhost:11434/v1",
             "model": "",
         },
+        "anthropic": {
+            "api_key": "",
+            "base_url": ANTHROPIC_API_BASE_URL,
+            "base_mode": "default",  # default | custom
+            "model": ANTHROPIC_DEFAULT_MODEL,
+        },
     }
 
 
@@ -363,6 +415,8 @@ def _sync_active_profile(cfg):
     slot["model"] = cfg.get("model", "")
     if provider == "gemini":
         slot["proxy"] = cfg.get("gemini_proxy", "")
+    if provider == "anthropic":
+        slot["base_mode"] = cfg.get("anthropic_base_mode", "default")
     return cfg
 
 
@@ -381,6 +435,8 @@ def switch_provider(cfg, new_provider):
     cfg["base_url"] = slot.get("base_url", "")
     cfg["model"] = slot.get("model", "")
     cfg["gemini_proxy"] = slot.get("proxy", "") if new_provider == "gemini" else cfg.get("gemini_proxy", "")
+    if new_provider == "anthropic":
+        cfg["anthropic_base_mode"] = slot.get("base_mode", "default")
     return cfg
 
 
@@ -391,7 +447,7 @@ def _ensure_profiles(cfg, stored_profiles=None):
     if isinstance(stored_profiles, dict):
         for name, slot in stored_profiles.items():
             if name in profiles and isinstance(slot, dict):
-                for key in ("api_key", "base_url", "model", "proxy"):
+                for key in ("api_key", "base_url", "model", "proxy", "base_mode"):
                     if key in slot:
                         profiles[name][key] = slot[key]
     gemini_stored = stored_profiles.get("gemini", {}) if isinstance(stored_profiles, dict) else {}
@@ -419,6 +475,42 @@ def _ensure_profiles(cfg, stored_profiles=None):
         and (cfg.get("base_url") or "").rstrip("/") == "http://localhost:11434/v1"
     ):
         cfg["base_url"] = ""
+    # Anthropic base URL: configs saved before the field existed carry a
+    # blank base URL, and a raw config may still carry the OpenAI loopback
+    # default in the flat field. Either way the direct Anthropic endpoint
+    # is the default; a stored custom gateway address is kept as-is.
+    anthropic = profiles["anthropic"]
+    if (anthropic.get("base_url") or "").strip().rstrip("/") in (
+        "", "http://localhost:11434/v1"
+    ):
+        anthropic["base_url"] = ANTHROPIC_API_BASE_URL
+    if (
+        cfg.get("provider", "gemini") == "anthropic"
+        and (cfg.get("base_url") or "").strip().rstrip("/") in (
+            "", "http://localhost:11434/v1"
+        )
+    ):
+        cfg["base_url"] = ANTHROPIC_API_BASE_URL
+    # Base URL mode: configs saved before the dropdown existed carry no
+    # mode; derive it from the stored address — a custom gateway address
+    # means custom, anything else means the direct Anthropic endpoint.
+    # (default_profiles already fills "default", so check the stored slot,
+    # not the merged value.)
+    stored_anthropic = (
+        stored_profiles.get("anthropic", {})
+        if isinstance(stored_profiles, dict) else {}
+    )
+    if not isinstance(stored_anthropic, dict):
+        stored_anthropic = {}
+    if "base_mode" not in stored_anthropic:
+        anthropic["base_mode"] = (
+            "custom"
+            if anthropic.get("base_url", "").rstrip("/") not in (
+                "", ANTHROPIC_API_BASE_URL)
+            else "default"
+        )
+    if cfg.get("provider", "gemini") == "anthropic":
+        cfg["anthropic_base_mode"] = anthropic["base_mode"]
     if gemini.get("model") in (None, "", "gemini-2.5-flash"):
         gemini["model"] = "gemini-3.8-flash"
     if cfg.get("provider", "gemini") == "gemini" and cfg.get("model") in (
@@ -524,6 +616,19 @@ def validate_config(cfg):
     if provider == "openai":
         if not (cfg.get("base_url") or "").strip():
             return msg("base_url_empty")
+        return None
+    if provider == "anthropic":
+        if not (cfg.get("api_key") or "").strip():
+            return msg("anthropic_key_empty")
+        if cfg.get("anthropic_base_mode", "default") == "default":
+            # Direct Anthropic endpoint; no address to validate.
+            return None
+        base_url = (cfg.get("base_url") or "").strip()
+        if not base_url:
+            return msg("anthropic_base_url_empty")
+        parsed = urllib.parse.urlparse(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return msg("anthropic_base_url_invalid")
         return None
     if not (cfg.get("api_key") or "").strip():
         return msg("gemini_key_empty")
@@ -1658,6 +1763,182 @@ class OpenAICompatEngine(BaseEngine):
         return True, message
 
 
+class AnthropicEngine(BaseEngine):
+    """Claude over the native Anthropic Messages API (no extra dependency).
+
+    Same generate() contract as the other engines: returns the model reply
+    as text (a JSON string when json_mode is on). Anthropic has no
+    response_format flag, so JSON is requested in the system instruction;
+    the translation prompts already demand a JSON object. max_tokens is
+    mandatory in this API, so a default is always sent.
+    """
+
+    provider = "anthropic"
+
+    def __init__(self, api_key, model, temperature=0.1,
+                 max_tokens=ANTHROPIC_DEFAULT_MAX_TOKENS, base_url=""):
+        self.api_key = api_key or ""
+        self.model = model or ANTHROPIC_DEFAULT_MODEL
+        self.temperature = float(temperature)
+        self.max_tokens = int(max_tokens) if max_tokens else ANTHROPIC_DEFAULT_MAX_TOKENS
+        self.base_url = (base_url or ANTHROPIC_API_BASE_URL).rstrip("/")
+
+    def _post(self, payload, timeout=600):
+        url = f"{self.base_url}/v1/messages"
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "x-api-key": self.api_key,
+                "anthropic-version": ANTHROPIC_API_VERSION,
+            },
+            method="POST",
+        )
+        delay = 2
+        last_error = None
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", "replace")[:300]
+                except Exception:
+                    pass
+                if exc.code in (401, 403):
+                    raise TranslationError(msg("anthropic_key_error")) from exc
+                if exc.code == 404:
+                    raise TranslationError(
+                        msg("anthropic_model_error", model=self.model)
+                    ) from exc
+                if exc.code == 429 and attempt == 3:
+                    raise QuotaExhaustedError(msg("anthropic_quota")) from exc
+                if exc.code in (429, 500, 502, 503) and attempt < 3:
+                    time.sleep(delay)
+                    delay *= 2
+                    last_error = exc
+                    continue
+                raise TranslationError(
+                    msg("anthropic_http_error", code=exc.code, detail=body)
+                ) from exc
+            except urllib.error.URLError as exc:
+                last_error = exc
+                if attempt < 3:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise TranslationError(
+                    msg("anthropic_network_error", detail=exc.reason)
+                ) from exc
+            except TimeoutError as exc:
+                last_error = exc
+                if attempt < 3:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise TranslationError(msg("server_timeout")) from exc
+        raise TranslationError(msg("anthropic_network_error", detail=last_error))
+
+    @staticmethod
+    def _extract_text(resp):
+        parts = []
+        content = resp.get("content") if isinstance(resp, dict) else None
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text = block.get("text") or ""
+                    if text.strip():
+                        parts.append(text)
+        return "\n".join(parts).strip()
+
+    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+        if json_mode and system:
+            system = system + "\nReturn only valid JSON, nothing else."
+        user_content = [{"type": "text", "text": prompt}]
+        if image_png:
+            user_content.append({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": base64.b64encode(image_png).decode("ascii"),
+                },
+            })
+        payload = {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "messages": [{"role": "user", "content": user_content}],
+        }
+        if system:
+            payload["system"] = system
+        resp = self._post(payload)
+        text = self._extract_text(resp)
+        if not text:
+            raise TranslationError(msg("empty_response"))
+        if (resp.get("stop_reason") or "") == "max_tokens":
+            raise TranslationError(msg("truncated_error"))
+        return text
+
+
+def estimate_anthropic_cost(model, total_chars, non_ascii_chars=0, scanned_pages=0):
+    """Rough token and USD estimate for translating text with Claude.
+
+    The token math is a heuristic, not a count: Latin text runs about 4
+    characters per token, Persian/Arabic script about 2, and one scanned
+    page image about 1,600 input tokens. Output is assumed to be about as
+    long as the input. Prices are the per-million-token rates in
+    ANTHROPIC_PRICES_PER_MTOK (checked ANTHROPIC_PRICES_AS_OF); a model
+    missing from that table is estimated at Sonnet rates and flagged.
+    """
+    model = (model or "").strip() or ANTHROPIC_DEFAULT_MODEL
+    prices = ANTHROPIC_PRICES_PER_MTOK.get(model)
+    known_model = prices is not None
+    if prices is None:
+        prices = ANTHROPIC_PRICES_PER_MTOK[ANTHROPIC_DEFAULT_MODEL]
+    ascii_chars = max(0, int(total_chars) - int(non_ascii_chars))
+    input_tokens = (
+        ascii_chars / 4.0
+        + int(non_ascii_chars) / 2.0
+        + int(scanned_pages) * ANTHROPIC_SCANNED_PAGE_TOKENS
+    )
+    output_tokens = input_tokens
+    usd = (input_tokens * prices[0] + output_tokens * prices[1]) / 1_000_000
+    return {
+        "model": model,
+        "known_model": known_model,
+        "input_tokens": int(round(input_tokens)),
+        "output_tokens": int(round(output_tokens)),
+        "usd": round(usd, 2),
+        "prices_as_of": ANTHROPIC_PRICES_AS_OF,
+    }
+
+
+def estimate_anthropic_cost_for_pages(doc, model, start=0, end=None):
+    """Rough Claude cost estimate for translating pages [start, end)."""
+    total = doc.page_count
+    end = total if end is None else min(int(end), total)
+    start = max(0, int(start))
+    chars = 0
+    non_ascii = 0
+    scanned = 0
+    for index in range(start, end):
+        page = doc.load_page(index)
+        text = extract_page_text(page)
+        chars += len(text)
+        non_ascii += sum(1 for ch in text if ord(ch) > 127)
+        if not text.strip() and _page_has_embedded_images(page):
+            scanned += 1
+    estimate = estimate_anthropic_cost(model, chars, non_ascii, scanned)
+    estimate["pages"] = end - start
+    estimate["chars"] = chars
+    estimate["scanned_pages"] = scanned
+    return estimate
+
+
 def make_engine(cfg):
     provider = cfg.get("provider", "gemini")
     if provider == "openai":
@@ -1666,6 +1947,29 @@ def make_engine(cfg):
             cfg.get("api_key", ""),
             cfg.get("model", ""),
             cfg.get("temperature", 0.1),
+        )
+    if provider == "anthropic":
+        key = (cfg.get("api_key") or "").strip()
+        if not key:
+            raise TranslationError(msg("anthropic_key_missing"))
+        model = (cfg.get("model") or "").strip()
+        if not model or model == CONFIG_DEFAULTS["model"]:
+            # A raw config carries the Gemini default model; that is not a
+            # Claude model ID, so the Anthropic default applies instead.
+            model = ANTHROPIC_DEFAULT_MODEL
+        if cfg.get("anthropic_base_mode", "default") == "default":
+            # Direct Anthropic endpoint, whatever the stored address says.
+            base_url = ANTHROPIC_API_BASE_URL
+        else:
+            base_url = (cfg.get("base_url") or "").strip()
+            if base_url.rstrip("/") == "http://localhost:11434/v1":
+                # The OpenAI default endpoint must never become the Anthropic one.
+                base_url = ""
+        return AnthropicEngine(
+            key,
+            model,
+            cfg.get("temperature", 0.1),
+            base_url=base_url,
         )
     key = (cfg.get("api_key") or "").strip()
     if not key:

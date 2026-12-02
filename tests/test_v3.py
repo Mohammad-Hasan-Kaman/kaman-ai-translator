@@ -433,6 +433,382 @@ try:
 except k.TranslationError:
     check("make_engine no key raises", True)
 
+print("== J2. موتور Anthropic Claude (سرور محلی شبیه‌سازی‌شده) ==")
+
+def _hdr(headers, name):
+    for key, value in headers.items():
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+class AnthropicMockHandler(BaseHTTPRequestHandler):
+    received = []
+    mode = "ok"  # ok | max_tokens | unauthorized | rate_limited
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        payload = json.loads(self.rfile.read(n))
+        AnthropicMockHandler.received.append((self.path, dict(self.headers), payload))
+        if AnthropicMockHandler.mode == "unauthorized":
+            err = b'{"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}'
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(err)))
+            self.end_headers()
+            self.wfile.write(err)
+            return
+        if AnthropicMockHandler.mode == "rate_limited":
+            err = b'{"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}}'
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(err)))
+            self.end_headers()
+            self.wfile.write(err)
+            return
+        stop = "max_tokens" if AnthropicMockHandler.mode == "max_tokens" else "end_turn"
+        body = json.dumps({
+            "content": [{"type": "text", "text": json.dumps({"body_text": "پاسخ کلود"})}],
+            "stop_reason": stop,
+            "usage": {"input_tokens": 120, "output_tokens": 90},
+        }).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+server2 = ThreadingHTTPServer(("127.0.0.1", 0), AnthropicMockHandler)
+port2 = server2.server_address[1]
+threading.Thread(target=server2.serve_forever, daemon=True).start()
+
+aeng = k.AnthropicEngine("sk-ant-test", "claude-sonnet-5-5",
+                         base_url=f"http://127.0.0.1:{port2}")
+aout = aeng.generate("سلام", system="SYS")
+aparsed = json.loads(aout) if aout.strip().startswith("{") else {}
+check("anthropic engine returns content", aparsed.get("body_text") == "پاسخ کلود", aout[:80])
+apath, aheaders, apayload = AnthropicMockHandler.received[-1]
+check("anthropic endpoint path", apath == "/v1/messages", apath)
+check("anthropic x-api-key header", _hdr(aheaders, "x-api-key") == "sk-ant-test")
+check("anthropic version header", _hdr(aheaders, "anthropic-version") == "2023-06-01")
+check("anthropic model sent", apayload.get("model") == "claude-sonnet-5-5")
+check("anthropic max_tokens sent", apayload.get("max_tokens") == 8192,
+      str(apayload.get("max_tokens")))
+check("anthropic system is top-level",
+      apayload.get("system", "").startswith("SYS")
+      and all(m.get("role") != "system" for m in apayload["messages"]),
+      apayload.get("system", ""))
+check("anthropic user message sent",
+      apayload["messages"][0]["role"] == "user"
+      and apayload["messages"][0]["content"][0]["text"] == "سلام")
+check("anthropic json_mode asks for JSON only",
+      "Return only valid JSON" in apayload.get("system", ""), apayload.get("system", ""))
+ok_a, msg_a = aeng.test()
+check("anthropic engine test() ok", ok_a, msg_a)
+
+# Base URL قابل‌تنظیم: درگاه دلخواه، اسلش پایانی، و پیش‌فرض مستقیم Anthropic
+aeng_custom = k.AnthropicEngine("sk-ant-test", "claude-sonnet-5-5",
+                                base_url=f"http://127.0.0.1:{port2}/gateway")
+aeng_custom.generate("سلام")
+check("anthropic custom base url is used",
+      AnthropicMockHandler.received[-1][0] == "/gateway/v1/messages",
+      AnthropicMockHandler.received[-1][0])
+aeng_slash = k.AnthropicEngine("sk-ant-test", "claude-sonnet-5-5",
+                               base_url=f"http://127.0.0.1:{port2}/")
+aeng_slash.generate("سلام")
+check("anthropic trailing slash tolerated",
+      aeng_slash.base_url == f"http://127.0.0.1:{port2}"
+      and AnthropicMockHandler.received[-1][0] == "/v1/messages",
+      AnthropicMockHandler.received[-1][0])
+check("anthropic default base url is api.anthropic.com",
+      k.AnthropicEngine("sk-ant-test", "claude-sonnet-5-5").base_url
+      == "https://api.anthropic.com")
+
+aimg = k.AnthropicEngine("sk-ant-test", "claude-sonnet-5-5",
+                         base_url=f"http://127.0.0.1:{port2}")
+aimg.generate("تصویر", image_png=b"\x89PNG-fake")
+img_content = AnthropicMockHandler.received[-1][2]["messages"][0]["content"]
+check("anthropic image sent as base64 block",
+      isinstance(img_content, list)
+      and len(img_content) == 2
+      and img_content[1]["type"] == "image"
+      and img_content[1]["source"]["type"] == "base64"
+      and img_content[1]["source"]["media_type"] == "image/png")
+
+AnthropicMockHandler.mode = "max_tokens"
+try:
+    aeng.generate("x")
+    check("anthropic max_tokens stop -> TranslationError", False)
+except k.TranslationError as exc:
+    check("anthropic max_tokens stop -> TranslationError", "نصفه" in str(exc), str(exc)[:60])
+AnthropicMockHandler.mode = "unauthorized"
+try:
+    aeng.generate("x")
+    check("anthropic 401 -> key error", False)
+except k.TranslationError as exc:
+    check("anthropic 401 -> key error", "معتبر نیست" in str(exc), str(exc)[:60])
+AnthropicMockHandler.mode = "rate_limited"
+try:
+    aeng.generate("x")
+    check("anthropic 429 -> QuotaExhaustedError", False)
+except k.QuotaExhaustedError:
+    check("anthropic 429 -> QuotaExhaustedError", True)
+except k.TranslationError as exc:
+    check("anthropic 429 -> QuotaExhaustedError", False, str(exc)[:60])
+AnthropicMockHandler.mode = "ok"
+server2.shutdown()
+
+# make_engine و پیکربندی برای Anthropic
+e3 = k.make_engine({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                    "api_key": "sk-ant-test", "model": "claude-opus-5-5"})
+check("make_engine anthropic", isinstance(e3, k.AnthropicEngine))
+check("make_engine anthropic keeps model", e3.model == "claude-opus-5-5")
+check("make_engine anthropic default endpoint",
+      e3.base_url == "https://api.anthropic.com", e3.base_url)
+e3b = k.make_engine({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                     "api_key": "sk-ant-test"})
+check("make_engine anthropic raw defaults use Sonnet",
+      e3b.model == "claude-sonnet-5-5" and e3b.base_url == "https://api.anthropic.com",
+      f"{e3b.model} {e3b.base_url}")
+try:
+    k.make_engine({**k.CONFIG_DEFAULTS, "provider": "anthropic", "api_key": ""})
+    check("make_engine anthropic no key raises", False)
+except k.TranslationError:
+    check("make_engine anthropic no key raises", True)
+check("validate anthropic needs key",
+      bool(k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                              "api_key": ""})))
+check("validate anthropic ok with key",
+      k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                         "api_key": "sk-ant-test"}) is None)
+check("validate anthropic ok with custom gateway",
+      k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                         "api_key": "sk-ant-test",
+                         "base_url": "https://gateway.example.com"}) is None)
+check("validate anthropic rejects empty base url",
+      bool(k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                              "api_key": "sk-ant-test", "base_url": "",
+                              "anthropic_base_mode": "custom"})))
+check("validate anthropic rejects plain text base url",
+      bool(k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                              "api_key": "sk-ant-test", "base_url": "not a url",
+                              "anthropic_base_mode": "custom"})))
+check("validate anthropic rejects non-http base url",
+      bool(k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                              "api_key": "sk-ant-test",
+                              "base_url": "ftp://example.com",
+                              "anthropic_base_mode": "custom"})))
+check("default profiles keep each engine base url separate",
+      k.default_profiles()["anthropic"]["base_url"] == "https://api.anthropic.com"
+      and k.default_profiles()["openai"]["base_url"] == "http://localhost:11434/v1"
+      and k.default_profiles()["gemini"]["base_url"] == "")
+_mig = k._ensure_profiles(
+    {**k.CONFIG_DEFAULTS, "provider": "anthropic", "base_url": ""},
+    {"anthropic": {"api_key": "sk-ant-test", "base_url": "",
+                   "model": "claude-sonnet-5-5"}})
+check("migrate blank anthropic base url to direct endpoint",
+      _mig["profiles"]["anthropic"]["base_url"] == "https://api.anthropic.com"
+      and _mig["base_url"] == "https://api.anthropic.com")
+_mig2 = k._ensure_profiles(
+    {**k.CONFIG_DEFAULTS, "provider": "anthropic",
+     "base_url": "http://localhost:11434/v1"},
+    {"anthropic": {"api_key": "sk-ant-test",
+                   "base_url": "http://localhost:11434/v1",
+                   "model": "claude-sonnet-5-5"}})
+check("migrate leaked loopback anthropic base url to direct endpoint",
+      _mig2["profiles"]["anthropic"]["base_url"] == "https://api.anthropic.com")
+_mig3 = k._ensure_profiles(
+    {**k.CONFIG_DEFAULTS, "provider": "anthropic",
+     "base_url": "https://gateway.example.com"},
+    {"anthropic": {"api_key": "sk-ant-test",
+                   "base_url": "https://gateway.example.com",
+                   "model": "claude-sonnet-5-5"}})
+check("migrate keeps a stored custom anthropic base url",
+      _mig3["profiles"]["anthropic"]["base_url"] == "https://gateway.example.com")
+
+# حافظهٔ جدا برای هر موتور: کلید/مدل Anthropic با موتورهای دیگر قاطی نمی‌شود
+cfg_a = {**k.CONFIG_DEFAULTS, "api_key": "g-key", "model": "gemini-3.8-flash"}
+cfg_a = k.switch_provider(cfg_a, "anthropic")
+cfg_a["api_key"] = "sk-ant-test"
+cfg_a["model"] = "claude-sonnet-5-5"
+cfg_a = k.switch_provider(cfg_a, "gemini")
+check("switch back to gemini restores its key/model",
+      cfg_a["api_key"] == "g-key" and cfg_a["model"] == "gemini-3.8-flash")
+cfg_a = k.switch_provider(cfg_a, "anthropic")
+check("switch back to anthropic restores its key/model",
+      cfg_a["api_key"] == "sk-ant-test" and cfg_a["model"] == "claude-sonnet-5-5"
+      and cfg_a["base_url"] == "https://api.anthropic.com")
+cfg_a["base_url"] = "https://gateway.example.com"
+cfg_a = k.switch_provider(cfg_a, "openai")
+check("switch to openai restores its own base url",
+      cfg_a["base_url"] == "http://localhost:11434/v1")
+cfg_a = k.switch_provider(cfg_a, "anthropic")
+check("switch back to anthropic restores its custom base url",
+      cfg_a["base_url"] == "https://gateway.example.com")
+
+# برآورد هزینه
+est_sonnet = k.estimate_anthropic_cost("claude-sonnet-5-5", 4000)
+check("estimate sonnet tokens", est_sonnet["input_tokens"] == 1000
+      and est_sonnet["output_tokens"] == 1000, str(est_sonnet))
+check("estimate sonnet usd", est_sonnet["usd"] == 0.01, str(est_sonnet))
+est_unknown = k.estimate_anthropic_cost("claude-future-9", 4000)
+check("estimate unknown model falls back to Sonnet rates",
+      est_unknown["known_model"] is False and est_unknown["usd"] == 0.01,
+      str(est_unknown))
+est_fa = k.estimate_anthropic_cost("claude-sonnet-5-5", 2000, non_ascii_chars=2000)
+check("estimate non-latin text costs more tokens",
+      est_fa["input_tokens"] == 1000, str(est_fa))
+est_scan = k.estimate_anthropic_cost("claude-sonnet-5-5", 0, scanned_pages=2)
+check("estimate scanned pages add image tokens",
+      est_scan["input_tokens"] == 3200, str(est_scan))
+est_pages = k.estimate_anthropic_cost_for_pages(pymupdf.open(pdf1), "claude-sonnet-5-5")
+check("estimate for a real pdf counts pages and chars",
+      est_pages["pages"] == 6 and est_pages["chars"] > 0 and est_pages["usd"] >= 0,
+      str(est_pages))
+
+# دیالوگ تنظیمات: موتور Anthropic در فهرست است و راهنمای هزینه را نشان می‌دهد
+dlg_a = t3.SettingsDialog({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                           "api_key": "sk-ant-test", "model": "claude-sonnet-5-5"})
+check("settings offers anthropic engine",
+      any(dlg_a.combo_provider.itemData(i) == "anthropic"
+          for i in range(dlg_a.combo_provider.count())))
+check("settings anthropic selected", dlg_a.combo_provider.currentData() == "anthropic")
+check("settings anthropic hint visible, gemini hint hidden",
+      not dlg_a.lbl_anthropic_hint.isHidden() and dlg_a.lbl_gemini_hint.isHidden())
+check("settings anthropic model placeholder",
+      dlg_a.txt_model.placeholderText() == "claude-sonnet-5-5")
+check("settings anthropic base url row visible with anthropic label",
+      not dlg_a.lbl_base.isHidden() and not dlg_a.txt_base.isHidden()
+      and "Anthropic" in dlg_a.lbl_base.text())
+check("settings anthropic base url placeholder",
+      dlg_a.txt_base.placeholderText() == "https://api.anthropic.com")
+check("settings anthropic base mode defaults to direct",
+      dlg_a.combo_anthropic_base.currentData() == "default")
+check("settings anthropic base field locked in default mode",
+      not dlg_a.txt_base.isEnabled()
+      and dlg_a.txt_base.text() == "https://api.anthropic.com")
+dlg_a.txt_base.setText("https://gateway.example.com")
+check("settings collect ignores field text in default mode",
+      dlg_a._collect()["base_url"] == "https://api.anthropic.com"
+      and dlg_a._collect()["anthropic_base_mode"] == "default")
+dlg_a.combo_anthropic_base.setCurrentIndex(1)  # Custom Base URL
+check("settings custom mode unlocks base field",
+      dlg_a.combo_anthropic_base.currentData() == "custom"
+      and dlg_a.txt_base.isEnabled())
+dlg_a.txt_base.setText("https://gateway.example.com")
+check("settings collect keeps a custom anthropic base url",
+      dlg_a._collect()["base_url"] == "https://gateway.example.com"
+      and dlg_a._collect()["anthropic_base_mode"] == "custom")
+dlg_a.combo_provider.setCurrentIndex(0)  # Gemini
+check("settings dropdown hidden off anthropic",
+      dlg_a.combo_anthropic_base.isHidden())
+dlg_a.combo_provider.setCurrentIndex(2)  # Anthropic
+check("settings switch back restores custom mode and url",
+      dlg_a.combo_anthropic_base.currentData() == "custom"
+      and dlg_a.txt_base.isEnabled()
+      and dlg_a.txt_base.text() == "https://gateway.example.com")
+dlg_a.combo_provider.setCurrentIndex(1)  # OpenAI
+check("settings openai keeps its own base url",
+      dlg_a.txt_base.text() == "http://localhost:11434/v1"
+      and dlg_a.txt_base.isEnabled())
+dlg_a.combo_provider.setCurrentIndex(2)  # Anthropic
+check("settings switch back from openai restores custom url",
+      dlg_a.combo_anthropic_base.currentData() == "custom"
+      and dlg_a.txt_base.text() == "https://gateway.example.com")
+dlg_a.combo_anthropic_base.setCurrentIndex(0)  # Anthropic (default)
+check("settings back to default relocks field and keeps custom url",
+      not dlg_a.txt_base.isEnabled()
+      and dlg_a.txt_base.text() == "https://api.anthropic.com"
+      and dlg_a._collect()["base_url"] == "https://api.anthropic.com")
+dlg_a.combo_anthropic_base.setCurrentIndex(1)  # Custom again
+check("settings custom url remembered across default",
+      dlg_a.txt_base.text() == "https://gateway.example.com")
+
+# کرکرهٔ Base URL در سطح core: حالت و آدرس جدا ذخیره می‌شوند
+check("default profile anthropic base mode is default",
+      k.default_profiles()["anthropic"]["base_mode"] == "default")
+_mig4 = k._ensure_profiles(
+    {**k.CONFIG_DEFAULTS, "provider": "anthropic",
+     "base_url": "https://gateway.example.com"},
+    {"anthropic": {"api_key": "sk-ant-test",
+                   "base_url": "https://gateway.example.com",
+                   "model": "claude-sonnet-5-5"}})
+check("migrate derives custom mode from stored gateway url",
+      _mig4["profiles"]["anthropic"]["base_mode"] == "custom"
+      and _mig4["anthropic_base_mode"] == "custom")
+_mig5 = k._ensure_profiles(
+    {**k.CONFIG_DEFAULTS, "provider": "anthropic", "base_url": ""},
+    {"anthropic": {"api_key": "sk-ant-test", "base_url": "",
+                   "model": "claude-sonnet-5-5"}})
+check("migrate derives default mode from blank url",
+      _mig5["profiles"]["anthropic"]["base_mode"] == "default")
+cfg_m = {**k.CONFIG_DEFAULTS, "provider": "anthropic",
+         "api_key": "sk-ant-test", "base_url": "https://gateway.example.com",
+         "anthropic_base_mode": "custom"}
+cfg_m = k.switch_provider(cfg_m, "gemini")
+cfg_m = k.switch_provider(cfg_m, "anthropic")
+check("switch preserves anthropic base mode and custom url",
+      cfg_m["anthropic_base_mode"] == "custom"
+      and cfg_m["base_url"] == "https://gateway.example.com")
+e_mode = k.make_engine({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                        "api_key": "sk-ant-test",
+                        "base_url": "https://gateway.example.com",
+                        "anthropic_base_mode": "default"})
+check("make_engine default mode forces direct endpoint",
+      e_mode.base_url == "https://api.anthropic.com", e_mode.base_url)
+check("validate default mode skips base url check",
+      k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                         "api_key": "sk-ant-test", "base_url": "not a url",
+                         "anthropic_base_mode": "default"}) is None)
+check("validate custom mode still rejects bad base url",
+      bool(k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                              "api_key": "sk-ant-test", "base_url": "not a url",
+                              "anthropic_base_mode": "custom"})))
+check("validate custom mode rejects empty base url",
+      bool(k.validate_config({**k.CONFIG_DEFAULTS, "provider": "anthropic",
+                              "api_key": "sk-ant-test", "base_url": "",
+                              "anthropic_base_mode": "custom"})))
+
+# دودِ تعویض موتور از دیالوگ تنظیمات: gemini → anthropic → openai → gemini
+# (پروفایل تازه: گسترش سطحی CONFIG_DEFAULTS دیکشنری profiles را با
+# دیالوگ‌های قبلی همین فرایند شریک می‌شود.)
+dlg_s = t3.SettingsDialog({**k.CONFIG_DEFAULTS, "profiles": {},
+                           "provider": "gemini",
+                           "api_key": "g-key", "model": "gemini-3.8-flash"})
+check("smoke starts on gemini",
+      dlg_s.combo_provider.currentData() == "gemini"
+      and dlg_s.txt_model.placeholderText() == "gemini-3.8-flash"
+      and dlg_s.combo_anthropic_base.isHidden()
+      and not dlg_s.lbl_gemini_hint.isHidden())
+dlg_s.combo_provider.setCurrentIndex(2)  # Anthropic
+check("smoke anthropic: dropdown shown, field locked on default",
+      dlg_s.combo_provider.currentData() == "anthropic"
+      and not dlg_s.combo_anthropic_base.isHidden()
+      and dlg_s.combo_anthropic_base.currentData() == "default"
+      and not dlg_s.txt_base.isEnabled()
+      and dlg_s.txt_base.text() == "https://api.anthropic.com"
+      and not dlg_s.lbl_anthropic_hint.isHidden()
+      and dlg_s.lbl_gemini_hint.isHidden()
+      and dlg_s.txt_model.placeholderText() == "claude-sonnet-5-5")
+dlg_s.combo_provider.setCurrentIndex(1)  # OpenAI
+check("smoke openai: dropdown hidden, local hint shown",
+      dlg_s.combo_provider.currentData() == "openai"
+      and dlg_s.combo_anthropic_base.isHidden()
+      and not dlg_s.lbl_local_hint.isHidden()
+      and dlg_s.lbl_anthropic_hint.isHidden())
+dlg_s.combo_provider.setCurrentIndex(0)  # Gemini
+check("smoke back to gemini: key/model restored, hints correct",
+      dlg_s.combo_provider.currentData() == "gemini"
+      and dlg_s.txt_api.text() == "g-key"
+      and dlg_s.txt_model.text() == "gemini-3.8-flash"
+      and not dlg_s.lbl_gemini_hint.isHidden()
+      and dlg_s.lbl_anthropic_hint.isHidden()
+      and dlg_s.combo_anthropic_base.isHidden())
+
 print("== K. UI: پنجره، فایل، نمایش ذخیره‌شده، بازبینی، نمای مبدأ ==")
 win = t3.ModernTranslatorApp()
 check("window title v3", "3.2.3" in win.windowTitle())
@@ -1177,6 +1553,107 @@ if os.path.exists(_log_x):
     _txt_x = open(_log_x, encoding="utf-8").read()
     check("log contains the original error message",
           "simulated DPAPI failure" in _txt_x)
+
+print("== Y. دیالوگ هشدار هزینهٔ Anthropic در شروع ترجمهٔ کل کتاب ==")
+# آستانهٔ ۱٫۰۰ دلار در start_batch: زیر آستانه بدون پرسش، بالای آن با
+# پرسش؛ انصراف یعنی شروع‌نشدن، تایید یعنی شروع. موتور واقعی فراخوانی
+# نمی‌شود (launch_batch_worker جایگزین می‌شود) و کلید فقط ساختگی است.
+from PyQt6.QtWidgets import QDialog as _QDialog
+from PyQt6.QtWidgets import QMessageBox as _QMB
+
+
+class _FakeBatchDialog:
+    def __init__(self, total, job, parent=None, structure_default=True):
+        self._total = total
+
+        class _Chk:
+            def isChecked(self):
+                return False
+
+        class _Spin:
+            def value(self):
+                return 0
+
+        self.chk_structure = _Chk()
+        self.chk_qc = _Chk()
+        self.spin_delay = _Spin()
+
+    def exec(self):
+        return _QDialog.DialogCode.Accepted
+
+    def wants_restart(self):
+        return False
+
+    def range_0based(self):
+        return 0, self._total - 1
+
+
+_orig_batch_dialog = t3.BatchDialog
+_orig_question = _QMB.question
+_launched = []
+_question_calls = []
+_question_answer = {"ans": _QMB.StandardButton.Ok}
+
+
+def _fake_question(*_a, **_k):
+    _question_calls.append(True)
+    return _question_answer["ans"]
+
+
+def _fake_launch():
+    _launched.append(True)
+
+
+t3.BatchDialog = _FakeBatchDialog
+_QMB.question = _fake_question
+_orig_launch = win.launch_batch_worker
+win.launch_batch_worker = _fake_launch
+win.single_worker = None
+win.batch_worker = None
+try:
+    win.cfg = {**k.CONFIG_DEFAULTS, "provider": "anthropic",
+               "api_key": "sk-ant-test", "model": "claude-sonnet-5-5",
+               "anthropic_base_mode": "default",
+               "base_url": "https://api.anthropic.com"}
+    # کتاب کوچک: برآورد خیلی زیر ۱ دلار → بدون پرسش، شروع می‌شود
+    win.doc = pymupdf.open(pdf1)
+    win.current_file = pdf1
+    win.total_pages = len(win.doc)
+    win.job = k.JobStore(pdf1).load()
+    _est_small = k.estimate_anthropic_cost_for_pages(win.doc, "claude-sonnet-5-5")
+    check("small book estimate below $1", _est_small["usd"] < 1.0,
+          str(_est_small["usd"]))
+    _launched.clear()
+    _question_calls.clear()
+    _question_answer["ans"] = _QMB.StandardButton.Ok
+    win.start_batch()
+    check("small anthropic batch starts without cost dialog",
+          not _question_calls and len(_launched) == 1)
+    # کتاب بزرگ (~۴۰۰ صفحه): برآورد بالای ۱ دلار → پرسش نشان داده می‌شود
+    pdf_big = make_pdf(os.path.join(TEST_HOME, "big_cost_book.pdf"), pages=400)
+    win.doc = pymupdf.open(pdf_big)
+    win.current_file = pdf_big
+    win.total_pages = len(win.doc)
+    win.job = k.JobStore(pdf_big).load()
+    _est_big = k.estimate_anthropic_cost_for_pages(win.doc, "claude-sonnet-5-5")
+    check("big book estimate at or above $1", _est_big["usd"] >= 1.0,
+          str(_est_big["usd"]))
+    _launched.clear()
+    _question_calls.clear()
+    _question_answer["ans"] = _QMB.StandardButton.Cancel
+    win.start_batch()
+    check("cost dialog shown for big anthropic batch", len(_question_calls) == 1)
+    check("cancel on cost dialog does not start batch", not _launched)
+    _launched.clear()
+    _question_calls.clear()
+    _question_answer["ans"] = _QMB.StandardButton.Ok
+    win.start_batch()
+    check("ok on cost dialog starts batch",
+          len(_question_calls) == 1 and len(_launched) == 1)
+finally:
+    t3.BatchDialog = _orig_batch_dialog
+    _QMB.question = _orig_question
+    win.launch_batch_worker = _orig_launch
 
 print()
 if failures:

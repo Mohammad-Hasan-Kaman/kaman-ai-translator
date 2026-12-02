@@ -310,6 +310,7 @@ STRINGS = {
         "engine_label": "موتور ترجمه:",
         "provider_gemini": "Google Gemini",
         "provider_openai": "سرور سازگار با OpenAI (لوکال/ابری)",
+        "provider_anthropic": "Anthropic Claude",
         "base_label": "آدرس سرور سازگار با OpenAI (Base URL):",
         "gemini_endpoint_label": "درگاه/پراکسی Gemini (اختیاری):",
         "gemini_endpoint_ph": "خالی = اتصال مستقیم به Google؛ یا آدرس درگاه Gemini-native",
@@ -322,8 +323,10 @@ STRINGS = {
         "model_label": "مدل:",
         "key_ph_gemini": "کلید Google AI Studio",
         "key_ph_local": "کلید (برای سرور لوکال معمولاً دلخواه است)",
+        "key_ph_anthropic": "کلید Anthropic (sk-ant-...)",
         "model_ph_openai": "خالی بگذارید تا برنامه از سرور مدل پیدا کند؛ مثلاً qwen2.5:14b",
         "model_ph_gemini": "gemini-3.8-flash",
+        "model_ph_anthropic": "claude-sonnet-5-5",
         "encrypt_note": "کلید API به‌صورت رمزنگاری‌شده (DPAPI ویندوز) ذخیره می‌شود. تنظیمات و ترجمه‌های شما فقط در این پوشهٔ رایانهٔ شماست:",
         "open_folder": "باز کردن پوشه",
         "open_folder_tip": "پوشهٔ ذخیرهٔ تنظیمات، کلید رمزنگاری‌شده و ترجمه‌های شما را در ویندوز باز می‌کند.",
@@ -334,6 +337,15 @@ STRINGS = {
         "ui_lang_label": "زبان برنامه:",
         "ui_lang_hint": "زبان رابط پس از ذخیره فوراً اعمال می‌شود.",
         "local_hint": "سرور لوکال: مدل پیشنهادی qwen2.5:14b یا قوی‌تر است. در Ollama پنجرهٔ کانتکست پیش‌فرض کوچک است؛ برای کتاب‌های طولانی num_ctx را بالا ببرید (مثلاً 16384) وگرنه پاسخ‌ها نصفه قطع می‌شوند.",
+        "anthropic_base_label": "آدرس سرور Anthropic (Base URL):",
+        "anthropic_base_mode_label": "سرور Anthropic:",
+        "anthropic_base_default": "Anthropic (پیش‌فرض)",
+        "anthropic_base_custom": "آدرس دلخواه",
+        "anthropic_base_ph": "https://api.anthropic.com",
+        "anthropic_hint": "Claude یک سرویس پولی است؛ ترجمهٔ کتاب کامل با آن هزینهٔ واقعی دارد. پیش از شروع ترجمهٔ طولانی، برآورد هزینه نشان داده می‌شود. اگر نمی‌خواهید مستقیم به Anthropic وصل شوید، آدرس سرور را روی یک درگاه سازگار با Anthropic بگذارید.",
+        "anthropic_cost_title": "برآورد هزینهٔ Claude",
+        "anthropic_cost_body": "ترجمهٔ صفحات {a} تا {b} با مدل {model} حدود {tokens} توکن ({in_tokens} ورودی و {out_tokens} خروجی) و حدود ${usd} هزینه دارد.{unknown}\n\nاین برآورد تقریبی است؛ هزینهٔ واقعی به مصرف واقعی بستگی دارد. ادامه می‌دهید؟",
+        "anthropic_cost_unknown": "\nمدل در جدول قیمت‌ها نیست؛ برآورد با نرخ Sonnet انجام شد.",
         "structure_section": "ساختار کتاب و تمپلیت",
         "struct_auto": "تحلیل خودکار ساختار هنگام باز شدن فایل (محلی و رایگان)",
         "struct_ai": "تشخیص عمیق ساختار با هوش مصنوعی (۱ درخواست API برای هر فایل)",
@@ -461,6 +473,7 @@ STRINGS = {
         "engine_label": "Translation engine:",
         "provider_gemini": "Google Gemini",
         "provider_openai": "OpenAI-compatible server (local/cloud)",
+        "provider_anthropic": "Anthropic Claude",
         "base_label": "OpenAI-compatible server URL (Base URL):",
         "gemini_endpoint_label": "Gemini gateway/proxy (optional):",
         "gemini_endpoint_ph": "Blank = direct Google connection; or enter a Gemini-native gateway URL",
@@ -473,8 +486,10 @@ STRINGS = {
         "model_label": "Model:",
         "key_ph_gemini": "Google AI Studio key",
         "key_ph_local": "Key (for local servers, usually arbitrary)",
+        "key_ph_anthropic": "Anthropic API key (sk-ant-...)",
         "model_ph_openai": "Leave blank to discover a server model; e.g. qwen2.5:14b",
         "model_ph_gemini": "gemini-3.8-flash",
+        "model_ph_anthropic": "claude-sonnet-5-5",
         "encrypt_note": "The API key is stored encrypted (Windows DPAPI). Your settings and translations live only in this folder on your computer:",
         "open_folder": "Open folder",
         "open_folder_tip": "Opens the folder holding your settings, encrypted key and translations in Windows Explorer.",
@@ -485,6 +500,15 @@ STRINGS = {
         "ui_lang_label": "App language:",
         "ui_lang_hint": "The interface language takes effect as soon as you save.",
         "local_hint": "Local server: a recommended model is qwen2.5:14b or stronger. Ollama's default context window is small; for long books raise num_ctx (e.g. 16384) or replies will be cut off.",
+        "anthropic_base_label": "Anthropic server URL (Base URL):",
+        "anthropic_base_mode_label": "Anthropic server:",
+        "anthropic_base_default": "Anthropic (default)",
+        "anthropic_base_custom": "Custom Base URL",
+        "anthropic_base_ph": "https://api.anthropic.com",
+        "anthropic_hint": "Claude is a paid API; translating a whole book with it costs real money. A cost estimate is shown before a long translation starts. If you do not want to reach Anthropic directly, point the Base URL at an Anthropic-compatible gateway.",
+        "anthropic_cost_title": "Claude cost estimate",
+        "anthropic_cost_body": "Translating pages {a} to {b} with model {model} will use about {tokens} tokens ({in_tokens} in, {out_tokens} out) and cost about ${usd}.{unknown}\n\nThis is a rough estimate; the real cost depends on actual usage. Continue?",
+        "anthropic_cost_unknown": "\nThe model is not in the price table; the estimate uses Sonnet rates.",
         "structure_section": "Book structure & template",
         "struct_auto": "Automatic structure analysis when a file opens (local & free)",
         "struct_ai": "Deep structure detection with AI (1 API request per file)",
@@ -820,6 +844,8 @@ class SettingsDialog(QDialog):
         self.job = job   # فایلِ باز جاری (برای ویرایشگر تمپلیت)
         self._test_worker = None
         self._provider = self.cfg.get("provider", "gemini")
+        # آدرس دلخواه Anthropic که موقع برگشت از حالت پیش‌فرض حفظ می‌شود.
+        self._anthropic_custom_url = ""
         self._theme_mode = effective_theme(cfg)
 
         # پنجره نباید از صفحه بزرگ‌تر شود (گزارش کاربران: رفتن زیر تسک‌بار):
@@ -845,8 +871,12 @@ class SettingsDialog(QDialog):
         self.combo_provider = QComboBox()
         self.combo_provider.addItem(S("provider_gemini"), "gemini")
         self.combo_provider.addItem(S("provider_openai"), "openai")
+        self.combo_provider.addItem(S("provider_anthropic"), "anthropic")
         provider = self.cfg.get("provider", "gemini")
-        self.combo_provider.setCurrentIndex(0 if provider == "gemini" else 1)
+        for i in range(self.combo_provider.count()):
+            if self.combo_provider.itemData(i) == provider:
+                self.combo_provider.setCurrentIndex(i)
+                break
         self.combo_provider.currentIndexChanged.connect(self._on_provider_changed)
         row.addWidget(self.combo_provider, 1)
         layout.addLayout(row)
@@ -857,7 +887,15 @@ class SettingsDialog(QDialog):
         self.lbl_base = QLabel(S("base_label"))
         self.txt_base = QLineEdit(self.cfg.get("base_url", ""))
         self.txt_base.setPlaceholderText("http://localhost:11434/v1")
+        # کرکرهٔ سرور Anthropic: پیش‌فرض (مستقیم) یا آدرس دلخواه؛ فقط در
+        # حالت دلخواه فیلد آدرس قابل ویرایش است.
+        self.combo_anthropic_base = QComboBox()
+        self.combo_anthropic_base.addItem(S("anthropic_base_default"), "default")
+        self.combo_anthropic_base.addItem(S("anthropic_base_custom"), "custom")
+        self.combo_anthropic_base.currentIndexChanged.connect(
+            self._on_anthropic_base_mode_changed)
         self.row_base.addWidget(self.lbl_base)
+        self.row_base.addWidget(self.combo_anthropic_base)
         self.row_base.addWidget(self.txt_base, 1)
         layout.addLayout(self.row_base)
         self.lbl_gemini_hint = QLabel(S("gemini_endpoint_hint"))
@@ -905,6 +943,11 @@ class SettingsDialog(QDialog):
         hint_color = "#a39e93" if self._theme_mode == "dark" else "#64748b"
         self.lbl_local_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
         layout.addWidget(self.lbl_local_hint)
+
+        self.lbl_anthropic_hint = QLabel(S("anthropic_hint"))
+        self.lbl_anthropic_hint.setWordWrap(True)
+        self.lbl_anthropic_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
+        layout.addWidget(self.lbl_anthropic_hint)
 
         self.lbl_encrypt = QLabel(S("encrypt_note"))
         self.lbl_encrypt.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
@@ -1055,6 +1098,11 @@ class SettingsDialog(QDialog):
             self.cfg["base_url"] = self.txt_base.text().strip()
             self.cfg["model"] = self.txt_model.text().strip()
             self.cfg["gemini_proxy"] = self.txt_gemini_proxy.text().strip()
+            if self._provider == "anthropic":
+                self.cfg["anthropic_base_mode"] = (
+                    self.combo_anthropic_base.currentData())
+                if self.combo_anthropic_base.currentData() == "custom":
+                    self._anthropic_custom_url = self.txt_base.text().strip()
             if self._provider == "gemini":
                 self.cfg["gemini_endpoint_version"] = 1
             if self._provider == "gemini":
@@ -1064,30 +1112,88 @@ class SettingsDialog(QDialog):
             self.txt_api.setText(self.cfg.get("api_key", ""))
             self.txt_model.setText(self.cfg.get("model", ""))
             self.txt_gemini_proxy.setText(self.cfg.get("gemini_proxy", ""))
+            if new_provider == "anthropic":
+                stored = (self.cfg.get("base_url") or "").strip()
+                if stored and stored.rstrip("/") != core.ANTHROPIC_API_BASE_URL:
+                    self._anthropic_custom_url = stored
             self._provider = new_provider
         is_openai = new_provider == "openai"
-        self.lbl_base.setText(S("base_label") if is_openai else S("gemini_endpoint_label"))
-        self.txt_base.setPlaceholderText(
-            "http://localhost:11434/v1" if is_openai else S("gemini_endpoint_ph")
-        )
+        is_anthropic = new_provider == "anthropic"
+        is_gemini = new_provider == "gemini"
+        if is_openai:
+            self.lbl_base.setText(S("base_label"))
+            self.txt_base.setPlaceholderText("http://localhost:11434/v1")
+        elif is_anthropic:
+            self.lbl_base.setText(S("anthropic_base_mode_label"))
+            self.txt_base.setPlaceholderText(S("anthropic_base_ph"))
+        else:
+            self.lbl_base.setText(S("gemini_endpoint_label"))
+            self.txt_base.setPlaceholderText(S("gemini_endpoint_ph"))
         self.lbl_base.setVisible(True)
         self.txt_base.setVisible(True)
+        self.combo_anthropic_base.setVisible(is_anthropic)
         self.lbl_local_hint.setVisible(is_openai)
-        self.lbl_gemini_hint.setVisible(not is_openai)
-        self.lbl_gemini_proxy.setVisible(not is_openai)
-        self.txt_gemini_proxy.setVisible(not is_openai)
-        self.lbl_gemini_proxy_hint.setVisible(not is_openai)
+        self.lbl_anthropic_hint.setVisible(is_anthropic)
+        self.lbl_gemini_hint.setVisible(is_gemini)
+        self.lbl_gemini_proxy.setVisible(is_gemini)
+        self.txt_gemini_proxy.setVisible(is_gemini)
+        self.lbl_gemini_proxy_hint.setVisible(is_gemini)
+        if is_anthropic:
+            self._apply_anthropic_base_mode(
+                self.cfg.get("anthropic_base_mode", "default"))
         if is_openai:
             self.txt_api.setPlaceholderText(S("key_ph_local"))
             self.txt_model.setPlaceholderText(S("model_ph_openai"))
+        elif is_anthropic:
+            self.txt_api.setPlaceholderText(S("key_ph_anthropic"))
+            self.txt_model.setPlaceholderText(S("model_ph_anthropic"))
         else:
             self.txt_api.setPlaceholderText(S("key_ph_gemini"))
             self.txt_model.setPlaceholderText(S("model_ph_gemini"))
 
+    def _on_anthropic_base_mode_changed(self, *_args):
+        if self.combo_provider.currentData() != "anthropic":
+            return
+        self._apply_anthropic_base_mode(
+            self.combo_anthropic_base.currentData())
+
+    def _apply_anthropic_base_mode(self, mode):
+        """کرکرهٔ سرور Anthropic: در حالت پیش‌فرض آدرس مستقیم نشان داده
+        می‌شود و فیلد قفل است؛ فقط در حالت دلخواه قابل ویرایش است و
+        آدرسِ تایپ‌شدهٔ قبلی (اگر بود) برمی‌گردد."""
+        self.combo_anthropic_base.blockSignals(True)
+        for i in range(self.combo_anthropic_base.count()):
+            if self.combo_anthropic_base.itemData(i) == mode:
+                self.combo_anthropic_base.setCurrentIndex(i)
+                break
+        self.combo_anthropic_base.blockSignals(False)
+        if mode == "custom":
+            custom = self._anthropic_custom_url
+            if not custom:
+                current = self.txt_base.text().strip()
+                if current and current.rstrip("/") != core.ANTHROPIC_API_BASE_URL:
+                    custom = current
+            self.txt_base.setEnabled(True)
+            self.txt_base.setText(custom)
+        else:
+            current = self.txt_base.text().strip()
+            if current and current.rstrip("/") != core.ANTHROPIC_API_BASE_URL:
+                self._anthropic_custom_url = current
+            self.txt_base.setText(core.ANTHROPIC_API_BASE_URL)
+            self.txt_base.setEnabled(False)
+
     def _collect(self):
         cfg = dict(self.cfg)
         cfg["provider"] = self.combo_provider.currentData()
-        cfg["base_url"] = self.txt_base.text().strip()
+        if cfg["provider"] == "anthropic":
+            mode = self.combo_anthropic_base.currentData()
+            cfg["anthropic_base_mode"] = mode
+            cfg["base_url"] = (
+                core.ANTHROPIC_API_BASE_URL if mode == "default"
+                else self.txt_base.text().strip()
+            )
+        else:
+            cfg["base_url"] = self.txt_base.text().strip()
         cfg["api_key"] = self.txt_api.text().strip()
         cfg["model"] = self.txt_model.text().strip()
         cfg["gemini_proxy"] = self.txt_gemini_proxy.text().strip()
@@ -2240,6 +2346,38 @@ class ModernTranslatorApp(QMainWindow):
         use_structure = dlg.chk_structure.isChecked()
         qc = dlg.chk_qc.isChecked()
         delay = dlg.spin_delay.value()
+
+        if self.cfg.get("provider") == "anthropic":
+            # Claude is a paid API: show a rough cost estimate for a long
+            # translation and let the user back out. Small jobs start
+            # without the prompt; the choice itself is never blocked.
+            estimate = core.estimate_anthropic_cost_for_pages(
+                self.doc, self.cfg.get("model", ""), start, end
+            )
+            if estimate["usd"] >= 1.0:
+                unknown = (
+                    S("anthropic_cost_unknown") if not estimate["known_model"] else ""
+                )
+                body = S(
+                    "anthropic_cost_body",
+                    a=num(start + 1),
+                    b=num(end + 1),
+                    model=estimate["model"],
+                    tokens=f"{estimate['input_tokens'] + estimate['output_tokens']:,}",
+                    in_tokens=f"{estimate['input_tokens']:,}",
+                    out_tokens=f"{estimate['output_tokens']:,}",
+                    usd=f"{estimate['usd']:.2f}",
+                    unknown=unknown,
+                )
+                answer = QMessageBox.question(
+                    self,
+                    S("anthropic_cost_title"),
+                    body,
+                    QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if answer != QMessageBox.StandardButton.Ok:
+                    return
 
         structure_block = None
         if use_structure:
