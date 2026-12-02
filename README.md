@@ -78,6 +78,7 @@ Translating a 300-page book with a chat window does not work: context windows ar
 - **Settings remain editable while paused** (and after a quota stop) — a new key, model or endpoint applies from the very next page.
 - Optional **request delay** between calls for rate-limited providers.
 - **Scanned pages** are not skipped: they are translated through image-based OCR.
+- **Truly blank pages are skipped for free:** a page left with no text after cleaning (e.g. a chapter separator with only a header or page number) and with no embedded image is never sent as a paid image-translation request.
 
 ### 2. Quality engine
 
