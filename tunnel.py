@@ -1,0 +1,877 @@
+# -*- coding: utf-8 -*-
+"""
+tunnel — اتصال امن خودکار برای مترجم هوش مصنوعی کمن.
+
+ارکستراسیون بی‌صدای هستهٔ Aether (https://github.com/CluvexStudio/Aether)
+برای دور زدن فیلترینگ و تحریم‌های منطقه‌ای — پورت Python از TunnelManager
+کمند، با همان قرارداد رفتاری:
+
+  1. موقعیت/کشور کاربر از روی IP عمومی تشخیص داده می‌شود.
+  2. در حالت auto تونل فقط وقتی بالا می‌آید که ارائه‌دهنده با اینترنت
+     خود کاربر در دسترس نباشد؛ وگرنه ترافیک مستقیم می‌رود.
+  3. در حالت tunnel همیشه از تونل استفاده می‌شود (اتصال برنامه کاملاً
+     از اتصال کاربر جداست) و در حالت direct تونل کاملاً خاموش است.
+  4. هر تلاش فقط وقتی قبول می‌شود که ترافیک واقعیِ همان ارائه‌دهنده
+     از پروکسی عبور کند، نه فقط با باز بودن پورت — چون خروجی تونل ممکن
+     است برای یک مقصد خاص از نظر جغرافیایی مسدود باشد (سابقه: 451 تیک‌تاک).
+  5. هویت WARP در اولین اجرا خودکار ثبت می‌شود و تا وقتی کار می‌کند
+     هرگز حذف نمی‌شود؛ فقط هنگام رد شدن آرشیو می‌شود.
+  6. استقلال کامل از کمند: مترجم همیشه نمونهٔ اتر خودش را spawn و
+     مدیریت می‌کند و تونل هیچ برنامهٔ دیگری را قرض نمی‌گیرد — حتی
+     وقتی کمند باز است و تونلش بالاست. هر برنامه نمونهٔ خودش را روی
+     پورت خودش، با هویت WARP و پوشهٔ app-data جداگانه بالا می‌آورد و
+     مترجم هرگز پروسسی را که خودش spawn نکرده نمی‌کشد. برای همین
+     بازهٔ پورت مترجم (۱۸۳۲–۱۸۴۴) از بازهٔ کمند (۱۸۱۹–۱۸۳۱، که کمند
+     اسکن و adopt می‌کند) جداست تا دو تونل هم‌زمان با هم تداخل نکنند.
+
+نکتهٔ معماری: Aether علاوه بر SOCKS5 یک HTTP CONNECT proxy هم می‌دهد
+(`--http-proxy`) و هر دو شنونده همان تونل را سرو می‌کنند. مترجم فقط از
+HTTP proxy استفاده می‌کند تا هیچ وابستگی تازه‌ای لازم نباشد (نه
+httpx[socks]، نه PySocks): Gemini از plumbing موجودِ proxy استفاده می‌کند
+و دو موتور دیگر با ProxyHandler استاندارد urllib.
+
+سایفون از نسخهٔ 2.3.0 داخل خود باینری Aether ساخته شده است: `--psiphon`
+سایفون را داخل تونل WARP می‌برد (خروجی = آی‌پی سرور سایفون، خارجی) و
+`--psiphon-only` سایفون خالص است. حالت‌های سایفون به پوشهٔ pt/ کنار
+باینری نیاز دارند (scripts/fetch_aether.py آن را می‌آورد).
+
+این ماژول هیچ وابستگی به Qt ندارد تا تست‌هایش بدون PyQt6 هم اجرا شوند؛
+رابط کاربری از طریق callbackهای on_status/on_log به آن وصل می‌شود.
+"""
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+AETHER_VERSION = "2.4.0"
+APP_DATA_FOLDER = "Kaman AI Translator"
+
+# بازهٔ پورت مترجم: ۱۸۳۲–۱۸۴۴. کمند بازهٔ ۱۸۱۹–۱۸۳۱ را اسکن و adopt
+# می‌کند، پس مترجم عمداً بازهٔ جداگانه دارد تا وقتی هر دو برنامه
+# هم‌زمان بازند، تونل‌هایشان با هم تداخل نکنند (کمند نتواند تونل مترجم
+# را adopt کند و مترجم نتواند روی پورت کمند بنشیند). اسکن پورت آزاد
+# پورتی را که برنامهٔ دیگر گرفته رد می‌کند.
+PORT_BASE = 1832
+PORT_SCAN_COUNT = 13
+
+# بودجهٔ هر صحت‌سنجی سرتاسری و تعداد تلاش‌های کند هر مسیر (برگرفته از
+# اندازه‌گیری کمند: مسیر سالم در همان تلاش اول در ~۱–۴ ثانیه verify
+# می‌شود؛ مسیر خراب کل بودجه را می‌سوزاند).
+VERIFY_TIMEOUT_S = 15
+MAX_SLOW_TRIES = 5
+ATTEMPT_TIMEOUT_S = 120
+DIRECT_PROBE_TIMEOUT_S = 8
+
+BLOCKED_COUNTRIES = ["IR"]
+
+TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": ""}
+
+# کشورهایی که ارائه‌دهنده‌های بزرگ از آن‌ها سرویس نمی‌دهند؛ تونل فقط
+# وقتی لازم است که کشور شناسایی‌شده در این فهرست باشد (حالت auto).
+# کاربر روی VPN با خروجی غیرایرانی، از اتصال خودش استفاده می‌کند.
+
+MASQUE_SNI_V4 = [
+    "chatgpt.com",
+    "scopus.com",
+    "sourceforge.net",
+    "speedtest.net",
+    "npmjs.com",
+    "tandfonline.com",
+    "speedtest.org",
+    "qaraati.ir",
+    "iranva.ir",
+    "yahoo.com",
+]
+MASQUE_SNI_TRIES = 3
+
+# نردبان تلاش‌ها، به ترتیب. سایفون فقط وقتی در تنظیمات روشن است اضافه
+# می‌شود؛ `--psiphon-reverse` عمداً در نردبان نیست چون خروجی‌اش WARP
+# است و مشکل مسدود بودن جغرافیایی خروجی را حل نمی‌کند.
+BASE_ATTEMPTS = [
+    {"id": "masque-h2", "args": ["--masque", "--h2"],
+     "label": "MASQUE · HTTP/2", "masque": True},
+    {"id": "masque-h3", "args": ["--masque"],
+     "label": "MASQUE · HTTP/3", "masque": True},
+    {"id": "wg", "args": ["--wg"], "label": "WireGuard"},
+    {"id": "gool", "args": ["--gool"],
+     "label": "WireGuard over MASQUE", "masque": True},
+    {"id": "mim", "args": ["--mim"],
+     "label": "MASQUE in MASQUE", "masque": True},
+]
+PSIPHON_ATTEMPTS = [
+    {"id": "psiphon", "args": ["--psiphon"],
+     "label": "Psiphon in tunnel"},
+    {"id": "psiphon-only", "args": ["--psiphon-only"], "label": "Psiphon"},
+]
+
+PROVIDER_ENDPOINTS = {
+    "gemini": "https://generativelanguage.googleapis.com/",
+    "anthropic": "https://api.anthropic.com/",
+}
+
+# کدهایی که یعنی «تونل ترافیک را عبور می‌دهد ولی مقصد، این خروجی را
+# از نظر جغرافیایی مسدود کرده است» — چنین مسیری برای آن ارائه‌دهنده
+# مردود است و نردبان سراغ تلاش بعدی (خروجی دیگر) می‌رود.
+GEO_BLOCKED_CODES = (403, 451)
+LOCATION_MARKERS = (
+    "location", "country", "not supported", "unavailable",
+    "not available in your", "geographic",
+)
+
+
+def normalize_tunnel(stored):
+    """تنظیمات تونل را از دادهٔ ذخیره‌شده کامل می‌کند (مهاجرت بی‌صدا).
+
+    همیشه یک dict تازه برمی‌گرداند تا CONFIG_DEFAULTS مشترک جهش نکند.
+    """
+    out = dict(TUNNEL_DEFAULTS)
+    if isinstance(stored, dict):
+        if stored.get("mode") in ("auto", "tunnel", "direct"):
+            out["mode"] = stored["mode"]
+        if isinstance(stored.get("psiphon"), bool):
+            out["psiphon"] = stored["psiphon"]
+        if isinstance(stored.get("region"), str):
+            out["region"] = stored["region"].strip().upper()[:2]
+    return out
+
+
+def _is_loopback(host):
+    return (host or "").lower() in (
+        "localhost", "127.0.0.1", "::1", "0.0.0.0", "[::1]",
+    )
+
+
+def provider_endpoint(provider, base_url=""):
+    """آدرس ریشهٔ ارائه‌دهنده برای صحت‌سنجی + اینکه آیا لوکال است.
+
+    برمی‌گرداند (endpoint_url, is_local). سرور لوکال هرگز به تونل
+    نیاز ندارد و همیشه مستقیم است.
+    """
+    base_url = (base_url or "").strip()
+    if base_url:
+        parsed = urllib.parse.urlparse(base_url)
+        host = (parsed.hostname or "").lower()
+        if _is_loopback(host):
+            return base_url.rstrip("/") + "/", True
+        root = f"{parsed.scheme or 'https'}://{parsed.netloc}/"
+        return root, False
+    if provider == "anthropic":
+        return PROVIDER_ENDPOINTS["anthropic"], False
+    if provider == "openai":
+        # بدون آدرس، سرور پیش‌فرض لوکال است (Ollama).
+        return "http://localhost:11434/", True
+    return PROVIDER_ENDPOINTS["gemini"], False
+
+
+def effective_base_url(cfg):
+    """آدرس پایهٔ مؤثر ارائه‌دهندهٔ فعال از روی cfg.
+
+    فیلد base_url در cfg پیش‌فرضش آدرس لوکال Ollama است (پیش‌فرض
+    OpenAI)؛ برای Gemini/Anthropic این مقدار بی‌معناست و نباید باعث
+    شود ارائه‌دهنده «لوکال» شمرده شود و تونل هرگز بالا نیاید. همان
+    منطق make_engine در kaman_core: آدرس لوکالِ پیش‌فرض خالی شمرده
+    می‌شود و Anthropic در حالت default همیشه به api.anthropic.com
+    می‌رود.
+    """
+    cfg = cfg or {}
+    provider = (cfg.get("provider") or "gemini").strip().lower()
+    base_url = (cfg.get("base_url") or "").strip()
+    if base_url.rstrip("/") == "http://localhost:11434/v1":
+        return ""
+    if provider == "anthropic":
+        if (cfg.get("anthropic_base_mode") or "default") == "default":
+            return ""
+    return base_url
+
+
+def _status_from_response(status, body):
+    """True وقتی پاسخ HTTP یعنی مسیر به مقصد می‌رسد و مسدود نیست."""
+    if status is None:
+        return False
+    if status in GEO_BLOCKED_CODES:
+        folded = (body or "").casefold()
+        if any(m in folded for m in LOCATION_MARKERS):
+            return False
+        # 403 بدون نشانهٔ مکانی هم برای مقصد مسدود شمرده می‌شود؛
+        # مسیر امن‌تر این است که تلاش بعدی امتحان شود.
+        return False
+    return 100 <= status < 600
+
+
+def _http_get(url, timeout_s, proxy=None):
+    """GET ساده؛ برمی‌گرداند (status, body) یا None در صورت نرسیدن."""
+    handlers = []
+    if proxy:
+        handlers.append(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with opener.open(req, timeout=timeout_s) as resp:
+            return resp.status, resp.read(4096).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(4096).decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        return exc.code, body
+    except Exception:
+        return None
+
+
+def _parse_trace(text):
+    kv = {}
+    for line in (text or "").split("\n"):
+        i = line.find("=")
+        if i > 0:
+            kv[line[:i]] = line[i + 1:]
+    return {
+        "ip": kv.get("ip") or None,
+        "country": (kv.get("loc") or "").upper(),
+        "city": kv.get("city") or kv.get("colocode") or "",
+    }
+
+
+class TunnelManager:
+    """مدیر تونل Aether برای یک پروسس مترجم (بدون Qt)."""
+
+    def __init__(self, vendor_dir=None, data_dir=None,
+                 on_status=None, on_log=None):
+        self.vendor_dir = vendor_dir
+        self.data_dir_path = data_dir
+        self.on_status = on_status
+        self.on_log = on_log
+        self.bin_path = None
+        self.proc = None
+        self.socks_port = 0
+        self.http_port = 0
+        self.using_tunnel = False
+        self.is_active = False
+        self.last_ip = None
+        self.last_country = None
+        self.exit_ip = None
+        self.exit_country = None
+        self.protocol_label = None
+        self.recipe_key = None
+        self.last_check = None
+        self.last_error = None
+        self._forced = False
+        self._rejecting = False
+        self._ip_cache = None
+        self._settings = dict(TUNNEL_DEFAULTS)
+        self._lock = threading.Lock()
+        self._output_lines = []
+
+    # ------------------------------------------------------------ مسیرها
+
+    def data_dir(self):
+        if self.data_dir_path:
+            path = os.path.join(self.data_dir_path, "aether")
+        else:
+            base = os.environ.get("APPDATA") or os.path.expanduser("~")
+            path = os.path.join(base, APP_DATA_FOLDER, "aether")
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def _candidate_binary_paths(self):
+        paths = []
+        if self.vendor_dir:
+            paths.append(
+                os.path.join(self.vendor_dir, "aether", "aether.exe"))
+            paths.append(os.path.join(self.vendor_dir, "aether.exe"))
+        if hasattr(sys, "_MEIPASS"):
+            paths.append(
+                os.path.join(sys._MEIPASS, "vendor", "aether", "aether.exe"))
+        here = os.path.dirname(os.path.abspath(__file__))
+        paths.append(os.path.join(here, "vendor", "aether", "aether.exe"))
+        paths.append(os.path.join(here, "vendor", "aether.exe"))
+        return paths
+
+    def find_binary(self):
+        if self.bin_path and os.path.isfile(self.bin_path):
+            return self.bin_path
+        for cand in self._candidate_binary_paths():
+            if os.path.isfile(cand):
+                self.bin_path = cand
+                return cand
+        return None
+
+    def _log(self, text):
+        if self.on_log:
+            try:
+                self.on_log(text)
+            except Exception:
+                pass
+
+    def _emit(self, extra=None):
+        status = {
+            "state": (
+                "tunnel" if self.using_tunnel
+                else ("direct" if self.is_active else "checking")
+            ),
+            "ip": self.last_ip,
+            "country": self.last_country,
+            "exit_ip": self.exit_ip,
+            "exit_country": self.exit_country,
+            "using_tunnel": self.using_tunnel,
+            "protocol": self.protocol_label,
+            "port": self.http_port,
+            "last_check": self.last_check,
+            "error": self.last_error,
+        }
+        if extra:
+            status.update(extra)
+        if self.on_status:
+            try:
+                self.on_status(status)
+            except Exception:
+                pass
+        return status
+
+    def http_proxy_url(self):
+        if self.using_tunnel and self.http_port:
+            return f"http://127.0.0.1:{self.http_port}"
+        return ""
+
+    # -------------------------------------------------------- تشخیص IP
+
+    def detect_ip(self):
+        if self._ip_cache and time.time() - self._ip_cache[0] < 15:
+            return self._ip_cache[1]
+        info = self._detect_ip_run()
+        if info:
+            self._ip_cache = (time.time(), info)
+        return info
+
+    def _detect_ip_run(self):
+        got = _http_get("https://cloudflare.com/cdn-cgi/trace", 5)
+        if got:
+            _status, body = got
+            info = _parse_trace(body)
+            if info.get("ip"):
+                return info
+        got = _http_get("https://ipapi.co/json/", 5)
+        if got:
+            _status, body = got
+            try:
+                obj = json.loads(body)
+                if obj.get("ip"):
+                    return {
+                        "ip": obj["ip"],
+                        "country": (obj.get("country_code") or "").upper(),
+                        "city": obj.get("city") or "",
+                    }
+            except ValueError:
+                pass
+        got = _http_get("https://api.ipify.org?format=json", 5)
+        if got:
+            _status, body = got
+            try:
+                return {"ip": json.loads(body)["ip"], "country": None}
+            except (ValueError, KeyError):
+                pass
+        return None
+
+    # ------------------------------------------------------------ پورت‌ها
+
+    @staticmethod
+    def _port_in_use(port):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(1.2)
+        try:
+            return sock.connect_ex(("127.0.0.1", port)) == 0
+        finally:
+            sock.close()
+
+    def free_port(self, exclude=frozenset()):
+        for port in range(PORT_BASE, PORT_BASE + PORT_SCAN_COUNT):
+            if port in exclude:
+                continue
+            if not self._port_in_use(port):
+                return port
+        return PORT_BASE
+
+    def _port_open(self, port):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(1.5)
+        try:
+            return sock.connect_ex(("127.0.0.1", port)) == 0
+        finally:
+            sock.close()
+
+    # ----------------------------------------------------- صحت‌سنجی مسیر
+
+    def verify_proxy(self, proxy_url, timeout_s, targets):
+        """True وقتی ترافیک واقعی از پروکسی به یکی از مقصدها می‌رسد
+        و آن مقصد، این خروجی را مسدود نکرده است."""
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            for url in targets:
+                remain = max(1, int(deadline - time.time()))
+                got = _http_get(url, min(8, remain), proxy=proxy_url)
+                if got and _status_from_response(*got):
+                    return True
+                if time.time() >= deadline:
+                    break
+            if time.time() < deadline:
+                time.sleep(1.5)
+        return False
+
+    def verify_direct(self, url, timeout_s=DIRECT_PROBE_TIMEOUT_S):
+        got = _http_get(url, timeout_s)
+        return bool(got) and _status_from_response(*got)
+
+    # ----------------------------------------------------------- چرخهٔ عمر
+
+    def stop(self):
+        self._kill_proc()
+        self._forced = False
+        self.is_active = False
+        self.using_tunnel = False
+        self.http_port = 0
+        self.socks_port = 0
+        self.protocol_label = None
+        self.last_error = None
+        self._emit()
+
+    def _kill_proc(self):
+        proc = self.proc
+        if proc is None:
+            return
+        self.proc = None
+        try:
+            if proc.poll() is None:
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                    )
+                else:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+        except Exception:
+            pass
+
+    def _load_recipe(self):
+        try:
+            with open(os.path.join(self.data_dir(), "recipe.json"),
+                      encoding="utf-8") as fh:
+                return json.load(fh).get("attempt")
+        except (OSError, ValueError):
+            return None
+
+    def _save_recipe(self, attempt_id):
+        try:
+            with open(os.path.join(self.data_dir(), "recipe.json"),
+                      "w", encoding="utf-8") as fh:
+                json.dump({"attempt": attempt_id, "at": time.time()}, fh)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------- تلاش‌ها
+
+    def attempts(self):
+        attempts = list(BASE_ATTEMPTS)
+        if self._settings.get("psiphon", True):
+            attempts.extend(PSIPHON_ATTEMPTS)
+        return attempts
+
+    @staticmethod
+    def masque_snis_for(ip):
+        if isinstance(ip, str) and ":" in ip:
+            return [None]  # IPv6: نام پیش‌فرض Aether دست نخورده می‌ماند
+        return MASQUE_SNI_V4[:MASQUE_SNI_TRIES]
+
+    def build_args(self, attempt, sni=None):
+        args = list(attempt["args"])
+        if sni and attempt.get("masque"):
+            args += ["--masque-sni", sni]
+        region = (self._settings.get("region") or "").strip().upper()
+        if region and attempt["id"].startswith("psiphon"):
+            args += ["--psiphon-region", region]
+        args += [
+            "--noize", "firewall",
+            "--scan", "balanced",
+            "--quick-reconnect",
+            "--bind", f"127.0.0.1:{self.socks_port}",
+            "--http-proxy", f"127.0.0.1:{self.http_port}",
+            "--masque-config",
+            os.path.join(self.data_dir(), "aether-masque.toml"),
+            "--wg-config",
+            os.path.join(self.data_dir(), "aether.toml"),
+        ]
+        return args
+
+    def _spawn_attempt(self, attempt, sni=None):
+        os.makedirs(self.data_dir(), exist_ok=True)
+        args = self.build_args(attempt, sni)
+        kwargs = {"cwd": self.data_dir(), "stdout": subprocess.PIPE,
+                  "stderr": subprocess.STDOUT}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.Popen([self.bin_path] + args, **kwargs)
+        self._output_lines = []
+        reader = threading.Thread(
+            target=self._drain_output, args=(proc,), daemon=True)
+        reader.start()
+        return proc
+
+    def _drain_output(self, proc):
+        try:
+            for raw in proc.stdout:
+                line = raw.decode("utf-8", "replace")
+                self._output_lines.append(line)
+                if "no longer accepts the saved identity" in line:
+                    self._rejecting = True
+                    self._log("Cloudflare refused the stored WARP key - "
+                              "getting a fresh one…")
+        except Exception:
+            pass
+
+    def _archive_identity(self):
+        folder = self.data_dir()
+        stamp = time.strftime("%Y-%m-%dT%H-%M-%S", time.gmtime())
+        dead = os.path.join(folder, f".dead-{stamp}")
+        try:
+            os.makedirs(dead, exist_ok=True)
+            for name in os.listdir(folder):
+                if re.match(r"^aether.*\.toml$", name):
+                    try:
+                        os.replace(os.path.join(folder, name),
+                                   os.path.join(dead, name))
+                    except OSError:
+                        pass
+            archives = sorted(n for n in os.listdir(folder)
+                              if n.startswith(".dead-"))
+            for old in archives[:-3]:
+                try:
+                    import shutil
+                    shutil.rmtree(os.path.join(folder, old),
+                                  ignore_errors=True)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def run_attempt(self, attempt, timeout_s, sni, targets):
+        if not self.bin_path:
+            self.bin_path = self.find_binary()
+        if not self.bin_path:
+            return {"ok": False, "error": "aether-missing"}
+        self.socks_port = self.free_port()
+        self.http_port = self.free_port(exclude={self.socks_port})
+        proc = self._spawn_attempt(attempt, sni)
+        self.proc = proc
+        current = proc
+        saw_port = False
+        deadline = time.time() + timeout_s
+        slow_tries = 0
+        while time.time() < deadline:
+            time.sleep(1.5)
+            if not saw_port:
+                saw_port = self._port_open(self.http_port)
+                if saw_port:
+                    proxy = f"http://127.0.0.1:{self.http_port}"
+                    if self.verify_proxy(proxy, VERIFY_TIMEOUT_S, targets):
+                        self.using_tunnel = True
+                        self.protocol_label = attempt["label"]
+                        self.recipe_key = attempt["id"]
+                        self._save_recipe(attempt["id"])
+                        return {"ok": True, "proc": proc, "attempt": attempt}
+                    saw_port = False
+                    slow_tries += 1
+                    if slow_tries >= MAX_SLOW_TRIES:
+                        self._log(f"{attempt['label']}: route slow, "
+                                  "trying next option...")
+                        break
+            if self._rejecting:
+                self._kill_proc()
+                self._archive_identity()
+                self._rejecting = False
+                self._log(f"Retrying {attempt['label']} with a fresh "
+                          "WARP key…")
+                proc2 = self._spawn_attempt(attempt, sni)
+                self.proc = proc2
+                current = proc2
+                saw_port = False
+            elif current.poll() is not None:
+                self._kill_proc()
+                return {"ok": False, "error": "process exited"}
+        self._kill_proc()
+        return {"ok": False, "error": "timeout"}
+
+    # -------------------------------------------------------------- مسیر
+
+    def ensure(self, mode="auto", provider="gemini", base_url="",
+               tunnel_cfg=None, force=False):
+        """مسیر را برای ارائه‌دهنده حل کن؛ برمی‌گرداند dict مسیر.
+
+        حالت‌ها دقیقاً مثل کمند: auto (اول اتصال خود کاربر، تونل فقط
+        وقتی لازم است)، tunnel (همیشه تونل)، direct (همیشه مستقیم).
+        """
+        with self._lock:
+            return self._ensure_locked(mode, provider, base_url,
+                                       tunnel_cfg, force)
+
+    def _ensure_locked(self, mode, provider, base_url, tunnel_cfg, force):
+        if tunnel_cfg is not None:
+            self._settings = normalize_tunnel(tunnel_cfg)
+        self._emit({"state": "checking"})
+        endpoint, is_local = provider_endpoint(provider, base_url)
+        targets = [endpoint,
+                   "https://www.google.com/generate_204",
+                   "https://cloudflare.com/cdn-cgi/trace"]
+
+        # direct یعنی تونل کاملاً خاموش.
+        if mode == "direct":
+            if self.proc is not None or self.using_tunnel:
+                self._kill_proc()
+            self.using_tunnel = False
+            self.protocol_label = None
+            self.is_active = True
+            self.last_error = None
+            self.last_check = time.strftime("%H:%M:%S")
+            self._log("Tunnel disabled by user (direct mode)")
+            return self._emit()
+
+        # تونل از قبل بالاست و حالت عوض نشده: همان مسیر.
+        if self.using_tunnel and self.http_port and not force:
+            self.last_check = time.strftime("%H:%M:%S")
+            return self._emit()
+
+        # سرور لوکال هرگز به تونل نیاز ندارد.
+        if is_local:
+            self.using_tunnel = False
+            self.protocol_label = None
+            self.is_active = True
+            self.last_check = time.strftime("%H:%M:%S")
+            return self._emit()
+
+        # آیا شبکه اصلاً به کمک نیاز دارد؟
+        needs_tunnel = bool(force) or mode == "tunnel"
+        if not needs_tunnel:
+            info = self.detect_ip()
+            if info is None:
+                self.is_active = False
+                self.last_error = "offline"
+                return self._emit({"state": "offline"})
+            self.last_ip = info.get("ip")
+            self.last_country = info.get("country")
+            self.is_active = True
+            if (self.last_country or "") in BLOCKED_COUNTRIES:
+                needs_tunnel = True
+            elif self.verify_direct(endpoint):
+                # ارائه‌دهنده با اینترنت خود کاربر وصل است.
+                self.using_tunnel = False
+                self.protocol_label = None
+                self.last_check = time.strftime("%H:%M:%S")
+                return self._emit()
+            else:
+                needs_tunnel = True
+
+        # تونل لازم است — مترجم همیشه نمونهٔ اتر خودش را spawn
+        # می‌کند و مدیریت می‌کند؛ تونل هیچ برنامهٔ دیگری (از جمله کمند،
+        # حتی وقتی باز است و تونلش بالاست) adopt نمی‌شود. دو برنامه
+        # کاملاً مستقل‌اند: هویت WARP، پورت و چرخهٔ حیات جدا.
+        # اسکن پورت آزاد، پورتی را که برنامهٔ دیگر گرفته رد می‌کند، پس
+        # نمونهٔ مترجم روی پورت دیگری بالا می‌آید.
+        self.bin_path = self.find_binary()
+        if not self.bin_path:
+            self.last_error = "aether-missing"
+            self._log("Aether core missing - cannot open alternate route.")
+            return self._emit({"state": "error"})
+
+        self.using_tunnel = False
+        self._emit({"state": "checking"})
+        info = self.detect_ip()
+        if info:
+            self.last_ip = info.get("ip")
+            self.last_country = info.get("country")
+        for attempt in self.attempts():
+            snis = (self.masque_snis_for(self.last_ip)
+                    if attempt.get("masque") else [None])
+            connected = False
+            for sni in snis:
+                tag = f" ({sni})" if sni else ""
+                self._log(f"Trying {attempt['label']}{tag}…")
+                result = self.run_attempt(attempt, ATTEMPT_TIMEOUT_S,
+                                          sni, targets)
+                if result.get("ok"):
+                    self._fetch_exit_ip()
+                    self.last_check = time.strftime("%H:%M:%S")
+                    self._emit()
+                    self._log(f"Connected via {attempt['label']}")
+                    connected = True
+                    break
+                self._log(f"{attempt['label']}{tag} did not work")
+            if connected:
+                return self._emit()
+        self.last_error = "tunnel-failed"
+        return self._emit({"state": "error"})
+
+    def ensure_forced(self, provider="gemini", base_url="",
+                      tunnel_cfg=None):
+        """تونل را بالا بیاور حتی وقتی حالت auto مستقیم را انتخاب کرده
+        بود — برای وقتی که فراخوانی API با خطای مکانی رد شد (مسیر
+        مستقیم برای این ارائه‌دهنده دیوار است ولی خروجی تونل نیست).
+        در حالت direct همیشه False (انتخاب صریح کاربر)."""
+        if (tunnel_cfg or {}).get("mode") == "direct":
+            return False
+        if self.using_tunnel and self.http_port:
+            return True
+        self._forced = True
+        self.ensure(mode="tunnel", provider=provider, base_url=base_url,
+                    tunnel_cfg=tunnel_cfg, force=True)
+        up = bool(self.using_tunnel and self.http_port)
+        if not up:
+            self._forced = False
+        return up
+
+    def refresh(self):
+        """ارزیابی دوبارهٔ مسیر (مانیتور دوره‌ای): شبکه عوض شده؟ تونل
+        هنوز لازم است؟ مسیر زنده است؟"""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return self._refresh_locked()
+        finally:
+            self._lock.release()
+
+    def _refresh_locked(self):
+        info = self.detect_ip()
+        if not info:
+            if self.is_active:
+                self.is_active = False
+                self._emit({"state": "offline"})
+            return self._emit()
+        changed = (info.get("ip") != self.last_ip
+                   or (info.get("country") or None)
+                   != (self.last_country or None))
+        was_active = self.is_active
+        self.last_ip = info.get("ip")
+        self.last_country = info.get("country")
+        self.is_active = True
+        mode = self._settings.get("mode", "auto")
+        needs_tunnel = (
+            mode != "direct"
+            and ((self.last_country or "") in BLOCKED_COUNTRIES
+                 or mode == "tunnel" or self._forced)
+        )
+        if not needs_tunnel:
+            if self.proc is not None:
+                self._kill_proc()
+            if self.using_tunnel or changed or not was_active:
+                self.using_tunnel = False
+                self.protocol_label = None
+                self.exit_ip = None
+                self.exit_country = None
+                if self.proc is None:
+                    self.http_port = 0
+                self._emit()
+            return self._emit()
+        if not self.using_tunnel:
+            return self.ensure(mode=mode, provider="gemini")
+        if changed:
+            ok = (self.http_port and self.verify_proxy(
+                self.http_proxy_url(), 12,
+                ["https://www.google.com/generate_204",
+                 "https://cloudflare.com/cdn-cgi/trace"]))
+            if not ok:
+                self._kill_proc()
+                self.using_tunnel = False
+                return self.ensure(mode=mode, provider="gemini")
+            self._fetch_exit_ip()
+            self._emit()
+        return self._emit()
+
+    def _fetch_exit_ip(self):
+        if not self.http_port:
+            return
+        got = _http_get("https://cloudflare.com/cdn-cgi/trace", 12,
+                        proxy=self.http_proxy_url())
+        if got:
+            _status, body = got
+            info = _parse_trace(body)
+            self.exit_ip = info.get("ip")
+            self.exit_country = info.get("country")
+
+    # ------------------------------------------------------------ تک‌نمونه
+
+    _MANAGER = None
+
+    @classmethod
+    def configure(cls, vendor_dir=None, data_dir=None,
+                  on_status=None, on_log=None):
+        cls._MANAGER = TunnelManager(vendor_dir, data_dir,
+                                     on_status, on_log)
+        return cls._MANAGER
+
+    @classmethod
+    def get(cls):
+        if cls._MANAGER is None:
+            cls._MANAGER = TunnelManager()
+        return cls._MANAGER
+
+
+def resolve_proxy(cfg, manager=None):
+    """پروکسی مؤثر برای موتور فعال را حل کن.
+
+    برمی‌گرداند (proxy_url, route): proxy_url خالی یعنی مستقیم.
+    قانون تقدم: proxy دستی کاربر > تونل > مستقیم.
+    """
+    manager = manager or TunnelManager.get()
+    provider = (cfg or {}).get("provider", "gemini")
+    tunnel_cfg = normalize_tunnel((cfg or {}).get("tunnel"))
+    # ۱) proxy دستی کاربر (فیلد Gemini) همیشه اول است.
+    if provider == "gemini":
+        manual = ((cfg or {}).get("gemini_proxy") or "").strip()
+        if manual:
+            return manual, {"via": "manual", "state": "direct",
+                            "using_tunnel": False, "proxy": manual}
+    # ۲) سرور لوکال: مستقیم، بدون تونل.
+    _endpoint, is_local = provider_endpoint(
+        provider, effective_base_url(cfg))
+    if is_local:
+        return "", {"via": "direct", "state": "direct",
+                    "using_tunnel": False, "proxy": ""}
+    # ۳) تونل طبق حالت تنظیم‌شده.
+    route = manager.ensure(mode=tunnel_cfg["mode"], provider=provider,
+                           base_url=effective_base_url(cfg),
+                           tunnel_cfg=tunnel_cfg)
+    route = dict(route)
+    route["via"] = "tunnel" if route.get("using_tunnel") else "direct"
+    route["proxy"] = manager.http_proxy_url()
+    return route["proxy"], route
+
+
+def ensure_tunnel_forced(cfg, manager=None):
+    """بعد از خطای مکانی API: تونل را بالا بیاور و پروکسی‌اش را بده.
+
+    برمی‌گرداند proxy_url یا "" اگر تونل بالا نیامد.
+    """
+    manager = manager or TunnelManager.get()
+    tunnel_cfg = normalize_tunnel((cfg or {}).get("tunnel"))
+    provider = (cfg or {}).get("provider", "gemini")
+    if tunnel_cfg["mode"] == "direct":
+        return ""
+    if provider == "gemini" and ((cfg or {}).get("gemini_proxy") or "").strip():
+        return (cfg.get("gemini_proxy") or "").strip()
+    if manager.ensure_forced(provider=provider,
+                             base_url=effective_base_url(cfg),
+                             tunnel_cfg=tunnel_cfg):
+        return manager.http_proxy_url()
+    return ""

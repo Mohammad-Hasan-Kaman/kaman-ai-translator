@@ -1,0 +1,732 @@
+# -*- coding: utf-8 -*-
+"""Tunnel 3.4.0: Aether + Psiphon — core, config migration, proxy injection,
+the three modes, independence from Kemend, and the both-apps-open
+coexistence scenario. Offline: tests/fake_aether.py stands in for the
+real Aether binary (same flags, real HTTP CONNECT proxy).
+"""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+_TEST_HOME = tempfile.mkdtemp(prefix="kaman_v340_tunnel_")
+os.environ["APPDATA"] = _TEST_HOME
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import kaman_core as core
+import tunnel
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAKE_AETHER = os.path.join(HERE, "fake_aether.py")
+PROXY = "http://127.0.0.1:1832"
+# Translator port range (separate from Kemend's 1819-1831 by design).
+RANGE_LO, RANGE_HI = 1832, 1844
+
+
+def _proxy_handler_proxies(opener):
+    for handler in opener.handlers:
+        if isinstance(handler, urllib.request.ProxyHandler):
+            return handler.proxies
+    return None
+
+
+def _wait_port_open(port, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(0.5)
+        try:
+            if sock.connect_ex(("127.0.0.1", port)) == 0:
+                return True
+        finally:
+            sock.close()
+        time.sleep(0.2)
+    return False
+
+
+def _wait_port_closed(port, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(0.5)
+        try:
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                return True
+        finally:
+            sock.close()
+        time.sleep(0.2)
+    return False
+
+
+class _TargetHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"target-ok"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _start_target_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/"
+
+
+def _fetch_via_proxy(proxy_url, url, timeout=10):
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    with opener.open(url, timeout=timeout) as resp:
+        return resp.status, resp.read()
+
+
+def _install_fake_aether(tmpdir):
+    """Copy the fake binary into the shipped vendor layout.
+
+    On Windows the fake is a Python script, which Windows cannot
+    execute as a .exe: a small .bat launcher next to it runs the
+    script with the test interpreter (same flags, same behavior).
+    """
+    vendor = os.path.join(tmpdir, "vendor", "aether")
+    os.makedirs(vendor, exist_ok=True)
+    dest = os.path.join(vendor, "aether.exe")
+    shutil.copyfile(FAKE_AETHER, dest)
+    os.chmod(dest, 0o755)
+    script = os.path.join(vendor, "fake_aether.py")
+    shutil.copyfile(FAKE_AETHER, script)
+    if sys.platform == "win32":
+        bat = os.path.join(vendor, "aether.bat")
+        with open(bat, "w", encoding="utf-8") as fh:
+            fh.write("@echo off\r\n")
+            fh.write(f'"{sys.executable}" "%~dp0fake_aether.py" %*\r\n')
+    return os.path.join(tmpdir, "vendor")
+
+
+class TestNormalizeTunnel(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual(tunnel.normalize_tunnel(None),
+                         {"mode": "auto", "psiphon": True, "region": ""})
+        self.assertEqual(tunnel.normalize_tunnel({}),
+                         {"mode": "auto", "psiphon": True, "region": ""})
+
+    def test_stored_values_kept(self):
+        got = tunnel.normalize_tunnel(
+            {"mode": "tunnel", "psiphon": False, "region": "de"})
+        self.assertEqual(got, {"mode": "tunnel", "psiphon": False,
+                               "region": "DE"})
+
+    def test_invalid_mode_falls_back_to_auto(self):
+        got = tunnel.normalize_tunnel({"mode": "warp-only"})
+        self.assertEqual(got["mode"], "auto")
+
+    def test_non_dict_falls_back_to_defaults(self):
+        self.assertEqual(tunnel.normalize_tunnel("auto")["mode"], "auto")
+        self.assertEqual(tunnel.normalize_tunnel(42)["mode"], "auto")
+
+    def test_region_truncated_to_two_chars(self):
+        got = tunnel.normalize_tunnel({"region": "deu"})
+        self.assertEqual(got["region"], "DE")
+
+    def test_result_is_a_fresh_dict(self):
+        got = tunnel.normalize_tunnel(None)
+        got["mode"] = "direct"
+        self.assertEqual(tunnel.TUNNEL_DEFAULTS["mode"], "auto")
+
+
+class TestEffectiveBaseUrl(unittest.TestCase):
+    def test_default_localhost_base_is_empty_for_gemini(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini")
+        self.assertEqual(tunnel.effective_base_url(cfg), "")
+
+    def test_default_localhost_base_is_empty_for_anthropic(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="anthropic")
+        self.assertEqual(tunnel.effective_base_url(cfg), "")
+
+    def test_anthropic_custom_base_is_used(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="anthropic",
+                   anthropic_base_mode="custom",
+                   base_url="https://proxy.example.com")
+        self.assertEqual(tunnel.effective_base_url(cfg),
+                         "https://proxy.example.com")
+
+    def test_openai_localhost_base_is_used(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="openai",
+                   base_url="http://127.0.0.1:11434/v1")
+        self.assertEqual(tunnel.effective_base_url(cfg),
+                         "http://127.0.0.1:11434/v1")
+
+    def test_openai_remote_base_is_used(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="openai",
+                   base_url="https://api.example.com/v1")
+        self.assertEqual(tunnel.effective_base_url(cfg),
+                         "https://api.example.com/v1")
+
+    def test_gemini_custom_endpoint_is_used(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini",
+                   base_url="https://gemini.example.com")
+        self.assertEqual(tunnel.effective_base_url(cfg),
+                         "https://gemini.example.com")
+
+
+class TestProviderEndpoint(unittest.TestCase):
+    def test_defaults(self):
+        url, local = tunnel.provider_endpoint("gemini")
+        self.assertEqual(url, "https://generativelanguage.googleapis.com/")
+        self.assertFalse(local)
+        url, local = tunnel.provider_endpoint("anthropic")
+        self.assertEqual(url, "https://api.anthropic.com/")
+        self.assertFalse(local)
+        url, local = tunnel.provider_endpoint("openai")
+        self.assertEqual(url, "http://localhost:11434/")
+        self.assertTrue(local)
+
+    def test_loopback_base_url_never_tunnels(self):
+        for base in ("http://127.0.0.1:11434/v1",
+                     "http://localhost:8080/v1",
+                     "http://[::1]:11434/v1"):
+            _url, local = tunnel.provider_endpoint("openai", base)
+            self.assertTrue(local, base)
+
+    def test_remote_custom_base_url_tunnels(self):
+        url, local = tunnel.provider_endpoint(
+            "openai", "https://api.example.com/v1")
+        self.assertEqual(url, "https://api.example.com/")
+        self.assertFalse(local)
+        url, local = tunnel.provider_endpoint(
+            "anthropic", "https://proxy.example.com")
+        self.assertEqual(url, "https://proxy.example.com/")
+        self.assertFalse(local)
+
+
+class TestStatusFromResponse(unittest.TestCase):
+    def test_ok_statuses(self):
+        for status in (200, 201, 204, 301, 404, 500):
+            self.assertTrue(tunnel._status_from_response(status, ""),
+                            status)
+
+    def test_geo_blocked_statuses_fail(self):
+        self.assertFalse(tunnel._status_from_response(403, ""))
+        self.assertFalse(tunnel._status_from_response(451, ""))
+        self.assertFalse(tunnel._status_from_response(None, ""))
+
+
+class TestConfigMigration(unittest.TestCase):
+    def setUp(self):
+        path = core.config_file_path()
+        if os.path.exists(path):
+            os.remove(path)
+
+    def test_missing_config_gets_tunnel_defaults(self):
+        cfg = core.load_config()
+        self.assertEqual(cfg["tunnel"], tunnel.TUNNEL_DEFAULTS)
+
+    def test_old_config_without_tunnel_migrates(self):
+        cfg = dict(core.CONFIG_DEFAULTS)
+        cfg.pop("tunnel", None)
+        core.save_config(cfg)
+        restored = core.load_config()
+        self.assertEqual(restored["tunnel"], tunnel.TUNNEL_DEFAULTS)
+
+    def test_tunnel_settings_round_trip(self):
+        cfg = dict(core.CONFIG_DEFAULTS)
+        cfg["tunnel"] = {"mode": "tunnel", "psiphon": True, "region": "DE"}
+        core.save_config(cfg)
+        restored = core.load_config()
+        self.assertEqual(restored["tunnel"],
+                         {"mode": "tunnel", "psiphon": True, "region": "DE"})
+
+    def test_invalid_stored_mode_migrates_to_auto(self):
+        cfg = dict(core.CONFIG_DEFAULTS)
+        cfg["tunnel"] = {"mode": "warp-only", "psiphon": True, "region": ""}
+        core.save_config(cfg)
+        restored = core.load_config()
+        self.assertEqual(restored["tunnel"]["mode"], "auto")
+
+
+class TestProxyInjection(unittest.TestCase):
+    def test_openai_engine_uses_proxy_opener(self):
+        engine = core.OpenAICompatEngine(
+            "http://127.0.0.1:11434/v1", "key", "model",
+            proxy_url=PROXY)
+        self.assertEqual(engine.proxy_url, PROXY)
+        self.assertEqual(_proxy_handler_proxies(engine._opener),
+                         {"http": PROXY, "https": PROXY})
+
+    def test_anthropic_engine_uses_proxy_opener(self):
+        engine = core.AnthropicEngine("key", "claude-sonnet-5-5",
+                                      proxy_url=PROXY)
+        self.assertEqual(engine.proxy_url, PROXY)
+        self.assertEqual(_proxy_handler_proxies(engine._opener),
+                         {"http": PROXY, "https": PROXY})
+
+    def test_engines_without_proxy_keep_env_proxies(self):
+        with mock.patch.object(urllib.request, "getproxies",
+                               return_value={}):
+            engine = core.OpenAICompatEngine(
+                "http://127.0.0.1:11434/v1", "key", "model")
+            self.assertEqual(engine.proxy_url, "")
+            # urllib drops a ProxyHandler with an empty proxy map, so
+            # the opener is plain direct — no proxy handler at all.
+            self.assertIsNone(_proxy_handler_proxies(engine._opener))
+
+    def test_make_engine_passes_proxy_to_all_three(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="openai",
+                   base_url="http://127.0.0.1:11434/v1",
+                   api_key="k", model="m")
+        engine = core.make_engine(cfg, proxy_url=PROXY)
+        self.assertEqual(engine.proxy_url, PROXY)
+
+        cfg = dict(core.CONFIG_DEFAULTS, provider="anthropic",
+                   api_key="k", model="claude-sonnet-5-5")
+        engine = core.make_engine(cfg, proxy_url=PROXY)
+        self.assertEqual(engine.proxy_url, PROXY)
+
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini",
+                   api_key="k", model="gemini-3.8-flash")
+        engine = core.make_engine(cfg, proxy_url=PROXY)
+        opts = engine.client._api_client._http_options
+        self.assertEqual(opts.client_args["proxy"], PROXY)
+
+    def test_make_engine_without_proxy_keeps_old_behavior(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="openai",
+                   base_url="http://127.0.0.1:11434/v1",
+                   api_key="k", model="m")
+        self.assertEqual(core.make_engine(cfg).proxy_url, "")
+        cfg = dict(core.CONFIG_DEFAULTS, provider="anthropic",
+                   api_key="k", model="claude-sonnet-5-5")
+        self.assertEqual(core.make_engine(cfg).proxy_url, "")
+
+    def test_make_engine_custom_openai_endpoint_gets_proxy(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="openai",
+                   base_url="https://custom.example.com/v1",
+                   api_key="k", model="m")
+        engine = core.make_engine(cfg, proxy_url=PROXY)
+        self.assertEqual(engine.proxy_url, PROXY)
+        self.assertEqual(engine.base_url, "https://custom.example.com/v1")
+
+
+class TestTunnelManagerModes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v340_mgr_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_direct_mode_never_spawns(self):
+        with mock.patch.object(
+                tunnel.TunnelManager, "_spawn_attempt",
+                side_effect=AssertionError("must not spawn")):
+            route = self.mgr.ensure(mode="direct", provider="gemini")
+        self.assertFalse(route["using_tunnel"])
+        self.assertIsNone(self.mgr.proc)
+        self.assertEqual(route["state"], "direct")
+
+    def test_auto_ir_uses_tunnel(self):
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        calls = []
+        orig = self.mgr.run_attempt
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            calls.append(attempt["id"])
+            self.mgr.using_tunnel = True
+            self.mgr.http_port = 1835
+            self.mgr.protocol_label = attempt["label"]
+            return {"ok": True}
+
+        self.mgr.run_attempt = fake_run
+        route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertTrue(route["using_tunnel"])
+        self.assertTrue(calls)
+        self.assertEqual(calls[0], "masque-h2")
+
+    def test_auto_us_direct_ok_stays_direct(self):
+        self.mgr.detect_ip = lambda: {"ip": "8.8.8.8", "country": "US"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: True
+        with mock.patch.object(
+                tunnel.TunnelManager, "run_attempt",
+                side_effect=AssertionError("must not spawn")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertFalse(route["using_tunnel"])
+
+    def test_auto_us_direct_fails_goes_tunnel(self):
+        self.mgr.detect_ip = lambda: {"ip": "8.8.8.8", "country": "US"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        self.mgr.run_attempt = lambda a, t, s, tg: (
+            setattr(self.mgr, "using_tunnel", True),
+            setattr(self.mgr, "http_port", 1835),
+            {"ok": True})[-1]
+        route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertTrue(route["using_tunnel"])
+
+    def test_loopback_never_tunnels_and_never_detects_ip(self):
+        self.mgr.detect_ip = mock.Mock(
+            side_effect=AssertionError("must not detect ip"))
+        route = self.mgr.ensure(mode="auto", provider="openai",
+                                base_url="http://127.0.0.1:11434/v1")
+        self.assertFalse(route["using_tunnel"])
+        self.mgr.detect_ip.assert_not_called()
+
+    def test_ladder_with_psiphon(self):
+        ids = [a["id"] for a in self.mgr.attempts()]
+        self.assertEqual(ids, ["masque-h2", "masque-h3", "wg", "gool",
+                               "mim", "psiphon", "psiphon-only"])
+
+    def test_ladder_without_psiphon(self):
+        self.mgr._settings = {"mode": "auto", "psiphon": False,
+                              "region": ""}
+        ids = [a["id"] for a in self.mgr.attempts()]
+        self.assertEqual(ids, ["masque-h2", "masque-h3", "wg", "gool",
+                               "mim"])
+
+    def test_build_args_masque_sni_and_ports(self):
+        self.mgr.socks_port = 1832
+        self.mgr.http_port = 1833
+        args = self.mgr.build_args(tunnel.BASE_ATTEMPTS[0],
+                                   sni="chatgpt.com")
+        self.assertIn("--masque-sni", args)
+        self.assertIn("chatgpt.com", args)
+        self.assertIn("127.0.0.1:1832", args)
+        self.assertIn("127.0.0.1:1833", args)
+        self.assertIn("--noize", args)
+        self.assertIn("--quick-reconnect", args)
+
+    def test_build_args_psiphon_region(self):
+        self.mgr._settings = {"mode": "auto", "psiphon": True,
+                              "region": "de"}
+        args = self.mgr.build_args(tunnel.PSIPHON_ATTEMPTS[0])
+        self.assertIn("--psiphon-region", args)
+        self.assertIn("DE", args)
+        args = self.mgr.build_args(tunnel.BASE_ATTEMPTS[0])
+        self.assertNotIn("--psiphon-region", args)
+
+    def test_masque_sni_rotation(self):
+        self.assertEqual(tunnel.TunnelManager.masque_snis_for("1.2.3.4"),
+                         ["chatgpt.com", "scopus.com", "sourceforge.net"])
+        self.assertEqual(
+            tunnel.TunnelManager.masque_snis_for("2001:db8::1"), [None])
+
+    def test_free_port_uses_translator_range(self):
+        port = self.mgr.free_port()
+        self.assertGreaterEqual(port, RANGE_LO)
+        self.assertLessEqual(port, RANGE_HI)
+
+    def test_free_port_skips_occupied_ports(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", RANGE_LO))
+        sock.listen(1)
+        try:
+            port = self.mgr.free_port()
+            self.assertNotEqual(port, RANGE_LO)
+            self.assertGreaterEqual(port, RANGE_LO)
+            self.assertLessEqual(port, RANGE_HI)
+        finally:
+            sock.close()
+
+    def test_find_binary(self):
+        vendor = _install_fake_aether(self.tmp)
+        mgr2 = tunnel.TunnelManager(vendor_dir=vendor,
+                                    data_dir=self.tmp)
+        found = mgr2.find_binary()
+        self.assertTrue(found.endswith("aether.exe"))
+        self.assertTrue(os.path.isfile(found))
+        self.assertTrue(found.startswith(self.tmp))
+        # No candidate anywhere -> None (the repo checkout itself
+        # ships the real binary, so patch the candidate list here).
+        with mock.patch.object(
+                tunnel.TunnelManager, "_candidate_binary_paths",
+                return_value=[]):
+            self.assertIsNone(tunnel.TunnelManager(
+                vendor_dir="/nonexistent", data_dir=self.tmp
+            ).find_binary())
+
+    def test_no_adopt_method(self):
+        # Independence rule (user order 19:32): the translator never
+        # adopts another app's tunnel — there is no adopt at all.
+        self.assertFalse(hasattr(self.mgr, "adopt_existing"))
+
+
+class TestResolveProxy(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v340_resolve_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_manual_gemini_proxy_wins_without_tunnel(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini",
+                   gemini_proxy="http://127.0.0.1:9999")
+        with mock.patch.object(
+                tunnel.TunnelManager, "ensure",
+                side_effect=AssertionError("must not ensure")):
+            proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        self.assertEqual(proxy, "http://127.0.0.1:9999")
+        self.assertEqual(route["via"], "manual")
+
+    def test_local_server_is_direct_without_tunnel(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="openai",
+                   base_url="http://127.0.0.1:11434/v1")
+        with mock.patch.object(
+                tunnel.TunnelManager, "ensure",
+                side_effect=AssertionError("must not ensure")):
+            proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        self.assertEqual(proxy, "")
+        self.assertEqual(route["via"], "direct")
+
+    def test_tunnel_route_returns_proxy(self):
+        self.mgr.ensure = lambda **kw: {"using_tunnel": True,
+                                        "state": "tunnel"}
+        self.mgr.http_port = 1835
+        self.mgr.using_tunnel = True
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini")
+        proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        self.assertEqual(proxy, "http://127.0.0.1:1835")
+        self.assertEqual(route["via"], "tunnel")
+
+    def test_gemini_default_config_is_not_treated_as_local(self):
+        # Regression: CONFIG_DEFAULTS carries the OpenAI localhost
+        # base_url; for Gemini that must not mean "local" or the
+        # tunnel would never engage for Gemini/Anthropic.
+        self.mgr.ensure = lambda **kw: {"using_tunnel": True,
+                                        "state": "tunnel"}
+        self.mgr.http_port = 1835
+        self.mgr.using_tunnel = True
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini")
+        self.assertEqual(cfg.get("base_url"), "http://localhost:11434/v1")
+        proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        self.assertEqual(proxy, "http://127.0.0.1:1835")
+        self.assertEqual(route["via"], "tunnel")
+
+    def test_ensure_tunnel_forced_direct_returns_empty(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini",
+                   tunnel={"mode": "direct", "psiphon": True, "region": ""})
+        self.assertEqual(tunnel.ensure_tunnel_forced(cfg, manager=self.mgr),
+                         "")
+
+
+class _FakeAetherCase(unittest.TestCase):
+    """Base for tests that really spawn the fake Aether binary."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v340_fake_")
+        self.vendor = _install_fake_aether(self.tmp)
+        self.data = os.path.join(self.tmp, "data")
+        self.mgr = tunnel.TunnelManager(vendor_dir=self.vendor,
+                                        data_dir=self.data)
+        if sys.platform == "win32":
+            # Windows cannot execute the .py fake as an .exe; run it
+            # through the .bat launcher (same flags, same behavior).
+            self.mgr.bin_path = os.path.join(
+                self.vendor, "aether", "aether.bat")
+        self.server, self.target_url = _start_target_server()
+
+    def tearDown(self):
+        self.mgr.stop()
+        try:
+            self.server.shutdown()
+            self.server.server_close()
+        except Exception:
+            pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class TestFakeAetherIntegration(_FakeAetherCase):
+    def test_run_attempt_spawns_own_proxy_and_passes_traffic(self):
+        result = self.mgr.run_attempt(tunnel.BASE_ATTEMPTS[0], 60, None,
+                                      [self.target_url])
+        try:
+            self.assertTrue(result.get("ok"), result)
+            self.assertTrue(self.mgr.using_tunnel)
+            self.assertGreaterEqual(self.mgr.socks_port, RANGE_LO)
+            self.assertLessEqual(self.mgr.socks_port, RANGE_HI)
+            self.assertGreaterEqual(self.mgr.http_port, RANGE_LO)
+            self.assertLessEqual(self.mgr.http_port, RANGE_HI)
+            self.assertNotEqual(self.mgr.socks_port, self.mgr.http_port)
+            proxy = self.mgr.http_proxy_url()
+            status, body = _fetch_via_proxy(proxy, self.target_url)
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"target-ok")
+            self.assertTrue(self.mgr.verify_proxy(proxy, 15,
+                                                  [self.target_url]))
+        finally:
+            owned = self.mgr.proc
+            owned_port = self.mgr.http_port
+            self.mgr.stop()
+            if owned is not None:
+                self.assertIsNotNone(owned.poll())
+            self.assertTrue(_wait_port_closed(owned_port, timeout=5))
+
+    def test_ensure_tunnel_mode_end_to_end(self):
+        self.mgr.detect_ip = lambda: {"ip": "8.8.8.8", "country": "US"}
+        self.mgr._fetch_exit_ip = lambda: None
+        real_verify = tunnel.TunnelManager.verify_proxy
+        self.mgr.verify_proxy = (
+            lambda proxy, timeout, targets: real_verify(
+                self.mgr, proxy, timeout, [self.target_url]))
+        route = self.mgr.ensure(mode="tunnel", provider="gemini")
+        try:
+            self.assertTrue(route["using_tunnel"], route)
+            proxy = self.mgr.http_proxy_url()
+            self.assertTrue(proxy.startswith("http://127.0.0.1:18"))
+            status, body = _fetch_via_proxy(proxy, self.target_url)
+            self.assertEqual((status, body), (200, b"target-ok"))
+        finally:
+            self.mgr.stop()
+
+    def test_stop_kills_only_the_owned_process(self):
+        result = self.mgr.run_attempt(tunnel.BASE_ATTEMPTS[0], 60, None,
+                                      [self.target_url])
+        self.assertTrue(result.get("ok"), result)
+        owned = self.mgr.proc
+        self.assertIsNotNone(owned)
+        self.assertIsNone(owned.poll())
+        http_port = self.mgr.http_port
+        self.mgr.stop()
+        self.assertIsNotNone(owned.poll())
+        self.assertTrue(_wait_port_closed(http_port, timeout=5))
+
+
+class TestCoexistence(_FakeAetherCase):
+    """Both apps open at once (user note 19:38): Kemend's tunnel and the
+    translator's tunnel must not interfere — each runs its own Aether on
+    its own port, with its own WARP identity and data dir, and closing
+    one must not kill the other's tunnel."""
+
+    # Kemend's range (1819-1831); the simulated Kemend tunnel takes
+    # two ports that are actually bindable right now, so a real Kemend
+    # tunnel — or a leftover listener from an earlier test — can never
+    # make this test bind-fail.
+    KEMEND_RANGE = (1819, 1831)
+
+    def _bindable_port_in_kemend_range(self, exclude=frozenset()):
+        for port in range(self.KEMEND_RANGE[0], self.KEMEND_RANGE[1] + 1):
+            if port in exclude:
+                continue
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+            finally:
+                sock.close()
+        return None
+
+    def setUp(self):
+        super().setUp()
+        self.kemend_data = os.path.join(self.tmp, "kemend-data")
+        os.makedirs(self.kemend_data, exist_ok=True)
+        self.kemend_socks = self._bindable_port_in_kemend_range()
+        self.kemend_http = self._bindable_port_in_kemend_range(
+            exclude={self.kemend_socks})
+        self.assertIsNotNone(self.kemend_socks)
+        self.assertIsNotNone(self.kemend_http)
+        # Simulate Kemend's running tunnel: a fake Aether on Kemend's
+        # range, with its own data dir.
+        self.kemend_proc = subprocess.Popen(
+            [sys.executable, FAKE_AETHER,
+             "--bind", f"127.0.0.1:{self.kemend_socks}",
+             "--http-proxy", f"127.0.0.1:{self.kemend_http}"],
+            cwd=self.kemend_data,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertTrue(_wait_port_open(self.kemend_socks, timeout=10))
+        self.assertTrue(_wait_port_open(self.kemend_http, timeout=10))
+
+    def tearDown(self):
+        try:
+            if self.kemend_proc.poll() is None:
+                self.kemend_proc.terminate()
+                try:
+                    self.kemend_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.kemend_proc.kill()
+        except Exception:
+            pass
+        super().tearDown()
+
+    def _stub_network(self):
+        self.mgr.detect_ip = lambda: {"ip": "8.8.8.8", "country": "US"}
+        self.mgr._fetch_exit_ip = lambda: None
+        real_verify = tunnel.TunnelManager.verify_proxy
+        self.mgr.verify_proxy = (
+            lambda proxy, timeout, targets: real_verify(
+                self.mgr, proxy, timeout, [self.target_url]))
+
+    def test_translator_ignores_kemend_range(self):
+        # Even with Kemend's tunnel up on its range, the translator's
+        # free-port scan stays inside its own 1832-1844 range.
+        port = self.mgr.free_port()
+        self.assertGreaterEqual(port, RANGE_LO)
+        self.assertLessEqual(port, RANGE_HI)
+        self.assertNotIn(port, (self.kemend_socks, self.kemend_http))
+
+    def test_both_tunnels_up_independent(self):
+        self._stub_network()
+        route = self.mgr.ensure(mode="tunnel", provider="gemini")
+        try:
+            self.assertTrue(route["using_tunnel"], route)
+            # Own ports, inside the translator range — never Kemend's.
+            self.assertGreaterEqual(self.mgr.http_port, RANGE_LO)
+            self.assertLessEqual(self.mgr.http_port, RANGE_HI)
+            self.assertGreaterEqual(self.mgr.socks_port, RANGE_LO)
+            self.assertLessEqual(self.mgr.socks_port, RANGE_HI)
+            self.assertNotIn(self.mgr.http_port,
+                             (self.kemend_socks, self.kemend_http))
+            # Own process, own WARP identity folder.
+            self.assertIsNotNone(self.mgr.proc)
+            self.assertNotEqual(self.mgr.proc.pid, self.kemend_proc.pid)
+            self.assertNotEqual(os.path.abspath(self.mgr.data_dir()),
+                                os.path.abspath(self.kemend_data))
+            # Both tunnels pass real traffic at the same time.
+            status, body = _fetch_via_proxy(self.mgr.http_proxy_url(),
+                                            self.target_url)
+            self.assertEqual((status, body), (200, b"target-ok"))
+            kemend_proxy = f"http://127.0.0.1:{self.kemend_http}"
+            status, body = _fetch_via_proxy(kemend_proxy, self.target_url)
+            self.assertEqual((status, body), (200, b"target-ok"))
+        finally:
+            owned = self.mgr.proc
+            owned_port = self.mgr.http_port
+            self.mgr.stop()
+            # Closing the translator kills only its own Aether.
+            if owned is not None:
+                self.assertIsNotNone(owned.poll())
+            self.assertTrue(_wait_port_closed(owned_port, timeout=5))
+            # Kemend's tunnel is untouched: process alive, ports open,
+            # still passing traffic.
+            self.assertIsNone(self.kemend_proc.poll())
+            self.assertTrue(_wait_port_open(self.kemend_http, timeout=5))
+            status, body = _fetch_via_proxy(
+                f"http://127.0.0.1:{self.kemend_http}", self.target_url)
+            self.assertEqual((status, body), (200, b"target-ok"))
+
+    def test_stop_without_own_tunnel_touches_nothing(self):
+        self.mgr.stop()
+        self.assertIsNone(self.kemend_proc.poll())
+        self.assertTrue(_wait_port_open(self.kemend_http, timeout=5))
+
+
+if __name__ == "__main__":
+    unittest.main()

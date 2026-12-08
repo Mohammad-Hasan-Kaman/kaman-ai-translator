@@ -24,8 +24,10 @@ from collections import Counter
 
 import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی است و هشدار می‌دهد)
 
+import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
+
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.4.0"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -248,6 +250,7 @@ CONFIG_DEFAULTS = {
     "anthropic_base_mode": "default",      # default | custom — سرور Anthropic یا آدرس دلخواه
     "base_url": "http://localhost:11434/v1",
     "gemini_proxy": "",
+    "tunnel": {"mode": "auto", "psiphon": True, "region": ""},
     "gemini_endpoint_version": 1,
     "model": "gemini-3.8-flash",
     "direction": "en2fa",                 # en2fa | fa2en | en2ar | ar2en | fa2ar | ar2fa
@@ -555,6 +558,9 @@ def load_config():
             cfg["gemini_proxy"] = (
                 _safe_decrypt(raw_proxy) if is_encrypted(raw_proxy) else raw_proxy
             )
+            # تنظیمات تونل: dict تازه و نرمال‌شده (مهاجرت بی‌صدا از نسخه‌های
+            # قدیمی که این کلید را ندارند؛ مقدار نامعتبر به پیش‌فرض برمی‌گردد).
+            cfg["tunnel"] = tunnel.normalize_tunnel(data.get("tunnel"))
             stored_profiles = data.get("profiles")
     except (OSError, ValueError):
         # کانفیگ خراب را کنار می‌گذاریم تا کلید رمزنگاری‌شده قابل بازیابی بماند
@@ -562,6 +568,7 @@ def load_config():
             os.replace(config_file_path(), config_file_path() + ".corrupt.bak")
         except OSError:
             pass
+        cfg["tunnel"] = tunnel.normalize_tunnel(None)
         _ensure_profiles(cfg)
         return cfg
 
@@ -1348,6 +1355,20 @@ def ensure_indicator_assets():
 # موتورهای ترجمه
 # --------------------------------------------------------------------------
 
+def _url_opener(proxy_url=""):
+    """Opener مخصوص urllib با پروکسی صریح (HTTP CONNECT).
+
+    بدون پروکسی صریح، پروکسی‌های محیطی (HTTPS_PROXY) مثل رفتار پیش‌فرض
+    urlopen خوانده می‌شوند تا تنظیمات سیستمی کاربر حفظ شود.
+    """
+    if (proxy_url or "").strip():
+        proxy = proxy_url.strip()
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler(urllib.request.getproxies()))
+
+
 class BaseEngine:
     provider = "?"
 
@@ -1537,11 +1558,14 @@ class OpenAICompatEngine(BaseEngine):
 
     provider = "openai"
 
-    def __init__(self, base_url, api_key, model, temperature=0.1):
+    def __init__(self, base_url, api_key, model, temperature=0.1,
+                 proxy_url=""):
         self.base_url = (base_url or "http://localhost:11434/v1").rstrip("/")
         self.api_key = api_key or "not-needed"
         self.model = model or ""
         self.temperature = float(temperature)
+        self.proxy_url = (proxy_url or "").strip()
+        self._opener = _url_opener(self.proxy_url)
 
     @staticmethod
     def _has_chat_capability(item):
@@ -1572,7 +1596,7 @@ class OpenAICompatEngine(BaseEngine):
             url, headers={"Authorization": f"Bearer {self.api_key}"}, method="GET"
         )
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with self._opener.open(req, timeout=20) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             raise TranslationError(
@@ -1632,7 +1656,7 @@ class OpenAICompatEngine(BaseEngine):
         last_error = None
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with self._opener.open(req, timeout=timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 body = ""
@@ -1776,12 +1800,15 @@ class AnthropicEngine(BaseEngine):
     provider = "anthropic"
 
     def __init__(self, api_key, model, temperature=0.1,
-                 max_tokens=ANTHROPIC_DEFAULT_MAX_TOKENS, base_url=""):
+                 max_tokens=ANTHROPIC_DEFAULT_MAX_TOKENS, base_url="",
+                 proxy_url=""):
         self.api_key = api_key or ""
         self.model = model or ANTHROPIC_DEFAULT_MODEL
         self.temperature = float(temperature)
         self.max_tokens = int(max_tokens) if max_tokens else ANTHROPIC_DEFAULT_MAX_TOKENS
         self.base_url = (base_url or ANTHROPIC_API_BASE_URL).rstrip("/")
+        self.proxy_url = (proxy_url or "").strip()
+        self._opener = _url_opener(self.proxy_url)
 
     def _post(self, payload, timeout=600):
         url = f"{self.base_url}/v1/messages"
@@ -1800,7 +1827,7 @@ class AnthropicEngine(BaseEngine):
         last_error = None
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with self._opener.open(req, timeout=timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 body = ""
@@ -1939,7 +1966,11 @@ def estimate_anthropic_cost_for_pages(doc, model, start=0, end=None):
     return estimate
 
 
-def make_engine(cfg):
+def make_engine(cfg, proxy_url=None):
+    """ساخت موتور فعال. proxy_url صریح (از resolve_proxy تونل) وقتی
+    داده شود برای هر سه موتور اعمال می‌شود — از جمله سرورهای کاستوم؛
+    وقتی None است رفتار قبلی حفظ می‌شود (فقط Gemini از gemini_proxy
+    استفاده می‌کند و بقیه مستقیم‌اند)."""
     provider = cfg.get("provider", "gemini")
     if provider == "openai":
         return OpenAICompatEngine(
@@ -1947,6 +1978,7 @@ def make_engine(cfg):
             cfg.get("api_key", ""),
             cfg.get("model", ""),
             cfg.get("temperature", 0.1),
+            proxy_url="" if proxy_url is None else proxy_url,
         )
     if provider == "anthropic":
         key = (cfg.get("api_key") or "").strip()
@@ -1970,6 +2002,7 @@ def make_engine(cfg):
             model,
             cfg.get("temperature", 0.1),
             base_url=base_url,
+            proxy_url="" if proxy_url is None else proxy_url,
         )
     key = (cfg.get("api_key") or "").strip()
     if not key:
@@ -1982,7 +2015,9 @@ def make_engine(cfg):
         cfg.get("model", "gemini-3.8-flash"),
         cfg.get("temperature", 0.1),
         base_url=gemini_endpoint,
-        proxy_url=cfg.get("gemini_proxy", ""),
+        proxy_url=(
+            cfg.get("gemini_proxy", "") if proxy_url is None else proxy_url
+        ),
     )
 
 

@@ -42,3 +42,5 @@ Thumbs.db
 # Keep the source code, but ignore the large compiled EXE for git history (upload via Release instead)
 # Uncomment below if you want to ignore the EXE completely
 # translator_app_v3.exe
+# Aether tunnel core (fetched by scripts/fetch_aether.py; AGPL/GPL binaries, not source)
+vendor/

@@ -53,6 +53,7 @@ from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication
 import pymupdf  # PyMuPDF (نام جدید؛ بدون هشدار قدیمی fitz)
 
 import kaman_core as core
+import tunnel
 from kaman_core import (
     APP_VERSION, DIRECTIONS, CONFIG_DEFAULTS,
     TranslationError, CancelledError, QuotaExhaustedError,
@@ -318,6 +319,27 @@ STRINGS = {
         "gemini_proxy_label": "آدرس پراکسی شبکه (اختیاری):",
         "gemini_proxy_ph": "مثلاً http://127.0.0.1:7890",
         "gemini_proxy_hint": "اگر پراکسی/VPN شما آدرس محلی دارد، اینجا وارد کنید. اگر خالی بماند، برنامه متغیر سیستم HTTPS_PROXY را استفاده می‌کند.",
+        "tunnel_section": "اتصال امن",
+        "tunnel_toggle": "اتصال امن خودکار",
+        "tunnel_toggle_hint": "اگر هوش مصنوعی از اینترنت شما در دسترس نباشد، برنامه خودش به‌صورت امن وصل می‌شود؛ نیازی به وی‌پی‌ان ندارید.",
+        "tunnel_advanced": "تنظیمات پیشرفتهٔ اتصال",
+        "tunnel_mode_label": "حالت اتصال:",
+        "tunnel_mode_auto": "خودکار (پیشنهادی)",
+        "tunnel_mode_tunnel": "همیشه امن",
+        "tunnel_mode_direct": "همیشه مستقیم (خاموش)",
+        "tunnel_psiphon": "استفاده از سایفون برای خروجی خارجی",
+        "tunnel_psiphon_hint": "اگر خروجی معمول تونل برای ارائه‌دهنده مسدود باشد، از سایفون استفاده می‌شود تا آی‌پی یک کشور خارجی بگیرد.",
+        "tunnel_region_label": "کشور خروجی سایفون (اختیاری):",
+        "tunnel_region_ph": "مثلاً DE — خالی یعنی خودکار",
+        "tunnel_reset": "بازگردانی پیش‌فرض",
+        "tunnel_retry": "تلاش دوباره",
+        "tunnel_status_direct": "مستقیم",
+        "tunnel_status_tunnel": "اتصال امن",
+        "tunnel_status_connecting": "در حال اتصال امن…",
+        "tunnel_status_error": "اتصال امن نشد",
+        "tunnel_status_offline": "آفلاین",
+        "tunnel_last_check": "آخرین بررسی: {time}",
+        "tunnel_fallback_notice": "اتصال امن برقرار نشد؛ با اتصال مستقیم ادامه می‌دهیم.",
         "api_label": "API Key:",
         "show_key": "نمایش",
         "model_label": "مدل:",
@@ -481,6 +503,27 @@ STRINGS = {
         "gemini_proxy_label": "Network proxy URL (optional):",
         "gemini_proxy_ph": "e.g. http://127.0.0.1:7890",
         "gemini_proxy_hint": "If your proxy/VPN exposes a local address, enter it here. If blank, the app uses the system HTTPS_PROXY variable.",
+        "tunnel_section": "Secure connection",
+        "tunnel_toggle": "Automatic secure connection",
+        "tunnel_toggle_hint": "If the AI is unreachable from your connection, the app connects securely by itself — no VPN needed.",
+        "tunnel_advanced": "Advanced connection settings",
+        "tunnel_mode_label": "Connection mode:",
+        "tunnel_mode_auto": "Automatic (recommended)",
+        "tunnel_mode_tunnel": "Always secure",
+        "tunnel_mode_direct": "Always direct (off)",
+        "tunnel_psiphon": "Use Psiphon for a foreign exit",
+        "tunnel_psiphon_hint": "If the tunnel's usual exit is blocked for the provider, Psiphon is used to get an exit IP from another country.",
+        "tunnel_region_label": "Psiphon exit country (optional):",
+        "tunnel_region_ph": "e.g. DE — blank means automatic",
+        "tunnel_reset": "Restore defaults",
+        "tunnel_retry": "Retry",
+        "tunnel_status_direct": "Direct",
+        "tunnel_status_tunnel": "Secure connection",
+        "tunnel_status_connecting": "Establishing a secure connection…",
+        "tunnel_status_error": "Secure connection failed",
+        "tunnel_status_offline": "Offline",
+        "tunnel_last_check": "Last check: {time}",
+        "tunnel_fallback_notice": "Secure connection failed; continuing directly.",
         "api_label": "API Key:",
         "show_key": "Show",
         "model_label": "Model:",
@@ -604,6 +647,55 @@ def align_spin_value_right(spin):
 
 # ============================== تردها ==============================
 
+def _make_engine_with_route(cfg):
+    """ساخت موتور با پروکسی مؤثر (دستی > تونل > مستقیم)."""
+    proxy_url, _route = tunnel.resolve_proxy(cfg)
+    return make_engine(cfg, proxy_url=proxy_url)
+
+
+def _call_with_location_retry(cfg, engine, action):
+    """action(engine) را اجرا کن؛ اگر خطای مکانی آمد، تونل را اجباری
+    بالا بیاور و یک بار با موتور تازه تلاش کن. برمی‌گرداند
+    (نتیجه، موتورِ استفاده‌شده) تا فراخوانِ بعدی با موتور تازه ادامه دهد."""
+    try:
+        return action(engine), engine
+    except TranslationError as exc:
+        if str(exc) != core.msg("gemini_location"):
+            raise
+        proxy = tunnel.ensure_tunnel_forced(cfg)
+        if not proxy:
+            raise
+        new_engine = make_engine(cfg, proxy_url=proxy)
+        return action(new_engine), new_engine
+
+
+class _TunnelRefreshWorker(QThread):
+    """مانیتور دوره‌ای تونل در ترد جدا (تا رابط کاربری قفل نشود).
+
+    وضعیت تازه از طریق callback مدیر تونل → سیگنال به پنجرهٔ اصلی می‌رسد.
+    """
+
+    def __init__(self, cfg, force=False):
+        super().__init__()
+        self.cfg = dict(cfg)
+        self.force = force
+
+    def run(self):
+        try:
+            manager = tunnel.TunnelManager.get()
+            if self.force:
+                tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
+                manager.ensure(
+                    mode=tunnel_cfg["mode"],
+                    provider=self.cfg.get("provider", "gemini"),
+                    base_url=tunnel.effective_base_url(self.cfg),
+                    tunnel_cfg=tunnel_cfg, force=True)
+            else:
+                manager.refresh()
+        except Exception:
+            pass
+
+
 class ApiTestWorker(QThread):
     done = pyqtSignal(bool, str)
 
@@ -613,8 +705,9 @@ class ApiTestWorker(QThread):
 
     def run(self):
         try:
-            engine = make_engine(self.cfg)
-            ok, msg = engine.test()
+            (ok, msg), _engine = _call_with_location_retry(
+                self.cfg, _make_engine_with_route(self.cfg),
+                lambda engine: engine.test())
         except Exception as exc:  # noqa: BLE001
             ok, msg = False, str(exc)
         self.done.emit(ok, msg)
@@ -635,8 +728,10 @@ class AiStructureWorker(QThread):
 
     def run(self):
         try:
-            engine = make_engine(self.cfg)
-            merged = ai_structure_pass(engine, self.sample, self.local)
+            merged, _engine = _call_with_location_retry(
+                self.cfg, _make_engine_with_route(self.cfg),
+                lambda engine: ai_structure_pass(
+                    engine, self.sample, self.local))
             if merged:
                 self.done.emit(self.job, merged)
             else:
@@ -666,7 +761,7 @@ class SinglePageWorker(QThread):
             if err:
                 self.failed.emit(err)
                 return
-            engine = make_engine(self.cfg)
+            engine = _make_engine_with_route(self.cfg)
             page_obj = self.doc.load_page(self.page)
 
             def on_prog(i, n):
@@ -674,10 +769,13 @@ class SinglePageWorker(QThread):
                     S("wk_chunk", i=i, n=n) if n > 1 else S("wk_page")
                 )
 
-            text, tail, _source = translate_page(
-                engine, page_obj, self.cfg, self.direction,
-                context_tail="", structure_block=self.structure_block,
-                on_progress=on_prog, on_partial=self.partial.emit,
+            (text, tail, _source), _engine = _call_with_location_retry(
+                self.cfg, engine,
+                lambda eng: translate_page(
+                    eng, page_obj, self.cfg, self.direction,
+                    context_tail="", structure_block=self.structure_block,
+                    on_progress=on_prog, on_partial=self.partial.emit,
+                ),
             )
             self.result_ready.emit(text, tail)
         except QuotaExhaustedError as exc:
@@ -761,7 +859,7 @@ class BatchWorker(QThread):
     def run(self):
         done_this_run = 0
         try:
-            engine = make_engine(self.cfg)
+            engine = _make_engine_with_route(self.cfg)
             todo = self.job.missing_pages(self.start_page, self.end_page)
             total_todo = len(todo)
             if total_todo == 0:
@@ -775,7 +873,7 @@ class BatchWorker(QThread):
                 if not self._continue():
                     raise CancelledError()
                 if self._cfg_dirty:
-                    engine = make_engine(self.cfg)  # تنظیمات جدید (کلید/مدل/آدرس) اعمال شد
+                    engine = _make_engine_with_route(self.cfg)  # تنظیمات جدید (کلید/مدل/آدرس) اعمال شد
                     self._cfg_dirty = False
                 page_obj = self.doc.load_page(page)
                 self.page_started.emit(page)
@@ -786,11 +884,15 @@ class BatchWorker(QThread):
                 def on_partial(_text, page=page):
                     self.page_status.emit(S("wk_page_working", p=page + 1))
 
-                text, context, source = translate_page(
-                    engine, page_obj, self.cfg, self.direction,
-                    context_tail=context, structure_block=self.structure_block,
-                    on_progress=on_prog, on_partial=on_partial,
-                    should_continue=self._continue,
+                (text, context, source), engine = _call_with_location_retry(
+                    self.cfg, engine,
+                    lambda eng: translate_page(
+                        eng, page_obj, self.cfg, self.direction,
+                        context_tail=context,
+                        structure_block=self.structure_block,
+                        on_progress=on_prog, on_partial=on_partial,
+                        should_continue=self._continue,
+                    ),
                 )
 
                 if self.qc and source:
@@ -913,6 +1015,59 @@ class SettingsDialog(QDialog):
         self.lbl_gemini_proxy_hint.setWordWrap(True)
         self.lbl_gemini_proxy_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
         layout.addWidget(self.lbl_gemini_proxy_hint)
+
+        # --- اتصال امن (تونل Aether؛ بدون هیچ فیلد فنی در جریان اصلی) ---
+        layout.addWidget(section_label(
+            S("tunnel_section"), dark=(self._theme_mode == "dark")
+        ))
+        tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
+        self.chk_tunnel = QCheckBox(S("tunnel_toggle"))
+        self.chk_tunnel.setChecked(tunnel_cfg["mode"] != "direct")
+        self.chk_tunnel.toggled.connect(self._on_tunnel_toggle_changed)
+        layout.addWidget(self.chk_tunnel)
+        self.lbl_tunnel_hint = QLabel(S("tunnel_toggle_hint"))
+        self.lbl_tunnel_hint.setWordWrap(True)
+        self.lbl_tunnel_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
+        layout.addWidget(self.lbl_tunnel_hint)
+
+        # پیشرفته: حالت‌ها + سایفون + کشور خروجی + بازگردانی پیش‌فرض
+        self.lbl_tunnel_adv = QLabel(S("tunnel_advanced"))
+        self.lbl_tunnel_adv.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
+        layout.addWidget(self.lbl_tunnel_adv)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel(S("tunnel_mode_label")))
+        self.combo_tunnel_mode = QComboBox()
+        self.combo_tunnel_mode.addItem(S("tunnel_mode_auto"), "auto")
+        self.combo_tunnel_mode.addItem(S("tunnel_mode_tunnel"), "tunnel")
+        self.combo_tunnel_mode.addItem(S("tunnel_mode_direct"), "direct")
+        for i in range(self.combo_tunnel_mode.count()):
+            if self.combo_tunnel_mode.itemData(i) == tunnel_cfg["mode"]:
+                self.combo_tunnel_mode.setCurrentIndex(i)
+                break
+        mode_row.addWidget(self.combo_tunnel_mode, 1)
+        layout.addLayout(mode_row)
+        self.chk_tunnel_psiphon = QCheckBox(S("tunnel_psiphon"))
+        self.chk_tunnel_psiphon.setChecked(bool(tunnel_cfg["psiphon"]))
+        self.chk_tunnel_psiphon.toggled.connect(
+            self._on_tunnel_psiphon_changed)
+        layout.addWidget(self.chk_tunnel_psiphon)
+        self.lbl_tunnel_psiphon_hint = QLabel(S("tunnel_psiphon_hint"))
+        self.lbl_tunnel_psiphon_hint.setWordWrap(True)
+        self.lbl_tunnel_psiphon_hint.setStyleSheet(
+            f"color: {hint_color}; font-size: 9pt;")
+        layout.addWidget(self.lbl_tunnel_psiphon_hint)
+        region_row = QHBoxLayout()
+        self.lbl_tunnel_region = QLabel(S("tunnel_region_label"))
+        self.txt_tunnel_region = QLineEdit(tunnel_cfg["region"])
+        self.txt_tunnel_region.setPlaceholderText(S("tunnel_region_ph"))
+        self.txt_tunnel_region.setMaxLength(2)
+        region_row.addWidget(self.lbl_tunnel_region)
+        region_row.addWidget(self.txt_tunnel_region, 1)
+        layout.addLayout(region_row)
+        self.btn_tunnel_reset = QPushButton(S("tunnel_reset"))
+        self.btn_tunnel_reset.clicked.connect(self._on_tunnel_reset)
+        layout.addWidget(self.btn_tunnel_reset)
+        self._apply_tunnel_advanced_enabled()
 
         # --- API Key ---
         self.row_api = QHBoxLayout()
@@ -1151,6 +1306,44 @@ class SettingsDialog(QDialog):
             self.txt_api.setPlaceholderText(S("key_ph_gemini"))
             self.txt_model.setPlaceholderText(S("model_ph_gemini"))
 
+    def _on_tunnel_toggle_changed(self, on):
+        # خاموش یعنی حالت direct؛ روشن یعنی همان حالتی که در کرکره است
+        # (اگر کرکره روی direct بود، به auto برمی‌گردد).
+        if not on:
+            for i in range(self.combo_tunnel_mode.count()):
+                if self.combo_tunnel_mode.itemData(i) == "direct":
+                    self.combo_tunnel_mode.setCurrentIndex(i)
+                    break
+        elif self.combo_tunnel_mode.currentData() == "direct":
+            for i in range(self.combo_tunnel_mode.count()):
+                if self.combo_tunnel_mode.itemData(i) == "auto":
+                    self.combo_tunnel_mode.setCurrentIndex(i)
+                    break
+        self._apply_tunnel_advanced_enabled()
+
+    def _on_tunnel_psiphon_changed(self, on):
+        enabled = on and self.chk_tunnel.isChecked()
+        self.txt_tunnel_region.setEnabled(enabled)
+        self.lbl_tunnel_region.setEnabled(enabled)
+
+    def _apply_tunnel_advanced_enabled(self):
+        on = self.chk_tunnel.isChecked()
+        self.combo_tunnel_mode.setEnabled(on)
+        self.chk_tunnel_psiphon.setEnabled(on)
+        self.lbl_tunnel_psiphon_hint.setEnabled(on)
+        self.lbl_tunnel_adv.setEnabled(on)
+        self._on_tunnel_psiphon_changed(
+            self.chk_tunnel_psiphon.isChecked())
+
+    def _on_tunnel_reset(self):
+        self.chk_tunnel.setChecked(True)
+        for i in range(self.combo_tunnel_mode.count()):
+            if self.combo_tunnel_mode.itemData(i) == "auto":
+                self.combo_tunnel_mode.setCurrentIndex(i)
+                break
+        self.chk_tunnel_psiphon.setChecked(True)
+        self.txt_tunnel_region.setText("")
+
     def _on_anthropic_base_mode_changed(self, *_args):
         if self.combo_provider.currentData() != "anthropic":
             return
@@ -1197,6 +1390,14 @@ class SettingsDialog(QDialog):
         cfg["api_key"] = self.txt_api.text().strip()
         cfg["model"] = self.txt_model.text().strip()
         cfg["gemini_proxy"] = self.txt_gemini_proxy.text().strip()
+        mode = self.combo_tunnel_mode.currentData()
+        if self.chk_tunnel.isChecked() and mode == "direct":
+            mode = "auto"  # تاگل روشن با حالت direct تناقض دارد
+        cfg["tunnel"] = {
+            "mode": mode if self.chk_tunnel.isChecked() else "direct",
+            "psiphon": bool(self.chk_tunnel_psiphon.isChecked()),
+            "region": self.txt_tunnel_region.text().strip().upper()[:2],
+        }
         if cfg["provider"] == "gemini":
             cfg["gemini_endpoint_version"] = 1
         if cfg["provider"] == "gemini":
@@ -1433,6 +1634,8 @@ class BatchDialog(QDialog):
 # ============================== پنجرهٔ اصلی ==============================
 
 class ModernTranslatorApp(QMainWindow):
+    tunnel_status = pyqtSignal(dict)
+
     def __init__(self):
         super().__init__()
         self.doc = None
@@ -1455,6 +1658,19 @@ class ModernTranslatorApp(QMainWindow):
 
         self.cfg = load_config()
         set_ui_lang(self.cfg.get("ui_lang", "fa"))
+
+        # اتصال امن: مدیر تونل + مانیتور ۴۵ ثانیه‌ای در ترد جدا.
+        tunnel.TunnelManager.configure(
+            vendor_dir=core.resource_path("vendor"),
+            data_dir=core.config_dir(),
+            on_status=self._emit_tunnel_status,
+        )
+        self.tunnel_status.connect(self._on_tunnel_status)
+        self._tunnel_refresh_worker = None
+        self._tunnel_timer = QTimer(self)
+        self._tunnel_timer.setInterval(45000)
+        self._tunnel_timer.timeout.connect(self._on_tunnel_refresh_tick)
+        self._tunnel_timer.start()
 
         # جهت چیدمان سراسری از زبان رابط پیروی می‌کند (فارسی → راست‌چین،
         # انگلیسی → چپ‌چین)؛ همهٔ دیالوگ‌ها، منوها و چیدمان‌های بدون جهتِ
@@ -1483,7 +1699,73 @@ class ModernTranslatorApp(QMainWindow):
         for worker in workers:
             if worker is not None and worker.isRunning():
                 worker.wait(1500)
+        # مانیتور تونل را متوقف و تونلِ خودمان را بکش تا پروسس یتیم نماند.
+        # مترجم همیشه نمونهٔ اتر خودش را مدیریت می‌کند و تونل برنامهٔ
+        # دیگری را adopt نمی‌کند، پس اینجا فقط پروسس خودمان کشته می‌شود.
+        self._tunnel_timer.stop()
+        if (self._tunnel_refresh_worker is not None
+                and self._tunnel_refresh_worker.isRunning()):
+            self._tunnel_refresh_worker.wait(2000)
+        try:
+            tunnel.TunnelManager.get().stop()
+        except Exception:
+            pass
         event.accept()
+
+    def _emit_tunnel_status(self, status):
+        try:
+            self.tunnel_status.emit(status)
+        except RuntimeError:
+            pass  # پنجره بسته شده؛ وضعیت دیگر شنونده‌ای ندارد
+
+    def _on_tunnel_status(self, status):
+        state = status.get("state", "checking")
+        key = {
+            "tunnel": "tunnel_status_tunnel",
+            "direct": "tunnel_status_direct",
+            "checking": "tunnel_status_connecting",
+            "error": "tunnel_status_error",
+            "offline": "tunnel_status_offline",
+        }.get(state, "tunnel_status_connecting")
+        self.lbl_tunnel.setText(S(key))
+        # رنگ‌ها به تم وابسته‌اند تا در هر دو تم روشن و تیره کنتراست
+        # متن با پس‌زمینه دست‌کم 4.5:1 باشد (WCAG AA) — رنگ ثابت
+        # روی یک تم می‌خواند و روی تم دیگر محو می‌شود.
+        dark = effective_theme(self.cfg) == "dark"
+        color = {
+            "tunnel": "#16a34a" if dark else "#15803d",
+            "direct": "#a39e93" if dark else "#64748b",
+            "checking": "#d97706" if dark else "#b45309",
+            "error": "#f87171" if dark else "#dc2626",
+            "offline": "#a39e93" if dark else "#64748b",
+        }.get(state, "#a39e93" if dark else "#64748b")
+        self.lbl_tunnel.setStyleSheet(f"color: {color}; font-weight: bold;")
+        self.btn_tunnel_retry.setVisible(state == "error")
+        self.btn_tunnel_retry.setEnabled(state == "error")
+        tip_parts = []
+        if status.get("protocol"):
+            tip_parts.append(str(status["protocol"]))
+        if status.get("exit_country"):
+            tip_parts.append(str(status["exit_country"]))
+        if status.get("last_check"):
+            tip_parts.append(
+                S("tunnel_last_check", time=status["last_check"]))
+        self.lbl_tunnel.setToolTip(" · ".join(tip_parts))
+
+    def _on_tunnel_refresh_tick(self):
+        if (self._tunnel_refresh_worker is not None
+                and self._tunnel_refresh_worker.isRunning()):
+            return
+        self._tunnel_refresh_worker = _TunnelRefreshWorker(self.cfg)
+        self._tunnel_refresh_worker.start()
+
+    def _on_tunnel_retry(self):
+        if (self._tunnel_refresh_worker is not None
+                and self._tunnel_refresh_worker.isRunning()):
+            return
+        self.btn_tunnel_retry.setEnabled(False)
+        self._tunnel_refresh_worker = _TunnelRefreshWorker(self.cfg, force=True)
+        self._tunnel_refresh_worker.start()
 
     # ----------------------------- UI -----------------------------
     def init_ui(self):
@@ -1506,12 +1788,19 @@ class ModernTranslatorApp(QMainWindow):
         header_frame.setObjectName("bar")
         header_layout = QHBoxLayout(header_frame)
         self.lbl_file = QLabel(S("no_file"))
+        self.lbl_tunnel = QLabel(S("tunnel_status_direct"))
+        self.lbl_tunnel.setStyleSheet("color: #64748b; font-weight: bold;")
+        self.btn_tunnel_retry = QPushButton(S("tunnel_retry"))
+        self.btn_tunnel_retry.setVisible(False)
+        self.btn_tunnel_retry.clicked.connect(self._on_tunnel_retry)
         self.btn_settings = QPushButton(S("settings"))
         self.btn_settings.clicked.connect(self.open_settings)
         self.btn_open = QPushButton(S("open_book"))
         self.btn_open.clicked.connect(self.open_file)
         header_layout.addWidget(self.lbl_file)
         header_layout.addStretch()
+        header_layout.addWidget(self.lbl_tunnel)
+        header_layout.addWidget(self.btn_tunnel_retry)
         header_layout.addWidget(self.btn_settings)
         header_layout.addWidget(self.btn_open)
 

@@ -811,7 +811,7 @@ check("smoke back to gemini: key/model restored, hints correct",
 
 print("== K. UI: پنجره، فایل، نمایش ذخیره‌شده، بازبینی، نمای مبدأ ==")
 win = t3.ModernTranslatorApp()
-check("window title v3", "3.3.0" in win.windowTitle())
+check("window title v3", "3.4.0" in win.windowTitle())
 
 win.doc = pymupdf.open(pdf1)
 win.current_file = pdf1
@@ -943,7 +943,7 @@ win.update_stats()
 win.refresh_current_page()
 
 stub_batch = StubEngine(delay=0.06)
-t3.make_engine = lambda cfg: stub_batch
+t3.make_engine = lambda cfg, proxy_url=None: stub_batch
 
 win.current_page = 3  # تا دنبال‌کردن زنده قابل رؤیت باشد
 win.update_ui_controls()
@@ -1023,7 +1023,7 @@ pdf3 = make_pdf(os.path.join(TEST_HOME, "book3.pdf"), pages=6)
 doc3 = pymupdf.open(pdf3)
 job3 = k.JobStore(pdf3)
 stub_c = StubEngine(delay=0.1)
-t3.make_engine = lambda cfg: stub_c
+t3.make_engine = lambda cfg, proxy_url=None: stub_c
 msgs = []
 w = t3.BatchWorker(doc3, {**k.CONFIG_DEFAULTS, "api_key": "x"}, job3, 0, 5,
                     "en2fa", None, False, 0)
@@ -1039,7 +1039,7 @@ check("cancel stopped early", 1 <= job3.count() < 6, str(job3.count()))
 # سهمیه
 job4 = k.JobStore(pdf3)
 stub_q = StubEngine(delay=0.02, quota_at=2)
-t3.make_engine = lambda cfg: stub_q
+t3.make_engine = lambda cfg, proxy_url=None: stub_q
 qmsgs = []
 w2 = t3.BatchWorker(doc3, {**k.CONFIG_DEFAULTS, "api_key": "x"}, job4, 0, 5,
                      "en2fa", None, False, 0)
@@ -1051,7 +1051,7 @@ check("progress saved before quota", job4.count() >= 1, str(job4.count()))
 
 # ادامه بعد از سهمیه با موتور سالم → کامل می‌شود
 stub_ok = StubEngine()
-t3.make_engine = lambda cfg: stub_ok
+t3.make_engine = lambda cfg, proxy_url=None: stub_ok
 done_msgs = []
 w3 = t3.BatchWorker(doc3, {**k.CONFIG_DEFAULTS, "api_key": "x"}, job4, 0, 5,
                      "en2fa", None, False, 0)
@@ -1067,7 +1067,7 @@ win.cfg["api_key"] = "dummy"
 win.current_page = 2  # صفحه‌ای که ترجمه دارد → بازنویسی می‌شود
 win.refresh_current_page()
 stub_single = StubEngine()
-t3.make_engine = lambda cfg: stub_single
+t3.make_engine = lambda cfg, proxy_url=None: stub_single
 win.translate_current_page()
 ok_single = pump_until(lambda: win.single_worker is None, timeout=20, app=app)
 check("single page worker finished", ok_single)
@@ -1185,7 +1185,7 @@ check("auto structure persisted",
 win.cfg["structure_ai"] = True
 win.cfg["api_key"] = "dummy"
 win.cfg["provider"] = "gemini"
-t3.make_engine = lambda cfg: AiStub(json.dumps({
+t3.make_engine = lambda cfg, proxy_url=None: AiStub(json.dumps({
     "headings": ["فصل یک"], "labels": ["تمرین"], "summary": "ساختار نمونه",
 }))
 win.start_ai_structure_pass()

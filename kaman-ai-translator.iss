@@ -3,20 +3,24 @@
 ;
 ; Before compiling this script:
 ;   1. Build the portable exe first (see README), so this file exists:
-;        dist\kaman-ai-translator-3.3.0.exe
-;   2. Keep this .iss file in the repository root (paths below are relative to it).
+;        dist\kaman-ai-translator-3.4.0.exe
+;   2. Fetch the tunnel core first (see README), so these files exist:
+;        vendor\aether\aether.exe
+;        vendor\aether\pt\psiphon-tunnel-core.exe
+;        vendor\aether\LICENSES\*
+;   3. Keep this .iss file in the repository root (paths below are relative to it).
 ;
 ; Compile: open this file in the Inno Setup Compiler and press F9,
 ; or from a terminal:
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" kaman-ai-translator.iss
 ;
-; Output: installer-output\kaman-ai-translator-3.3.0-setup.exe
+; Output: installer-output\kaman-ai-translator-3.4.0-setup.exe
 
 #define MyAppName "Kaman AI Translator"
-#define MyAppVersion "3.3.0"
+#define MyAppVersion "3.4.0"
 #define MyAppPublisher "Mohammad Hasan Kaman"
 #define MyAppURL "https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator"
-#define MyAppExeName "kaman-ai-translator-3.3.0.exe"
+#define MyAppExeName "kaman-ai-translator-3.4.0.exe"
 
 [Setup]
 ; AppId uniquely identifies this application. Do not change it in later
@@ -53,6 +57,14 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+; Secure-connection tunnel (Aether core v2.4.0 + Psiphon), shipped
+; untouched beside the MIT-licensed app. The executable also carries
+; these files inside itself; the installed copies keep the bundle
+; auditable and its licenses readable next to the app.
+Source: "vendor\aether\aether.exe"; DestDir: "{app}\vendor\aether"; Flags: ignoreversion
+Source: "vendor\aether\pt\psiphon-tunnel-core.exe"; DestDir: "{app}\vendor\aether\pt"; Flags: ignoreversion
+Source: "vendor\aether\LICENSES\*"; DestDir: "{app}\vendor\aether\LICENSES"; Flags: ignoreversion recursesubdirs
+Source: "THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

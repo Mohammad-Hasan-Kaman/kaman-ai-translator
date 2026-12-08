@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-08
+
+### Added
+
+- Built-in secure connection (Aether tunnel) for all three engines — Gemini, Anthropic Claude, and any custom OpenAI-compatible endpoint that is blocked: when a provider is unreachable from your own connection, the app reaches it through the bundled Aether core (WARP-based) with no VPN and no setup. Local servers (Ollama, LM Studio) always stay direct.
+- Three connection modes, exactly like Kemend: **Automatic** (default — your own connection first, tunnel only when needed), **Always secure**, and **Always direct** (tunnel fully off). One switch ("Automatic secure connection") in Settings, with the modes in the advanced section.
+- Psiphon inside the tunnel for a foreign exit IP when the tunnel's own exit is blocked for a provider (Psiphon is built into Aether core v2.4.0; the installer now bundles the `pt/` folder). Psiphon is on by default; the exit country is automatic, with an optional two-letter region in advanced settings.
+- Per-provider tunnel verification: a route only counts when real traffic to that provider passes through the proxy — a tunnel that is up but geo-blocked for a specific provider is not accepted for it.
+- Plain-words status line in the header (Direct / Secure connection / Connecting… / Could not connect securely / Offline) with a retry button when the secure route fails; if the tunnel cannot come up, the app falls back to a direct connection and says so — never silently.
+- HTTP proxy support for the Anthropic and OpenAI-compatible engines (previously only Gemini had proxy plumbing), so all three engines — including custom endpoints — can use the tunnel with no new dependencies.
+- The translator runs its own Aether instance on its own ports (1832–1844), with its own WARP identity and data folder, and never adopts or kills another app's tunnel — so it can run side by side with Kemend without either tunnel interfering with the other.
+
+### Changed
+
+- Manual proxy precedence is now explicit: your own manual proxy (Settings → Gemini proxy) wins over the tunnel, which wins over a direct connection.
+
+### Notes
+
+- The installer grows by about 47 MB (Aether core + Psiphon). The Aether binary (AGPL-3.0) and Psiphon (GPL-3.0) ship untouched beside the MIT-licensed app; see `THIRD_PARTY_NOTICES.md` for the license texts and the corresponding-source links.
+- The license question is deferred to release time; this version stays MIT.
+
 ## [3.3.0] - 2026-12-02
 
 ### Added

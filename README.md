@@ -1,4 +1,4 @@
-![Kaman AI Translator v3.3.0 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
+![Kaman AI Translator v3.4.0 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
 
 ### 🌐 Telegram: [@mohaka_programmer](https://t.me/mohaka_programmer)
 
@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/platform-Windows-0078D6?logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/python-3.11%2B-orange?logo=python" alt="Python">
   <img src="https://img.shields.io/badge/UI-PyQt6%20·%20FA%2FEN-3b82f6" alt="UI: PyQt6, Persian/English">
-  <img src="https://img.shields.io/badge/tests-422%20offline%20checks-brightgreen" alt="422 offline tests">
+  <img src="https://img.shields.io/badge/tests-488%20offline%20checks-brightgreen" alt="488 offline tests">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
 </p>
 
@@ -40,6 +40,7 @@
   - [Save & export](#6-save--export)
 - [How it works](#how-it-works)
 - [Privacy & data](#privacy--data)
+- [Secure connection](#secure-connection)
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Settings reference](#settings-reference)
@@ -217,11 +218,27 @@ The UI runs on `QThread` workers — translation, structure analysis and exports
 
 ---
 
+## Secure connection
+
+If your provider (Gemini, Claude, or a custom server) is unreachable from your own connection — for example because it is sanctioned or filtered in your country — the app can reach it through a built-in secure tunnel, with **no VPN and no setup**:
+
+- **Automatic (default):** the app first tries your own connection and only opens the tunnel when the provider is actually unreachable. Local servers (Ollama, LM Studio) always stay direct.
+- **Always secure:** every provider call goes through the tunnel.
+- **Always direct:** the tunnel stays fully off.
+- The tunnel is the open-source **Aether** core (WARP-based) bundled untouched beside the app, plus **Psiphon** for a foreign exit IP when the tunnel's own exit is blocked for a provider. The app verifies the tunnel per provider — a route only counts when real traffic to that provider passes through it.
+- The status line in the header shows the current route in plain words (Direct / Secure connection / Connecting… / Could not connect securely / Offline), with a retry button when the secure route fails. If the tunnel cannot come up, the app falls back to a direct connection and says so — never silently.
+- The tunnel runs entirely on your PC as its own process and is stopped when the app closes. It is fully independent from other apps: even if another program on the same computer runs its own tunnel, each keeps its own route, ports, and identity.
+- Your own manual proxy (Settings → Gemini proxy) always wins over the tunnel.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the Aether (AGPL-3.0) and Psiphon (GPL-3.0) licenses and source links.
+
+---
+
 ## Install
 
 ### Option A — Windows executable (recommended)
 
-Download `kaman-ai-translator-3.3.0-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
+Download `kaman-ai-translator-3.4.0-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
 
 ### Option B — Run from source
 
@@ -276,6 +293,7 @@ If you do not want to call Anthropic directly, the Anthropic engine also offers 
 | Engine | Google Gemini, Anthropic Claude, or any OpenAI-compatible server (local or cloud). |
 | Base URL | OpenAI-compatible endpoint, an optional Gemini-native API gateway URL for Gemini, or the Anthropic server choice (Anthropic default / Custom Base URL). |
 | Gemini proxy | Optional HTTP(S) network proxy for Gemini (for example `http://127.0.0.1:7890`). If blank, the SDK uses the system `HTTPS_PROXY` setting. |
+| Secure connection | One switch ("Automatic secure connection", on by default). Advanced: connection mode (Automatic / Always secure / Always direct), Psiphon for a foreign exit, and an optional Psiphon exit country (two-letter code, blank means automatic). See [Secure connection](#secure-connection). |
 | Model | Model name, e.g. `gemini-3.8-flash` or a local model id. Leave blank for Gemini's default, or for automatic discovery from an OpenAI-compatible server (see **Automatic model selection**: capability metadata decides when a server sends it; metadata-less local servers keep the first advertised model). |
 | API Key | Stored encrypted with Windows DPAPI; masked in the UI. |
 | App language | Persian or English; interface text and RTL/LTR layout update immediately after saving. |
@@ -299,16 +317,22 @@ under the selected direction so an Arabic page cannot appear in a Persian book.
 ## Building the Windows executable
 
 ```powershell
+python scripts/fetch_aether.py
 pip install -r requirements.txt pyinstaller
 pyinstaller --noconfirm --clean --onefile --windowed `
   --icon icon.ico `
   --add-data "icon.png;." `
+  --add-data "THIRD_PARTY_NOTICES.md;." `
+  --add-binary "vendor\aether\aether.exe;vendor\aether" `
+  --add-data "vendor\aether\pt;vendor\aether\pt" `
   --collect-data google.genai `
   --collect-all pydantic --collect-all pydantic_core `
-  --name kaman-ai-translator-3.3.0 `
+  --name kaman-ai-translator-3.4.0 `
   translator_app_v3.py
 ```
 
+> - `python scripts/fetch_aether.py` downloads the Aether core v2.4.0 release, verifies its SHA-256, and places `aether.exe` plus the Psiphon `pt/` folder under `vendor/aether/` (skipped if already verified). The `vendor/` folder is git-ignored; the installer still ships the binaries.
+> - `--add-binary "vendor\aether\aether.exe;vendor\aether"` and `--add-data "vendor\aether\pt;vendor\aether\pt"` bundle the tunnel core and Psiphon inside the executable; `--add-data "THIRD_PARTY_NOTICES.md;."` ships the third-party license notices.
 > - `--add-data "icon.png;."` bundles the app icon **inside** the executable — without it the window/taskbar icon is missing in packaged builds.
 > - `--collect-data google.genai` includes the Gemini SDK's data files while avoiding optional local-tokenizer dependencies.
 > - `--collect-all pydantic --collect-all pydantic_core` includes Gemini's validation dependency in the executable.
@@ -319,16 +343,20 @@ pyinstaller --noconfirm --clean --onefile --windowed `
 
 ## Testing
 
-The suite is **fully offline** — fake engines, temporary profiles, loopback HTTP fixtures, no external network or API key:
+The suite is **fully offline** — fake engines, temporary profiles, loopback HTTP fixtures, a fake Aether core, no external network or API key:
 
 ```bash
 python tests/test_v3.py
-# expected: ALL V3 TESTS PASSED  (323 checks)
+# expected: 374 checks pass on Linux (5 Windows-only DPAPI checks fail
+# outside Windows — identical on the unmodified code)
 python tests/test_model_discovery.py
 # focused catalog selection and explicit-model override regressions
+python -m pytest tests/test_reported_issues_310.py tests/test_tunnel_340.py tests/test_tunnel_ui_340.py -q
+# reported-issue regressions + tunnel core/UI (incl. the both-apps-open
+# coexistence scenario with a fake Aether on each side)
 ```
 
-Covered: prompts & JSON parsing, chunking and context rolling, structure detection & template merging, header/footer removal, job store resume/restart, RTL geometry of every screen, the batch UI state machine (pause/cancel/settings-while-paused), exports, and the encrypted-config round-trip.
+Covered: prompts & JSON parsing, chunking and context rolling, structure detection & template merging, header/footer removal, job store resume/restart, RTL geometry of every screen, the batch UI state machine (pause/cancel/settings-while-paused), exports, the encrypted-config round-trip, the three tunnel modes, proxy injection for all three engines plus custom endpoints, config migration, tunnel independence from other apps, and the secure-connection settings UI.
 
 ---
 
