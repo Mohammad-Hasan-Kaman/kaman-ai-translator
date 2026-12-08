@@ -70,6 +70,10 @@ MAX_SLOW_TRIES = 5
 ATTEMPT_TIMEOUT_S = 120
 DIRECT_PROBE_TIMEOUT_S = 8
 
+# سقف کلی اتصال از راه دکمهٔ «دریافت کلید» (مشخصات §۵٫۳): هرچقدر هم
+# نردبان تلاش طولانی باشد، این فلو بیشتر از این طول نمی‌کشد.
+KEY_PAGE_TUNNEL_BUDGET_S = 120
+
 BLOCKED_COUNTRIES = ["IR"]
 
 TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": ""}
@@ -147,6 +151,23 @@ def _is_loopback(host):
     return (host or "").lower() in (
         "localhost", "127.0.0.1", "::1", "0.0.0.0", "[::1]",
     )
+
+
+def is_valid_proxy_url(url):
+    """نشانی پروکسی دستی معتبر است؟ همان قانون validate_config در
+    kaman_core (scheme الزامی + hostname)، به‌علاوهٔ socks5/socks که
+    کرومیوم می‌پذیرد. مقدار بی‌معنی (بدون scheme، با فاصله، بدون
+    host) یعنی صفحهٔ کلید بی‌صدا لود نمی‌شود، پس پیش از فرستادن به
+    مرورگر/موتور رد می‌شود."""
+    text = (url or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return False
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme not in ("http", "https", "socks5", "socks"):
+        return False
+    if not parsed.hostname:
+        return False
+    return True
 
 
 def provider_endpoint(provider, base_url=""):
@@ -269,7 +290,16 @@ class TunnelManager:
         self._ip_cache = None
         self._settings = dict(TUNNEL_DEFAULTS)
         self._lock = threading.Lock()
+        self._stop_event = threading.Event()
         self._output_lines = []
+
+    def request_stop(self):
+        """لغو نرم تلاشِ در جریان (از ترد UI): حلقهٔ تلاش بین
+        مرحله‌ها آن را می‌بیند و پروسس جاری را می‌کشد."""
+        self._stop_event.set()
+
+    def _clear_stop(self):
+        self._stop_event.clear()
 
     # ------------------------------------------------------------ مسیرها
 
@@ -415,6 +445,8 @@ class TunnelManager:
         و آن مقصد، این خروجی را مسدود نکرده است."""
         deadline = time.time() + timeout_s
         while time.time() < deadline:
+            if self._stop_event.is_set():
+                return False
             for url in targets:
                 remain = max(1, int(deadline - time.time()))
                 got = _http_get(url, min(8, remain), proxy=proxy_url)
@@ -581,6 +613,9 @@ class TunnelManager:
         deadline = time.time() + timeout_s
         slow_tries = 0
         while time.time() < deadline:
+            if self._stop_event.is_set():
+                self._kill_proc()
+                return {"ok": False, "error": "cancelled"}
             time.sleep(1.5)
             if not saw_port:
                 saw_port = self._port_open(self.http_port)
@@ -617,17 +652,27 @@ class TunnelManager:
     # -------------------------------------------------------------- مسیر
 
     def ensure(self, mode="auto", provider="gemini", base_url="",
-               tunnel_cfg=None, force=False):
+               tunnel_cfg=None, force=False, budget_s=None,
+               on_attempt=None):
         """مسیر را برای ارائه‌دهنده حل کن؛ برمی‌گرداند dict مسیر.
 
         حالت‌ها دقیقاً مثل کمند: auto (اول اتصال خود کاربر، تونل فقط
         وقتی لازم است)، tunnel (همیشه تونل)، direct (همیشه مستقیم).
+        budget_s سقف کلی ثانیه برای کل نردبان است (None یعنی بدون
+        سقف، رفتار قبلی)؛ on_attempt(label, index, total) بعد از هر
+        تلاش ناموفق صدا زده می‌شود تا UI پیشرفت را نشان بدهد.
         """
         with self._lock:
             return self._ensure_locked(mode, provider, base_url,
-                                       tunnel_cfg, force)
+                                       tunnel_cfg, force, budget_s,
+                                       on_attempt)
 
-    def _ensure_locked(self, mode, provider, base_url, tunnel_cfg, force):
+    def _ensure_locked(self, mode, provider, base_url, tunnel_cfg, force,
+                       budget_s=None, on_attempt=None):
+        self._clear_stop()
+        deadline = None
+        if budget_s is not None:
+            deadline = time.monotonic() + max(0, budget_s)
         if tunnel_cfg is not None:
             self._settings = normalize_tunnel(tunnel_cfg)
         self._emit({"state": "checking"})
@@ -701,14 +746,31 @@ class TunnelManager:
         if info:
             self.last_ip = info.get("ip")
             self.last_country = info.get("country")
-        for attempt in self.attempts():
+        ladder = self.attempts()
+        for idx, attempt in enumerate(ladder, start=1):
+            if self._stop_event.is_set():
+                self.last_error = "cancelled"
+                return self._emit({"state": "error"})
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             snis = (self.masque_snis_for(self.last_ip)
                     if attempt.get("masque") else [None])
             connected = False
             for sni in snis:
+                if self._stop_event.is_set():
+                    self.last_error = "cancelled"
+                    return self._emit({"state": "error"})
+                if deadline is not None:
+                    remain = deadline - time.monotonic()
+                    if remain <= 0:
+                        break
+                    attempt_timeout = min(ATTEMPT_TIMEOUT_S,
+                                          max(5, int(remain)))
+                else:
+                    attempt_timeout = ATTEMPT_TIMEOUT_S
                 tag = f" ({sni})" if sni else ""
                 self._log(f"Trying {attempt['label']}{tag}…")
-                result = self.run_attempt(attempt, ATTEMPT_TIMEOUT_S,
+                result = self.run_attempt(attempt, attempt_timeout,
                                           sni, targets)
                 if result.get("ok"):
                     self._fetch_exit_ip()
@@ -717,10 +779,21 @@ class TunnelManager:
                     self._log(f"Connected via {attempt['label']}")
                     connected = True
                     break
+                if result.get("error") == "cancelled":
+                    self.last_error = "cancelled"
+                    return self._emit({"state": "error"})
                 self._log(f"{attempt['label']}{tag} did not work")
+                if on_attempt is not None:
+                    try:
+                        on_attempt(attempt["label"], idx, len(ladder))
+                    except Exception:
+                        pass
             if connected:
                 return self._emit()
-        self.last_error = "tunnel-failed"
+        if self._stop_event.is_set():
+            self.last_error = "cancelled"
+        else:
+            self.last_error = "tunnel-failed"
         return self._emit({"state": "error"})
 
     def ensure_forced(self, provider="gemini", base_url="",
@@ -884,14 +957,20 @@ def key_page_proxy(cfg, manager=None):
     است (فیلد Gemini)، بعد تونلِ بالاست، وگرنه ('', 'none').
     این تابع تونل را بالا نمی‌آورد؛ اگر تونل پایین است '' برمی‌گرداند
     و بالا آوردن با ترد جدا در لایهٔ UI انجام می‌شود.
-    برمی‌گرداند: (str, str) — via در {"manual", "tunnel", "none"}.
+    برمی‌گرداند: (str, str) — via در {"manual", "tunnel", "none",
+    "bad_manual"} که آخری یعنی نشانی دستی کاربر بی‌معنی است.
     """
     manager = manager or TunnelManager.get()
     provider = (cfg or {}).get("provider", "gemini")
-    # ۱) نشانی دستی کاربر (فقط Gemini) همیشه اول است.
+    # ۱) نشانی دستی کاربر (فقط Gemini) همیشه اول است — ولی اگر
+    # بی‌معنی باشد، به‌جای فرستادن خام آن به مرورگر، «bad_manual»
+    # برمی‌گردد تا UI خطا نشان بدهد (K13: مقدار خراب یعنی صفحهٔ
+    # کلید بی‌صدا لود نمی‌شود).
     if provider == "gemini":
         manual = ((cfg or {}).get("gemini_proxy") or "").strip()
         if manual:
+            if not is_valid_proxy_url(manual):
+                return "", "bad_manual"
             return manual, "manual"
     # ۲) تونلِ بالا (بدون بالا آوردن؛ پایین باشد '' می‌دهد).
     proxy = manager.http_proxy_url()

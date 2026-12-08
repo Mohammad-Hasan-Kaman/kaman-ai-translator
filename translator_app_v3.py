@@ -347,6 +347,8 @@ STRINGS = {
         "browser_profile_clear": "پاک کردن ورودهای پنجرهٔ امن",
         "browser_profile_cleared": "ورودهای پنجرهٔ امن پاک شد.",
         "browser_profile_clear_busy": "پوشهٔ ورودها پاک نشد؛ اول پنجرهٔ امن مرورگر را ببندید و دوباره تلاش کنید.",
+        "browser_profile_clear_nothing": "پوشهٔ ورودها خالی است؛ چیزی برای پاک کردن نیست.",
+        "browser_profile_clear_confirm": "ورودهای ذخیره‌شدهٔ پنجرهٔ امن (از جمله ورود گوگل) پاک شود؟",
         "tunnel_retry": "تلاش دوباره",
         "tunnel_status_direct": "مستقیم",
         "tunnel_status_tunnel": "اتصال امن",
@@ -366,6 +368,12 @@ STRINGS = {
         "get_key_custom": "دریافت کلید",
         "get_key_hint": "صفحهٔ ساخت کلید در مرورگر، از راه اتصال امن همین برنامه باز می‌شود؛ بعد کلید را اینجا بچسبانید.",
         "get_key_connecting": "در حال برقراری اتصال امن…",
+        "get_key_trying": "تلاش {i} از {n}: {label} جواب نداد؛ تلاش بعدی…",
+        "get_key_cancel": "لغو اتصال",
+        "get_key_cancelling": "در حال لغو اتصال…",
+        "get_key_cancelled": "اتصال لغو شد.",
+        "get_key_closing_wait": "اتصال در حال پایان است؛ پنجره بعد از آن بسته می‌شود…",
+        "get_key_bad_proxy": "نشانی دستی اتصال درست نیست؛ آن را بررسی کنید.",
         "get_key_tunnel_off": "اتصال امن خاموش است. برای باز کردن صفحه از راه امن، اول آن را روشن کنید.",
         "get_key_enable_tunnel": "روشن کردن اتصال امن",
         "get_key_tunnel_failed": "اتصال امن برقرار نشد. می‌توانید صفحه را بدون اتصال امن باز کنید یا بعداً دوباره تلاش کنید.",
@@ -563,6 +571,8 @@ STRINGS = {
         "browser_profile_clear": "Clear secure-window sign-ins",
         "browser_profile_cleared": "Secure-window sign-ins cleared.",
         "browser_profile_clear_busy": "Could not clear the sign-ins; close the secure browser window first and try again.",
+        "browser_profile_clear_nothing": "The sign-ins folder is empty; there is nothing to clear.",
+        "browser_profile_clear_confirm": "Clear the secure window’s saved sign-ins (including your Google sign-in)?",
         "api_label": "Key:",
         "show_key": "Show",
         "model_label": "Model:",
@@ -574,6 +584,12 @@ STRINGS = {
         "get_key_custom": "Get key",
         "get_key_hint": "The key page opens in your browser through this app’s secure connection; then paste the key here.",
         "get_key_connecting": "Establishing the secure connection…",
+        "get_key_trying": "Attempt {i} of {n}: {label} did not answer; trying the next one…",
+        "get_key_cancel": "Cancel connection",
+        "get_key_cancelling": "Cancelling the connection…",
+        "get_key_cancelled": "Connection cancelled.",
+        "get_key_closing_wait": "The connection is finishing; the window will close after that…",
+        "get_key_bad_proxy": "The manual connection address is not valid; check it.",
         "get_key_tunnel_off": "The secure connection is off. Turn it on first to open the page securely.",
         "get_key_enable_tunnel": "Turn on secure connection",
         "get_key_tunnel_failed": "The secure connection could not be established. You can open the page without it or try again later.",
@@ -754,27 +770,51 @@ class _TunnelRefreshWorker(QThread):
 
 class _KeyPageTunnelWorker(QThread):
     """تونل را برای صفحهٔ دریافت کلید در ترد جدا بالا می‌آورد
-    (تا رابط کاربری قفل نشود) و نشانی اتصال را برمی‌گرداند."""
+    (تا رابط کاربری قفل نشود) و نشانی اتصال را برمی‌گرداند.
+
+    سقف کلی KEY_PAGE_TUNNEL_BUDGET_S ثانیه است و بعد از هر تلاش
+    ناموفق، سیگنال progress می‌گوید کدام تلاش جواب نداد؛ لغو با
+    request_stop است. parent دیالوگ تنظیمات است تا ترد هیچ‌وقت
+    بی‌صاحب نماند (K1).
+    """
 
     done = pyqtSignal(str)
+    progress = pyqtSignal(int, int, str)
 
-    def __init__(self, cfg):
-        super().__init__()
+    def __init__(self, cfg, parent=None):
+        super().__init__(parent)
         self.cfg = dict(cfg)
+        self._manager = None
+        self._stop_requested = False
+
+    def request_stop(self):
+        # اگر run هنوز شروع نشده، پرچم می‌ماند تا run همان اول
+        # آن را به مدیر تونل برساند.
+        self._stop_requested = True
+        if self._manager is not None:
+            self._manager.request_stop()
 
     def run(self):
         proxy = ""
         try:
+            if self._stop_requested:
+                # لغو پیش از شروع ensure: اصلاً تلاش نمی‌کنیم.
+                self.done.emit("")
+                return
             manager = tunnel.TunnelManager.get()
+            self._manager = manager
             tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
             manager.ensure(
                 mode=tunnel_cfg["mode"],
                 provider=self.cfg.get("provider", "gemini"),
                 base_url=tunnel.effective_base_url(self.cfg),
-                tunnel_cfg=tunnel_cfg, force=True)
+                tunnel_cfg=tunnel_cfg, force=True,
+                budget_s=tunnel.KEY_PAGE_TUNNEL_BUDGET_S,
+                on_attempt=lambda label, i, n: self.progress.emit(i, n, label))
             proxy = manager.http_proxy_url()
         except Exception:
             proxy = ""
+        self._manager = None
         self.done.emit(proxy)
 
 
@@ -790,6 +830,9 @@ _BROWSER_EXE_NAMES = {
     "chrome": "chrome.exe",
     "edge": "msedge.exe",
     "firefox": "firefox.exe",
+    "brave": "brave.exe",
+    "opera": "opera.exe",
+    "vivaldi": "vivaldi.exe",
 }
 
 _BROWSER_KNOWN_PATHS = {
@@ -805,6 +848,20 @@ _BROWSER_KNOWN_PATHS = {
         r"C:\Program Files\Mozilla Firefox\firefox.exe",
         r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
     ),
+    "brave": (
+        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+    ),
+    "opera": (
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Programs\Opera\opera.exe"),
+        r"C:\Program Files\Opera\opera.exe",
+    ),
+    "vivaldi": (
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Vivaldi\Application\vivaldi.exe"),
+        r"C:\Program Files\Vivaldi\Application\vivaldi.exe",
+    ),
 }
 
 _PROG_ID_TO_KIND = {
@@ -812,6 +869,10 @@ _PROG_ID_TO_KIND = {
     "MSEdgeHTM": "edge",
     "FirefoxURL": "firefox",
     "FirefoxHTML": "firefox",
+    # کرومیوم‌های دیگر همان argv کروم را می‌گیرند (K3).
+    "BraveHTML": "brave",
+    "OperaStable": "opera",
+    "VivaldiHTM": "vivaldi",
 }
 
 
@@ -859,9 +920,11 @@ def detect_default_browser():
         return {"kind": "unknown", "exe": None, "prog_id": None}
     prog_id = None
     if winreg is not None:
+        # اول https، بعد http: اگر دو پیش‌فرض متفاوت باشند، صفحهٔ
+        # کلید همیشه https است، پس همان خوانده می‌شود (K12).
         for sub in (
-            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
             r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
         ):
             try:
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub)
@@ -904,9 +967,13 @@ def is_valid_key_page_url(url):
 
 def _chromium_launch_argv(exe, proxy_url, url, profile_dir):
     """[exe, --proxy-server=<proxy>, --user-data-dir=<profile_dir>, url]
-    (خالص و بدون وابستگی به Qt؛ برای کروم و اج مشترک است)."""
+    (خالص و بدون وابستگی به Qt؛ برای کروم و اج مشترک است).
+    --no-first-run و --no-default-browser-check یعنی در اولین باز شدن
+    در پروفایل تازه، صفحهٔ خوش‌آمد کروم جلوی صفحهٔ کلید را نمی‌گیرد."""
     return [
         exe,
+        "--no-first-run",
+        "--no-default-browser-check",
         f"--proxy-server={proxy_url}",
         f"--user-data-dir={profile_dir}",
         url,
@@ -917,7 +984,7 @@ def launch_key_page(provider, proxy_url, custom_url=""):
     """مرورگر را برای صفحهٔ دریافت کلید باز می‌کند.
 
     برمی‌گرداند (True, "ok") یا (False, <message_key>) که message_key یکی
-    از "firefox" / "browser_unknown" / "launch_failed" /
+    از "firefox" / "browser_unknown" / "launch_failed" / "bad_proxy" /
     "key_page_url_missing" است. برای فایرفاکس/ناشناخته False برمی‌گرداند
     تا UI به نمایش نشانی دستی برود؛ هیچ‌وقت با shell=True اجرا نمی‌کند.
     """
@@ -927,11 +994,13 @@ def launch_key_page(provider, proxy_url, custom_url=""):
         url = KEY_PAGE_URLS.get(provider, "")
     if not url:
         return False, "key_page_url_missing"
+    if proxy_url and not tunnel.is_valid_proxy_url(proxy_url):
+        return False, "bad_proxy"
     info = detect_default_browser()
     kind = info["kind"]
     if kind == "firefox":
         return False, "firefox"
-    if kind not in ("chrome", "edge"):
+    if kind not in ("chrome", "edge", "brave", "opera", "vivaldi"):
         return False, "browser_unknown"
     exe = info["exe"]
     if not exe:
@@ -1204,6 +1273,13 @@ class SettingsDialog(QDialog):
         self.job = job   # فایلِ باز جاری (برای ویرایشگر تمپلیت)
         self._test_worker = None
         self._key_page_worker = None
+        # موتورِ لحظهٔ کلیک «دریافت کلید» (K6: اگر کاربر وسط اتصال
+        # موتور را عوض کند، صفحهٔ موتورِ لحظهٔ کلیک باز می‌شود)؛
+        # _close_pending یعنی کاربر وسط اتصال پنجره را بست و بسته‌شدن
+        # تا پایان ترد به تعویق افتاده است (K1).
+        self._key_page_provider = None
+        self._key_page_cancelled = False
+        self._close_pending = False
         self._provider = self.cfg.get("provider", "gemini")
         # آدرس دلخواه Anthropic که موقع برگشت از حالت پیش‌فرض حفظ می‌شود.
         self._anthropic_custom_url = ""
@@ -1400,6 +1476,10 @@ class SettingsDialog(QDialog):
         self.btn_open_direct.clicked.connect(self._on_open_key_page_direct)
         self.btn_open_direct.setVisible(False)
         self.row_get_key.addWidget(self.btn_open_direct)
+        self.btn_cancel_key_page = QPushButton(S("get_key_cancel"))
+        self.btn_cancel_key_page.clicked.connect(self._on_cancel_key_page)
+        self.btn_cancel_key_page.setVisible(False)
+        self.row_get_key.addWidget(self.btn_cancel_key_page)
         layout.addLayout(self.row_get_key)
 
         # --- مدل ---
@@ -1579,8 +1659,6 @@ class SettingsDialog(QDialog):
                     self._anthropic_custom_url = self.txt_base.text().strip()
             if self._provider == "gemini":
                 self.cfg["gemini_endpoint_version"] = 1
-            if self._provider == "gemini":
-                self.cfg["gemini_endpoint_version"] = 1
             core.switch_provider(self.cfg, new_provider)
             self.txt_base.setText(self.cfg.get("base_url", ""))
             self.txt_api.setText(self.cfg.get("api_key", ""))
@@ -1665,6 +1743,36 @@ class SettingsDialog(QDialog):
             self.btn_copy_browser_addr.setEnabled(False)
         return proxy
 
+    def showEvent(self, event):
+        # K14: نشانی اتصال امن فقط موقع باز شدن دیالوگ خوانده می‌شد؛
+        # با هر بار دیده‌شدن دیالوگ هم تازه می‌شود (بدون بالا آوردن
+        # تونل؛ فقط خواندن نشانیِ بالاست).
+        super().showEvent(event)
+        self._refresh_browser_address()
+
+    def closeEvent(self, event):
+        # K1: نابود کردن دیالوگ وسط اجرای ترد یعنی کرش Qt
+        # («QThread: Destroyed while thread is still running»).
+        # اگر تردِ صفحهٔ کلید در حال اجراست، بستن را به تعویق
+        # می‌اندازیم تا ترد تمام شود؛ _on_key_page_tunnel_ready
+        # بعد از پایان، پنجره را می‌بندد.
+        if self._key_page_worker is not None and \
+                self._key_page_worker.isRunning():
+            event.ignore()
+            self._close_pending = True
+            self.lbl_status.setText(S("get_key_closing_wait"))
+            return
+        super().closeEvent(event)
+
+    def reject(self):
+        # Esc هم مثل بستن با X است: وسط اتصال، به تعویق می‌افتد.
+        if self._key_page_worker is not None and \
+                self._key_page_worker.isRunning():
+            self._close_pending = True
+            self.lbl_status.setText(S("get_key_closing_wait"))
+            return
+        super().reject()
+
     def _on_get_key_clicked(self):
         """فلو باز کردن صفحهٔ دریافت کلید؛ هرگز ترد UI را قفل نمی‌کند
         و save() را صدا نمی‌زند (تنظیمات ذخیره‌نشده دور ریخته نمی‌شود)."""
@@ -1675,7 +1783,11 @@ class SettingsDialog(QDialog):
             if cfg.get("provider") == "openai":
                 self.txt_key_url.setFocus()
             return
-        proxy, _via = tunnel.key_page_proxy(cfg)
+        proxy, via = tunnel.key_page_proxy(cfg)
+        if via == "bad_manual":
+            self.lbl_status.setText(S("get_key_bad_proxy"))
+            self.txt_gemini_proxy.setFocus()
+            return
         if proxy:
             self._launch_key_page_with_proxy(proxy)
             return
@@ -1685,20 +1797,53 @@ class SettingsDialog(QDialog):
             self.btn_enable_tunnel.setVisible(True)
             self.btn_open_direct.setVisible(False)
             return
+        self._key_page_cancelled = False
         self.btn_get_key.setEnabled(False)
+        self.btn_cancel_key_page.setVisible(True)
         self.lbl_status.setText(S("get_key_connecting"))
         self._start_tunnel_for_key_page(cfg)
 
     def _start_tunnel_for_key_page(self, cfg):
-        """_KeyPageTunnelWorker با force=True؛ روی پایان،
-        _on_key_page_tunnel_ready صدا زده می‌شود."""
-        self._key_page_worker = _KeyPageTunnelWorker(cfg)
+        """_KeyPageTunnelWorker با force=True و سقف ۱۲۰ ثانیه؛ روی
+        پایان، _on_key_page_tunnel_ready صدا زده می‌شود. موتورِ
+        لحظهٔ کلیک اسنپ‌شات می‌شود تا عوض کردن موتور وسط اتصال،
+        صفحهٔ موتور تازه را باز نکند (K6)."""
+        self._key_page_provider = cfg.get("provider", "gemini")
+        self._key_page_worker = _KeyPageTunnelWorker(cfg, parent=self)
         self._key_page_worker.done.connect(self._on_key_page_tunnel_ready)
+        self._key_page_worker.progress.connect(
+            self._on_key_page_tunnel_progress)
         self._key_page_worker.start()
 
+    def _on_key_page_tunnel_progress(self, i, n, label):
+        self.lbl_status.setText(
+            S("get_key_trying", i=i, n=n, label=label))
+
+    def _on_cancel_key_page(self):
+        """لغو اتصال: ترد را متوقف می‌کند؛ پایانِ ترد (done) وضعیت
+        را به «لغو شد» برمی‌گرداند."""
+        self._key_page_cancelled = True
+        self.btn_cancel_key_page.setEnabled(False)
+        self.lbl_status.setText(S("get_key_cancelling"))
+        if self._key_page_worker is not None:
+            self._key_page_worker.request_stop()
+
     def _on_key_page_tunnel_ready(self, proxy_url):
-        self.btn_get_key.setEnabled(True)
+        worker = self._key_page_worker
         self._key_page_worker = None
+        self.btn_get_key.setEnabled(True)
+        self.btn_cancel_key_page.setVisible(False)
+        self.btn_cancel_key_page.setEnabled(True)
+        if self._close_pending:
+            # کاربر وسط اتصال پنجره را بسته بود؛ ترد تمام شد،
+            # حالا بدون باز کردن مرورگر بسته می‌شود (K1).
+            self._close_pending = False
+            self.close()
+            return
+        if self._key_page_cancelled:
+            self._key_page_cancelled = False
+            self.lbl_status.setText(S("get_key_cancelled"))
+            return
         if proxy_url:
             self._refresh_browser_address()
             self._launch_key_page_with_proxy(proxy_url)
@@ -1708,9 +1853,10 @@ class SettingsDialog(QDialog):
 
     def _launch_key_page_with_proxy(self, proxy_url):
         """مرورگر را با نشانی اتصال باز می‌کند؛ فایرفاکس/ناشناخته
-        به نمایش نشانی دستی می‌روند."""
+        به نمایش نشانی دستی می‌روند. موتور، موتورِ لحظهٔ کلیک
+        «دریافت کلید» است، نه موتورِ فعلی دیالوگ (K6)."""
         cfg = self._collect()
-        provider = cfg.get("provider", "gemini")
+        provider = self._key_page_provider or cfg.get("provider", "gemini")
         ok, reason = launch_key_page(
             provider, proxy_url, custom_url=cfg.get("key_url", ""))
         if ok:
@@ -1727,6 +1873,8 @@ class SettingsDialog(QDialog):
             self.lbl_status.setText(S("get_key_browser_unknown"))
         elif reason == "key_page_url_missing":
             self.lbl_status.setText(S("get_key_bad_url"))
+        elif reason == "bad_proxy":
+            self.lbl_status.setText(S("get_key_bad_proxy"))
         else:  # launch_failed
             self.lbl_status.setText(S("get_key_launch_failed"))
 
@@ -1738,15 +1886,22 @@ class SettingsDialog(QDialog):
             if self.combo_tunnel_mode.itemData(i) == "auto":
                 self.combo_tunnel_mode.setCurrentIndex(i)
                 break
+        self._key_page_cancelled = False
         self.btn_get_key.setEnabled(False)
+        self.btn_cancel_key_page.setVisible(True)
         self.lbl_status.setText(S("get_key_connecting"))
         self._start_tunnel_for_key_page(self._collect())
 
     def _on_open_key_page_direct(self):
-        """صفحهٔ کلید را بدون اتصال امن، با مرورگر پیش‌فرض باز می‌کند."""
+        """صفحهٔ کلید را بدون اتصال امن، با مرورگر پیش‌فرض باز می‌کند.
+        نشانی دوباره اعتبارسنجی می‌شود: اگر کاربر بعد از خطای تونل
+        آن را به متن بی‌معنی تغییر داده باشد، بی‌صدا هیچ کاری
+        نمی‌شود — خطا نشان داده می‌شود و دکمه می‌ماند (K6)."""
         url = key_page_url_for(self._collect())
-        if url:
-            QDesktopServices.openUrl(QUrl(url))
+        if not is_valid_key_page_url(url):
+            self.lbl_status.setText(S("get_key_bad_url"))
+            return
+        QDesktopServices.openUrl(QUrl(url))
         self.btn_open_direct.setVisible(False)
 
     def _show_manual_key_address(self, proxy_url):
@@ -1765,8 +1920,21 @@ class SettingsDialog(QDialog):
 
     def _on_clear_browser_profile(self):
         """پوشهٔ پروفایل پنجرهٔ امن را حذف می‌کند
-        (وقتی مرورگر بسته است؛ اگر باز باشد، پاک نمی‌شود)."""
+        (وقتی مرورگر بسته است؛ اگر باز باشد، پاک نمی‌شود).
+        پیش از حذفِ بی‌بازگشتِ ورودها تأیید گرفته می‌شود، و اگر
+        پوشه‌ای نیست، «پاک شد» دروغ گفته نمی‌شود (K5)."""
         folder = tunnel_browser_profile_dir()
+        if not os.path.isdir(folder):
+            self.lbl_status.setText(S("browser_profile_clear_nothing"))
+            return
+        answer = QMessageBox.question(
+            self, S("settings"),
+            S("browser_profile_clear_confirm"),
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         try:
             shutil.rmtree(folder)
         except FileNotFoundError:
@@ -1872,8 +2040,6 @@ class SettingsDialog(QDialog):
             "psiphon": bool(self.chk_tunnel_psiphon.isChecked()),
             "region": self.txt_tunnel_region.text().strip().upper()[:2],
         }
-        if cfg["provider"] == "gemini":
-            cfg["gemini_endpoint_version"] = 1
         if cfg["provider"] == "gemini":
             cfg["gemini_endpoint_version"] = 1
         cfg["theme"] = self.combo_theme.currentData()

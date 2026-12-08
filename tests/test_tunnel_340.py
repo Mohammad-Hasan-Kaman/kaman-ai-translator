@@ -108,6 +108,17 @@ def _install_fake_aether(tmpdir):
     os.chmod(dest, 0o755)
     script = os.path.join(vendor, "fake_aether.py")
     shutil.copyfile(FAKE_AETHER, script)
+    if sys.platform != "win32":
+        # K8: اگر checkout پایان خط CRLF داشته باشد، shebang روی
+        # لینوکس می‌شود `python3\r` و پروسس با کد ۱۲۷ می‌میرد؛
+        # پایان خط‌ها را به LF نرمال می‌کنیم تا تست روی هر checkout
+        # سبزی باشد (روی ویندوز مسیر .bat است و اثر ندارد).
+        for path in (dest, script):
+            with open(path, "rb") as fh:
+                data = fh.read()
+            with open(path, "wb") as fh:
+                fh.write(data.replace(b"\r\n", b"\n"))
+        os.chmod(dest, 0o755)
     if sys.platform == "win32":
         bat = os.path.join(vendor, "aether.bat")
         with open(bat, "w", encoding="utf-8") as fh:
@@ -353,7 +364,13 @@ class TestTunnelManagerModes(unittest.TestCase):
             return {"ok": True}
 
         self.mgr.run_attempt = fake_run
-        route = self.mgr.ensure(mode="auto", provider="gemini")
+        # K7: تست نباید به باینری untracked در درخت کاری وابسته
+        # باشد؛ find_binary موک می‌شود تا روی checkout تمیز هم
+        # سبز باشد (روی PC باینری واقعی هست و همین مسیر می‌رود).
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
         self.assertTrue(route["using_tunnel"])
         self.assertTrue(calls)
         self.assertEqual(calls[0], "masque-h2")
@@ -374,8 +391,98 @@ class TestTunnelManagerModes(unittest.TestCase):
             setattr(self.mgr, "using_tunnel", True),
             setattr(self.mgr, "http_port", 1835),
             {"ok": True})[-1]
-        route = self.mgr.ensure(mode="auto", provider="gemini")
+        # K7: مثل test_auto_ir_uses_tunnel — بدون باینری واقعی هم
+        # باید سبز باشد.
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
         self.assertTrue(route["using_tunnel"])
+
+    def test_budget_caps_total_time(self):
+        # K2: با budget_s=0 هیچ تلاشی شروع نمی‌شود و ensure فوراً
+        # با خطا برمی‌گردد (سقف کلی، نه سقف هر تلاش).
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")), \
+                mock.patch.object(
+                    tunnel.TunnelManager, "run_attempt",
+                    side_effect=AssertionError("must not run")):
+            start = time.time()
+            route = self.mgr.ensure(mode="tunnel", provider="gemini",
+                                    budget_s=0)
+            elapsed = time.time() - start
+        self.assertEqual(route["state"], "error")
+        self.assertEqual(self.mgr.last_error, "tunnel-failed")
+        self.assertLess(elapsed, 5)
+
+    def test_budget_caps_per_attempt_timeout(self):
+        # K2: با بودجهٔ کوتاه، timeout هر تلاش min(120, باقی‌مانده)
+        # است — نه ۱۲۰ ثانیهٔ کامل.
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        seen = []
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            seen.append(timeout_s)
+            return {"ok": False, "error": "timeout"}
+
+        self.mgr.run_attempt = fake_run
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            self.mgr.ensure(mode="tunnel", provider="gemini",
+                            budget_s=30)
+        self.assertTrue(seen)
+        self.assertLessEqual(max(seen), 30)
+
+    def test_on_attempt_reports_failed_attempts(self):
+        # K2: بعد از هر تلاش ناموفق، پیشرفت (برچسب، شماره، کل)
+        # گزارش می‌شود تا UI وضعیت را نشان بدهد.
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        self.mgr.run_attempt = lambda a, t, s, tg: {
+            "ok": False, "error": "timeout"}
+        seen = []
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(
+                mode="tunnel", provider="gemini",
+                on_attempt=lambda label, i, n: seen.append((label, i, n)))
+        self.assertEqual(route["state"], "error")
+        self.assertTrue(seen)
+        total = len(self.mgr.attempts())
+        for label, i, n in seen:
+            self.assertEqual(n, total)
+            self.assertTrue(1 <= i <= total)
+        # هر تلاش نردبان دقیقاً یک بار گزارش می‌شود (با ۳ SNI برای
+        # MASQUE، گزارش به‌ازای هر SNI است — پس دست‌کم به‌اندازهٔ
+        # تعداد تلاش‌هاست).
+        self.assertGreaterEqual(len(seen), total)
+
+    def test_request_stop_cancels_ensure(self):
+        # K2: لغو وسط نردبان، ensure را با خطای cancelled تمام
+        # می‌کند و تلاش بعدی شروع نمی‌شود.
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        calls = []
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            calls.append(attempt["id"])
+            self.mgr.request_stop()
+            return {"ok": False, "error": "cancelled"}
+
+        self.mgr.run_attempt = fake_run
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="tunnel", provider="gemini")
+        self.assertEqual(route["state"], "error")
+        self.assertEqual(self.mgr.last_error, "cancelled")
+        self.assertEqual(len(calls), 1)
 
     def test_loopback_never_tunnels_and_never_detects_ip(self):
         self.mgr.detect_ip = mock.Mock(
@@ -462,6 +569,31 @@ class TestTunnelManagerModes(unittest.TestCase):
         # Independence rule (user order 19:32): the translator never
         # adopts another app's tunnel — there is no adopt at all.
         self.assertFalse(hasattr(self.mgr, "adopt_existing"))
+
+
+class TestProxyValidation(unittest.TestCase):
+    def test_valid_proxy_urls(self):
+        for url in ("http://127.0.0.1:1835",
+                    "http://proxy.example.com:8080",
+                    "https://proxy.example.com:8443",
+                    "socks5://127.0.0.1:1080",
+                    "socks://127.0.0.1:1080"):
+            self.assertTrue(tunnel.is_valid_proxy_url(url), url)
+
+    def test_invalid_proxy_urls(self):
+        for url in ("", "   ", "127.0.0.1:1835", "example.com",
+                    "ftp://proxy.example.com:21",
+                    "http://", "http://exa mple.com:8080",
+                    "http://127.0.0.1:1835/x y"):
+            self.assertFalse(tunnel.is_valid_proxy_url(url), url)
+
+    def test_key_page_proxy_rejects_bad_manual(self):
+        # K13: نشانی دستی بی‌معنی به مرورگر فرستاده نمی‌شود.
+        cfg = {"provider": "gemini", "gemini_proxy": "not a proxy"}
+        manager = mock.Mock()
+        manager.http_proxy_url.return_value = "http://127.0.0.1:1835"
+        proxy, via = tunnel.key_page_proxy(cfg, manager)
+        self.assertEqual((proxy, via), ("", "bad_manual"))
 
 
 class TestResolveProxy(unittest.TestCase):

@@ -5,6 +5,53 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.2] - 2026-12-08
+
+### Fixed
+
+- Closing the Settings dialog while the secure connection was still
+  being established no longer risks a Qt crash ("QThread: Destroyed
+  while thread is still running"): closing is now deferred until the
+  connection thread finishes, and the dialog closes right after.
+- The "Get key" connection now has a 120-second overall cap (was
+  theoretically ~30 minutes with no feedback), shows progress after
+  each failed attempt ("Attempt 2 of 7: ... did not answer"), and has
+  a Cancel button.
+- Brave, Opera, and Vivaldi are now recognised as Chromium browsers
+  and open the key page with the same flags as Chrome/Edge, instead
+  of falling back to a manual address.
+- The secure browser window no longer shows Chrome's first-run
+  welcome page (`--no-first-run --no-default-browser-check`).
+- "Clear secure-window sign-ins" now asks for confirmation first,
+  and reports "nothing to clear" when the profile folder does not
+  exist instead of claiming it was cleared.
+- "Open without secure connection" now re-validates the key page
+  address instead of silently doing nothing on a bad address, and
+  the key page opened mid-connection is always for the engine that
+  was active when "Get key" was clicked.
+- A malformed manual proxy address is rejected with a clear message
+  instead of being passed raw to the browser, where the key page
+  would silently fail to load.
+- When the default browser differs between http and https, the https
+  one is now used (the key page is always https).
+- Removed a duplicated settings line (no behavior change).
+
+### Tests
+
+- Two tunnel tests no longer depend on the untracked Aether binary
+  in the working tree; the fake-Aether helper normalises CRLF line
+  endings so its shebang works on Linux checkouts; the DPAPI-only
+  encryption checks are now platform-aware (DPAPI on Windows,
+  labelled base64 elsewhere) and the DPAPI-failure section is
+  skipped off Windows.
+
+### Notes
+
+- Confirmed behavior (no change): manual proxy still wins over the
+  tunnel, which wins over direct, for both engines and the key page
+  (spec section 8.1 decision); the secure-connection address row
+  refreshes when the Settings dialog is shown.
+
 ## [3.4.1] - 2026-12-08
 
 ### Added

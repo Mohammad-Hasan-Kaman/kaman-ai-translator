@@ -143,13 +143,19 @@ class _FakeWinreg:
 
 
 def _win32_fake(prog_id=None, app_paths=None):
+    # prog_id یا یک رشته است (هر دو scheme همان) یا dict
+    # {"http": ..., "https": ...} برای تست تقدم https (K12).
+    if isinstance(prog_id, dict):
+        per_scheme = prog_id
+    elif prog_id is not None:
+        per_scheme = {"http": prog_id, "https": prog_id}
+    else:
+        per_scheme = {}
     values = {}
-    if prog_id is not None:
-        for sub in (
-            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
-            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
-        ):
-            values[("HKCU", sub)] = {"ProgId": prog_id}
+    for scheme, pid in per_scheme.items():
+        sub = (r"Software\Microsoft\Windows\Shell\Associations"
+               rf"\UrlAssociations\{scheme}\UserChoice")
+        values[("HKCU", sub)] = {"ProgId": pid}
     for name, path in (app_paths or {}).items():
         values[("HKLM",
                 r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\\"
@@ -183,6 +189,35 @@ class TestDetectDefaultBrowser(unittest.TestCase):
         self.assertEqual(info["kind"], "firefox")
         self.assertEqual(info["prog_id"], "FirefoxURL")
 
+    def test_detect_default_browser_brave(self):
+        # K3: Brave کرومیوم است و همان argv کروم را می‌گیرد.
+        info, _ = self._detect(
+            "BraveHTML", {"brave.exe": r"C:\Brave\brave.exe"})
+        self.assertEqual(info["kind"], "brave")
+        self.assertEqual(info["prog_id"], "BraveHTML")
+        self.assertEqual(info["exe"], r"C:\Brave\brave.exe")
+
+    def test_detect_default_browser_opera(self):
+        info, _ = self._detect(
+            "OperaStable", {"opera.exe": r"C:\Opera\opera.exe"})
+        self.assertEqual(info["kind"], "opera")
+        self.assertEqual(info["exe"], r"C:\Opera\opera.exe")
+
+    def test_detect_default_browser_vivaldi(self):
+        info, _ = self._detect(
+            "VivaldiHTM", {"vivaldi.exe": r"C:\Vivaldi\vivaldi.exe"})
+        self.assertEqual(info["kind"], "vivaldi")
+        self.assertEqual(info["exe"], r"C:\Vivaldi\vivaldi.exe")
+
+    def test_detect_prefers_https_over_http(self):
+        # K12: اگر http و https پیش‌فرض‌های متفاوت داشته باشند،
+        # https خوانده می‌شود (صفحهٔ کلید همیشه https است).
+        info, _ = self._detect(
+            {"http": "ChromeHTML", "https": "MSEdgeHTM"},
+            {"msedge.exe": r"C:\Edge\msedge.exe"})
+        self.assertEqual(info["kind"], "edge")
+        self.assertEqual(info["prog_id"], "MSEdgeHTM")
+
     def test_detect_default_browser_unknown_when_key_missing(self):
         info, fake = self._detect(None)
         self.assertEqual(info, {"kind": "unknown", "exe": None,
@@ -206,6 +241,8 @@ class TestChromiumLaunch(unittest.TestCase):
             "https://aistudio.google.com/app/apikey", "/tmp/prof")
         self.assertEqual(argv, [
             "/usr/bin/google-chrome",
+            "--no-first-run",
+            "--no-default-browser-check",
             "--proxy-server=http://127.0.0.1:1835",
             "--user-data-dir=/tmp/prof",
             "https://aistudio.google.com/app/apikey",
@@ -249,11 +286,43 @@ class TestChromiumLaunch(unittest.TestCase):
         args, kwargs = popen.call_args
         self.assertEqual(args[0], [
             "/usr/bin/google-chrome",
+            "--no-first-run",
+            "--no-default-browser-check",
             "--proxy-server=http://127.0.0.1:1835",
             "--user-data-dir=/tmp/prof",
             "https://aistudio.google.com/app/apikey",
         ])
         self.assertNotIn("shell", kwargs)
+
+    def test_launch_brave_uses_chromium_argv(self):
+        # K3: Brave به‌جای fallback نشانی، با همان argv کرومیوم
+        # باز می‌شود.
+        with mock.patch.object(
+                ui, "detect_default_browser",
+                return_value={"kind": "brave",
+                              "exe": "/usr/bin/brave",
+                              "prog_id": "BraveHTML"}), \
+                mock.patch.object(ui, "tunnel_browser_profile_dir",
+                                  return_value="/tmp/prof"), \
+                mock.patch.object(ui.subprocess, "Popen") as popen:
+            ok, reason = ui.launch_key_page(
+                "gemini", "http://127.0.0.1:1835")
+        self.assertEqual((ok, reason), (True, "ok"))
+        args, _kwargs = popen.call_args
+        self.assertEqual(args[0][0], "/usr/bin/brave")
+        self.assertIn("--proxy-server=http://127.0.0.1:1835", args[0])
+
+    def test_launch_bad_proxy_returns_bad_proxy(self):
+        # K13: پروکسی دستی بی‌معنی به مرورگر فرستاده نمی‌شود.
+        with mock.patch.object(
+                ui, "detect_default_browser",
+                return_value={"kind": "chrome",
+                              "exe": "/usr/bin/google-chrome",
+                              "prog_id": "ChromeHTML"}), \
+                mock.patch.object(ui.subprocess, "Popen") as popen:
+            ok, reason = ui.launch_key_page("gemini", "not a proxy")
+        self.assertEqual((ok, reason), (False, "bad_proxy"))
+        popen.assert_not_called()
 
 
 class TestKeyUrlValidation(unittest.TestCase):
@@ -551,11 +620,43 @@ class KeyPageUiTestCase(unittest.TestCase):
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, "dummy.txt"), "w") as fh:
             fh.write("x")
-        dialog.btn_clear_browser_profile.click()
-        self.app.processEvents()
+        # K5: حذفِ ورودها پیش از انجام، تأیید می‌خواهد؛ در تست،
+        # دیالوگ تأیید موک می‌شود (وگرنه QMessageBox مودال، تست
+        # offscreen را برای همیشه قفل می‌کند).
+        from PyQt6.QtWidgets import QMessageBox
+        with mock.patch.object(
+                ui.QMessageBox, "question",
+                return_value=QMessageBox.StandardButton.Yes):
+            dialog.btn_clear_browser_profile.click()
+            self.app.processEvents()
         self.assertFalse(os.path.isdir(folder))
         self.assertEqual(dialog.lbl_status.text(),
                          "ورودهای پنجرهٔ امن پاک شد.")
+
+    def test_clear_browser_profile_cancel_keeps_folder(self):
+        # K5: «نه» در تأیید یعنی پوشه سر جایش می‌ماند.
+        dialog = self._dialog()
+        folder = ui.tunnel_browser_profile_dir()
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "dummy.txt"), "w") as fh:
+            fh.write("x")
+        from PyQt6.QtWidgets import QMessageBox
+        with mock.patch.object(
+                ui.QMessageBox, "question",
+                return_value=QMessageBox.StandardButton.No):
+            dialog.btn_clear_browser_profile.click()
+            self.app.processEvents()
+        self.assertTrue(os.path.isdir(folder))
+
+    def test_clear_browser_profile_nothing_to_clear(self):
+        # K5: وقتی پوشه‌ای نیست، «پاک شد» دروغ گفته نمی‌شود.
+        dialog = self._dialog()
+        folder = ui.tunnel_browser_profile_dir()
+        shutil.rmtree(folder, ignore_errors=True)
+        dialog.btn_clear_browser_profile.click()
+        self.app.processEvents()
+        self.assertEqual(dialog.lbl_status.text(),
+                         "پوشهٔ ورودها خالی است؛ چیزی برای پاک کردن نیست.")
 
     def test_copy_browser_address_copies_to_clipboard(self):
         dialog = self._dialog()
@@ -566,6 +667,31 @@ class KeyPageUiTestCase(unittest.TestCase):
         self.assertEqual(
             self.app.clipboard().text(), "http://127.0.0.1:1835")
         self.assertEqual(dialog.lbl_status.text(), "نشانی کپی شد.")
+
+    def test_key_page_progress_shows_attempt(self):
+        # K2: بعد از هر تلاش ناموفق، وضعیت می‌گوید کدام تلاش بود.
+        dialog = self._dialog()
+        dialog._on_key_page_tunnel_progress(2, 7, "MASQUE · HTTP/3")
+        self.assertEqual(
+            dialog.lbl_status.text(),
+            "تلاش 2 از 7: MASQUE · HTTP/3 جواب نداد؛ تلاش بعدی…")
+
+    def test_close_deferred_while_key_page_worker_runs(self):
+        # K1: بستن دیالوگ وسط اتصال، به تعویق می‌افتد (نه کرش)؛
+        # بعد از پایان ترد، پنجره بسته می‌شود.
+        dialog = self._dialog()
+        running = mock.Mock()
+        running.isRunning.return_value = True
+        dialog._key_page_worker = running
+        dialog.close()
+        self.app.processEvents()
+        self.assertTrue(dialog._close_pending)
+        self.assertTrue(dialog.isVisible())
+        dialog._key_page_worker = None
+        dialog._close_pending = False
+        dialog.close()
+        self.app.processEvents()
+        self.assertFalse(dialog.isVisible())
 
     def test_enable_tunnel_button_checks_toggle_and_starts_worker(self):
         cfg = dict(core.CONFIG_DEFAULTS)

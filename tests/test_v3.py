@@ -109,16 +109,20 @@ app = QApplication.instance() or QApplication(sys.argv)
 
 # =========================================================================
 print("== A. رمزنگاری کلید API و پیکربندی ==")
+# K9: پیشوند موردانتظار به پلتفرم بستگی دارد — روی ویندوز DPAPI،
+# روی بقیه fallback برچسب‌دار base64؛ رفتار (رمزنگاری + roundtrip +
+# نبودن متن ساده روی دیسک) در هر دو یکی است.
+_ENC_PREFIX = ("dpapi:" if sys.platform == "win32" else k._PREFIX_B64)
 plain = "sk-test-12345-SECRET"
 enc = k.encrypt_secret(plain)
-check("encrypted on win32 has dpapi prefix", enc.startswith("dpapi:"), enc[:20])
+check("encrypted on win32 has dpapi prefix", enc.startswith(_ENC_PREFIX), enc[:20])
 check("ciphertext does not contain plaintext", plain not in enc)
 check("decrypt roundtrip", k.decrypt_secret(enc) == plain)
 check("empty secret stays empty", k.encrypt_secret("") == "")
 
 k.save_config({**k.CONFIG_DEFAULTS, "api_key": plain, "theme": "dark"})
 raw_on_disk = json.load(open(k.config_file_path(), encoding="utf-8"))["api_key"]
-check("saved config stores encrypted key", raw_on_disk.startswith("dpapi:"), raw_on_disk[:30])
+check("saved config stores encrypted key", raw_on_disk.startswith(_ENC_PREFIX), raw_on_disk[:30])
 check("plaintext not on disk", plain not in open(k.config_file_path(), encoding="utf-8").read())
 loaded = k.load_config()
 check("load returns plaintext key", loaded["api_key"] == plain)
@@ -130,7 +134,7 @@ with open(k.config_file_path(), "w", encoding="utf-8") as fh:
 migrated = k.load_config()
 check("legacy plaintext key readable", migrated["api_key"] == "old-plain-key")
 raw_after = json.load(open(k.config_file_path(), encoding="utf-8"))["api_key"]
-check("legacy key auto-migrated to encrypted", raw_after.startswith("dpapi:"))
+check("legacy key auto-migrated to encrypted", raw_after.startswith(_ENC_PREFIX))
 check("decrypt migrated key", k.decrypt_secret(raw_after) == "old-plain-key")
 
 print("== B. اعتبارسنجی پیکربندی ==")
@@ -811,7 +815,7 @@ check("smoke back to gemini: key/model restored, hints correct",
 
 print("== K. UI: پنجره، فایل، نمایش ذخیره‌شده، بازبینی، نمای مبدأ ==")
 win = t3.ModernTranslatorApp()
-check("window title v3", "3.4.1" in win.windowTitle())
+check("window title v3", "3.4.2" in win.windowTitle())
 
 win.doc = pymupdf.open(pdf1)
 win.current_file = pdf1
@@ -891,7 +895,7 @@ dlg.combo_theme.setCurrentIndex(1)  # light? index1=dark
 dlg.combo_theme.setCurrentIndex(2)  # light
 dlg.save()
 disk = json.load(open(k.config_file_path(), encoding="utf-8"))
-check("dialog key encrypted on disk", disk["api_key"].startswith("dpapi:"))
+check("dialog key encrypted on disk", disk["api_key"].startswith(_ENC_PREFIX))
 check("key not readable on disk", "UI-KEY-999" not in json.dumps(disk))
 check("key in memory plaintext", win.cfg["api_key"] == "UI-KEY-999")
 check("theme applied live", "#e2e8f0" in app.styleSheet())
@@ -1530,29 +1534,34 @@ check("slot opens Explorer via startfile",
       "startfile" in _inspect3.getsource(t3.SettingsDialog.open_data_folder))
 
 print("== X. رفع بلعیدن بی‌صدا در encrypt_secret (بازخورد کد) ==")
-_orig_win_crypt = k._win_crypt
+# K9: این بخش فقط-ویندوزی است (DPAPI)؛ روی لینوکس monkeypatch کردن
+# _win_crypt هیچ‌وقت صدا زده نمی‌شود و تست بی‌دلیل فیل می‌شد.
+if sys.platform != "win32":
+    print("  SKIP  section X is Windows-only (DPAPI)")
+else:
+    _orig_win_crypt = k._win_crypt
 
 
-def _boom_dpapi(*_a, **_k):
-    raise OSError("simulated DPAPI failure")
+    def _boom_dpapi(*_a, **_k):
+        raise OSError("simulated DPAPI failure")
 
 
-k._win_crypt = _boom_dpapi
-try:
-    stored_x = k.encrypt_secret("sk-test-fallback-123")
-finally:
-    k._win_crypt = _orig_win_crypt
-check("DPAPI failure falls back to labelled base64",
-      stored_x.startswith(k._PREFIX_B64), stored_x[:16])
-check("fallback value still round-trips",
-      k.decrypt_secret(stored_x) == "sk-test-fallback-123")
-_log_x = os.path.join(k.config_dir(), "encrypt_fallback.log")
-check("fallback reason written to log (error not swallowed)",
-      os.path.exists(_log_x))
-if os.path.exists(_log_x):
-    _txt_x = open(_log_x, encoding="utf-8").read()
-    check("log contains the original error message",
-          "simulated DPAPI failure" in _txt_x)
+    k._win_crypt = _boom_dpapi
+    try:
+        stored_x = k.encrypt_secret("sk-test-fallback-123")
+    finally:
+        k._win_crypt = _orig_win_crypt
+    check("DPAPI failure falls back to labelled base64",
+          stored_x.startswith(k._PREFIX_B64), stored_x[:16])
+    check("fallback value still round-trips",
+          k.decrypt_secret(stored_x) == "sk-test-fallback-123")
+    _log_x = os.path.join(k.config_dir(), "encrypt_fallback.log")
+    check("fallback reason written to log (error not swallowed)",
+          os.path.exists(_log_x))
+    if os.path.exists(_log_x):
+        _txt_x = open(_log_x, encoding="utf-8").read()
+        check("log contains the original error message",
+              "simulated DPAPI failure" in _txt_x)
 
 print("== Y. دیالوگ هشدار هزینهٔ Anthropic در شروع ترجمهٔ کل کتاب ==")
 # آستانهٔ ۱٫۰۰ دلار در start_batch: زیر آستانه بدون پرسش، بالای آن با
