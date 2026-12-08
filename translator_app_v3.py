@@ -16,10 +16,18 @@ kaman ai translator v3 — ترجمهٔ کتاب‌های PDF/EPUB با هوش �
 """
 
 import os
+import shutil
+import subprocess
 import sys
 import ctypes
 import threading
 import time
+import urllib.parse
+
+try:
+    import winreg  # فقط ویندوز؛ برای خواندن مرورگر پیش‌فرض از رجیستری
+except ImportError:  # Linux/macOS: رجیستری نیست
+    winreg = None
 
 # In PyInstaller one-file builds, make the bundled Qt DLL directory explicit
 # before importing any Qt extension module. Keep the handle alive for the
@@ -48,8 +56,8 @@ from PyQt6.QtWidgets import (
     QScrollArea, QDialog, QComboBox, QLineEdit, QCheckBox, QSpinBox,
     QRadioButton, QMenu,
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEvent, QObject, QTimer
-from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEvent, QObject, QTimer, QUrl
+from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices
 import pymupdf  # PyMuPDF (نام جدید؛ بدون هشدار قدیمی fitz)
 
 import kaman_core as core
@@ -332,6 +340,13 @@ STRINGS = {
         "tunnel_region_label": "کشور خروجی سایفون (اختیاری):",
         "tunnel_region_ph": "مثلاً DE — خالی یعنی خودکار",
         "tunnel_reset": "بازگردانی پیش‌فرض",
+        "tunnel_browser_addr_label": "نشانی اتصال امن:",
+        "tunnel_browser_addr_copy": "کپی نشانی",
+        "tunnel_browser_addr_copied": "نشانی کپی شد.",
+        "tunnel_browser_addr_none": "—",
+        "browser_profile_clear": "پاک کردن ورودهای پنجرهٔ امن",
+        "browser_profile_cleared": "ورودهای پنجرهٔ امن پاک شد.",
+        "browser_profile_clear_busy": "پوشهٔ ورودها پاک نشد؛ اول پنجرهٔ امن مرورگر را ببندید و دوباره تلاش کنید.",
         "tunnel_retry": "تلاش دوباره",
         "tunnel_status_direct": "مستقیم",
         "tunnel_status_tunnel": "اتصال امن",
@@ -340,12 +355,29 @@ STRINGS = {
         "tunnel_status_offline": "آفلاین",
         "tunnel_last_check": "آخرین بررسی: {time}",
         "tunnel_fallback_notice": "اتصال امن برقرار نشد؛ با اتصال مستقیم ادامه می‌دهیم.",
-        "api_label": "API Key:",
+        "api_label": "کلید:",
         "show_key": "نمایش",
         "model_label": "مدل:",
         "key_ph_gemini": "کلید Google AI Studio",
         "key_ph_local": "کلید (برای سرور لوکال معمولاً دلخواه است)",
         "key_ph_anthropic": "کلید Anthropic (sk-ant-...)",
+        "get_key_gemini": "دریافت کلید گوگل",
+        "get_key_anthropic": "دریافت کلید کلاد",
+        "get_key_custom": "دریافت کلید",
+        "get_key_hint": "صفحهٔ ساخت کلید در مرورگر، از راه اتصال امن همین برنامه باز می‌شود؛ بعد کلید را اینجا بچسبانید.",
+        "get_key_connecting": "در حال برقراری اتصال امن…",
+        "get_key_tunnel_off": "اتصال امن خاموش است. برای باز کردن صفحه از راه امن، اول آن را روشن کنید.",
+        "get_key_enable_tunnel": "روشن کردن اتصال امن",
+        "get_key_tunnel_failed": "اتصال امن برقرار نشد. می‌توانید صفحه را بدون اتصال امن باز کنید یا بعداً دوباره تلاش کنید.",
+        "get_key_open_direct": "باز کردن بدون اتصال امن",
+        "get_key_browser_unknown": "مرورگر شما شناخته نشد. نشانی زیر را در تنظیمات شبکهٔ مرورگرتان وارد کنید.",
+        "get_key_firefox": "فایرفاکس نشانی را خودش نمی‌گیرد. نشانی زیر را در تنظیمات شبکهٔ فایرفاکس وارد کنید: تنظیمات ← عمومی ← تنظیمات شبکه.",
+        "get_key_opened": "صفحهٔ ساخت کلید در مرورگر باز شد؛ کلید را اینجا بچسبانید.",
+        "get_key_bad_url": "نشانی صفحهٔ دریافت کلید درست نیست؛ نشانی باید با https شروع شود.",
+        "get_key_launch_failed": "مرورگر باز نشد؛ دوباره تلاش کنید.",
+        "key_page_url_label": "نشانی صفحهٔ دریافت کلید:",
+        "key_page_url_ph": "مثلاً https://example.com/keys",
+        "key_page_url_hint": "نشانی صفحه‌ای که کلید را از آن می‌گیرید؛ یک بار وارد کنید تا دکمهٔ «دریافت کلید» آن را باز کند.",
         "model_ph_openai": "خالی بگذارید تا برنامه از سرور مدل پیدا کند؛ مثلاً qwen2.5:14b",
         "model_ph_gemini": "gemini-3.8-flash",
         "model_ph_anthropic": "claude-sonnet-5-5",
@@ -524,12 +556,36 @@ STRINGS = {
         "tunnel_status_offline": "Offline",
         "tunnel_last_check": "Last check: {time}",
         "tunnel_fallback_notice": "Secure connection failed; continuing directly.",
-        "api_label": "API Key:",
+        "tunnel_browser_addr_label": "Secure connection address:",
+        "tunnel_browser_addr_copy": "Copy address",
+        "tunnel_browser_addr_copied": "Address copied.",
+        "tunnel_browser_addr_none": "—",
+        "browser_profile_clear": "Clear secure-window sign-ins",
+        "browser_profile_cleared": "Secure-window sign-ins cleared.",
+        "browser_profile_clear_busy": "Could not clear the sign-ins; close the secure browser window first and try again.",
+        "api_label": "Key:",
         "show_key": "Show",
         "model_label": "Model:",
         "key_ph_gemini": "Google AI Studio key",
         "key_ph_local": "Key (for local servers, usually arbitrary)",
         "key_ph_anthropic": "Anthropic API key (sk-ant-...)",
+        "get_key_gemini": "Get Google key",
+        "get_key_anthropic": "Get Claude key",
+        "get_key_custom": "Get key",
+        "get_key_hint": "The key page opens in your browser through this app’s secure connection; then paste the key here.",
+        "get_key_connecting": "Establishing the secure connection…",
+        "get_key_tunnel_off": "The secure connection is off. Turn it on first to open the page securely.",
+        "get_key_enable_tunnel": "Turn on secure connection",
+        "get_key_tunnel_failed": "The secure connection could not be established. You can open the page without it or try again later.",
+        "get_key_open_direct": "Open without secure connection",
+        "get_key_browser_unknown": "Your browser was not recognised. Enter the address below in your browser’s network settings.",
+        "get_key_firefox": "Firefox cannot take the address itself. Enter the address below in Firefox’s network settings: Settings → General → Network Settings.",
+        "get_key_opened": "The key page opened in your browser; paste the key here.",
+        "get_key_bad_url": "The key page address is not valid; it must start with https.",
+        "get_key_launch_failed": "The browser did not open; try again.",
+        "key_page_url_label": "Key page address:",
+        "key_page_url_ph": "e.g. https://example.com/keys",
+        "key_page_url_hint": "The address of the page where you get your key; enter it once so the “Get key” button can open it.",
         "model_ph_openai": "Leave blank to discover a server model; e.g. qwen2.5:14b",
         "model_ph_gemini": "gemini-3.8-flash",
         "model_ph_anthropic": "claude-sonnet-5-5",
@@ -694,6 +750,208 @@ class _TunnelRefreshWorker(QThread):
                 manager.refresh()
         except Exception:
             pass
+
+
+class _KeyPageTunnelWorker(QThread):
+    """تونل را برای صفحهٔ دریافت کلید در ترد جدا بالا می‌آورد
+    (تا رابط کاربری قفل نشود) و نشانی اتصال را برمی‌گرداند."""
+
+    done = pyqtSignal(str)
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = dict(cfg)
+
+    def run(self):
+        proxy = ""
+        try:
+            manager = tunnel.TunnelManager.get()
+            tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
+            manager.ensure(
+                mode=tunnel_cfg["mode"],
+                provider=self.cfg.get("provider", "gemini"),
+                base_url=tunnel.effective_base_url(self.cfg),
+                tunnel_cfg=tunnel_cfg, force=True)
+            proxy = manager.http_proxy_url()
+        except Exception:
+            proxy = ""
+        self.done.emit(proxy)
+
+
+# ====================== صفحهٔ دریافت کلید از راه اتصال امن ======================
+# خالص و بدون وابستگی به Qt، تا بدون پنجره هم قابل تست باشند.
+
+KEY_PAGE_URLS = {
+    "gemini": "https://aistudio.google.com/app/apikey",
+    "anthropic": "https://console.anthropic.com/settings/keys",
+}
+
+_BROWSER_EXE_NAMES = {
+    "chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "firefox": "firefox.exe",
+}
+
+_BROWSER_KNOWN_PATHS = {
+    "chrome": (
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ),
+    "edge": (
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ),
+    "firefox": (
+        r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+    ),
+}
+
+_PROG_ID_TO_KIND = {
+    "ChromeHTML": "chrome",
+    "MSEdgeHTM": "edge",
+    "FirefoxURL": "firefox",
+    "FirefoxHTML": "firefox",
+}
+
+
+def tunnel_browser_profile_dir():
+    """پوشهٔ پایدار پروفایل پنجرهٔ امن: config_dir()/browser-profile.
+
+    پایدار است تا ورود گوگل کاربر فقط بار اول لازم باشد؛ با بستن
+    مترجم پاک نمی‌شود (پاک کردن دستی با دکمهٔ بخش پیشرفته).
+    """
+    return os.path.join(core.config_dir(), "browser-profile")
+
+
+def browser_exe(kind):
+    """مسیر exe مرورگر: اول App Paths رجیستری، بعد مسیرهای شناخته‌شده."""
+    name = _BROWSER_EXE_NAMES.get(kind or "")
+    if not name or sys.platform != "win32":
+        return None
+    if winreg is not None:
+        try:
+            key = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\\"
+                + name,
+            )
+            path, _ = winreg.QueryValueEx(key, "")
+            winreg.CloseKey(key)
+            if path and os.path.isfile(path):
+                return path
+        except OSError:
+            pass
+    for cand in _BROWSER_KNOWN_PATHS.get(kind, ()):  # noqa: S108 - Windows paths
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def detect_default_browser():
+    """مرورگر پیش‌فرض ویندوز را فقط از روی رجیستری می‌خواند.
+
+    برمی‌گرداند {"kind": "chrome"|"edge"|"firefox"|"other"|"unknown",
+                  "exe": str | None, "prog_id": str | None}.
+    روی غیرویندوز همیشه {"kind": "unknown", ...} است.
+    """
+    if sys.platform != "win32":
+        return {"kind": "unknown", "exe": None, "prog_id": None}
+    prog_id = None
+    if winreg is not None:
+        for sub in (
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        ):
+            try:
+                key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub)
+                try:
+                    value, _ = winreg.QueryValueEx(key, "ProgId")
+                finally:
+                    winreg.CloseKey(key)
+                if value:
+                    prog_id = value
+                    break
+            except OSError:
+                continue
+    if not prog_id:
+        return {"kind": "unknown", "exe": None, "prog_id": None}
+    kind = _PROG_ID_TO_KIND.get(prog_id, "other")
+    return {"kind": kind, "exe": browser_exe(kind), "prog_id": prog_id}
+
+
+def key_page_url_for(cfg):
+    """نشانی صفحهٔ دریافت کلید موتور فعال؛ برای openai از پروفایل،
+    وگرنه از جدول ثابت KEY_PAGE_URLS."""
+    provider = (cfg or {}).get("provider", "gemini")
+    if provider == "openai":
+        slot = ((cfg or {}).get("profiles") or {}).get("openai") or {}
+        return (slot.get("key_url") or (cfg or {}).get("key_url") or "").strip()
+    return KEY_PAGE_URLS.get(provider, "")
+
+
+def is_valid_key_page_url(url):
+    """نشانی صفحهٔ کلید معتبر است؟ فقط https؛ http فقط برای لوکالِ تست."""
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme == "https" and parsed.hostname:
+        return True
+    if parsed.scheme == "http" and parsed.hostname in (
+        "localhost", "127.0.0.1", "::1",
+    ):
+        return True
+    return False
+
+
+def _chromium_launch_argv(exe, proxy_url, url, profile_dir):
+    """[exe, --proxy-server=<proxy>, --user-data-dir=<profile_dir>, url]
+    (خالص و بدون وابستگی به Qt؛ برای کروم و اج مشترک است)."""
+    return [
+        exe,
+        f"--proxy-server={proxy_url}",
+        f"--user-data-dir={profile_dir}",
+        url,
+    ]
+
+
+def launch_key_page(provider, proxy_url, custom_url=""):
+    """مرورگر را برای صفحهٔ دریافت کلید باز می‌کند.
+
+    برمی‌گرداند (True, "ok") یا (False, <message_key>) که message_key یکی
+    از "firefox" / "browser_unknown" / "launch_failed" /
+    "key_page_url_missing" است. برای فایرفاکس/ناشناخته False برمی‌گرداند
+    تا UI به نمایش نشانی دستی برود؛ هیچ‌وقت با shell=True اجرا نمی‌کند.
+    """
+    if provider == "openai":
+        url = (custom_url or "").strip()
+    else:
+        url = KEY_PAGE_URLS.get(provider, "")
+    if not url:
+        return False, "key_page_url_missing"
+    info = detect_default_browser()
+    kind = info["kind"]
+    if kind == "firefox":
+        return False, "firefox"
+    if kind not in ("chrome", "edge"):
+        return False, "browser_unknown"
+    exe = info["exe"]
+    if not exe:
+        return False, "browser_unknown"
+    argv = _chromium_launch_argv(
+        exe, proxy_url, url, tunnel_browser_profile_dir())
+    try:
+        kwargs = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **kwargs,
+        )
+    except OSError:
+        return False, "launch_failed"
+    return True, "ok"
 
 
 class ApiTestWorker(QThread):
@@ -945,6 +1203,7 @@ class SettingsDialog(QDialog):
         )
         self.job = job   # فایلِ باز جاری (برای ویرایشگر تمپلیت)
         self._test_worker = None
+        self._key_page_worker = None
         self._provider = self.cfg.get("provider", "gemini")
         # آدرس دلخواه Anthropic که موقع برگشت از حالت پیش‌فرض حفظ می‌شود.
         self._anthropic_custom_url = ""
@@ -1067,6 +1326,29 @@ class SettingsDialog(QDialog):
         self.btn_tunnel_reset = QPushButton(S("tunnel_reset"))
         self.btn_tunnel_reset.clicked.connect(self._on_tunnel_reset)
         layout.addWidget(self.btn_tunnel_reset)
+        # نشانی اتصال امن برای تنظیم دستی مرورگر — همیشه دیده می‌شود
+        # (فایرفاکس/مرورگر ناشناخته فقط از همین راه می‌رسند).
+        addr_row = QHBoxLayout()
+        addr_row.addWidget(QLabel(S("tunnel_browser_addr_label")))
+        self.lbl_tunnel_browser_addr = QLabel(S("tunnel_browser_addr_none"))
+        self.lbl_tunnel_browser_addr.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        addr_row.addWidget(self.lbl_tunnel_browser_addr, 1)
+        self.btn_copy_browser_addr = QPushButton(S("tunnel_browser_addr_copy"))
+        self.btn_copy_browser_addr.clicked.connect(self._on_copy_browser_address)
+        addr_row.addWidget(self.btn_copy_browser_addr)
+        layout.addLayout(addr_row)
+        self.lbl_browser_manual_hint = QLabel("")
+        self.lbl_browser_manual_hint.setWordWrap(True)
+        self.lbl_browser_manual_hint.setStyleSheet(
+            f"color: {hint_color}; font-size: 9pt;")
+        self.lbl_browser_manual_hint.setVisible(False)
+        layout.addWidget(self.lbl_browser_manual_hint)
+        self.btn_clear_browser_profile = QPushButton(S("browser_profile_clear"))
+        self.btn_clear_browser_profile.clicked.connect(
+            self._on_clear_browser_profile)
+        layout.addWidget(self.btn_clear_browser_profile)
         self._apply_tunnel_advanced_enabled()
 
         # --- API Key ---
@@ -1084,6 +1366,41 @@ class SettingsDialog(QDialog):
         self.row_api.addWidget(self.txt_api, 1)
         self.row_api.addWidget(self.chk_show)
         layout.addLayout(self.row_api)
+
+        # --- نشانی صفحهٔ دریافت کلید (فقط موتور سازگار با OpenAI) ---
+        self.row_key_url = QHBoxLayout()
+        self.lbl_key_url = QLabel(S("key_page_url_label"))
+        self.row_key_url.addWidget(self.lbl_key_url)
+        self.txt_key_url = QLineEdit(self.cfg.get("key_url", ""))
+        self.txt_key_url.setPlaceholderText(S("key_page_url_ph"))
+        self.txt_key_url.textChanged.connect(self._on_key_url_changed)
+        self.row_key_url.addWidget(self.txt_key_url, 1)
+        layout.addLayout(self.row_key_url)
+        self.lbl_key_url_hint = QLabel(S("key_page_url_hint"))
+        self.lbl_key_url_hint.setWordWrap(True)
+        self.lbl_key_url_hint.setStyleSheet(
+            f"color: {hint_color}; font-size: 9pt;")
+        layout.addWidget(self.lbl_key_url_hint)
+
+        # --- دریافت کلید (صفحهٔ ساخت کلید از راه اتصال امن) ---
+        self.row_get_key = QHBoxLayout()
+        self.btn_get_key = QPushButton(S("get_key_gemini"))
+        self.btn_get_key.clicked.connect(self._on_get_key_clicked)
+        self.row_get_key.addWidget(self.btn_get_key)
+        self.lbl_key_hint = QLabel(S("get_key_hint"))
+        self.lbl_key_hint.setWordWrap(True)
+        self.lbl_key_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
+        self.row_get_key.addWidget(self.lbl_key_hint, 1)
+        self.btn_enable_tunnel = QPushButton(S("get_key_enable_tunnel"))
+        self.btn_enable_tunnel.clicked.connect(
+            self._on_enable_tunnel_for_key_page)
+        self.btn_enable_tunnel.setVisible(False)
+        self.row_get_key.addWidget(self.btn_enable_tunnel)
+        self.btn_open_direct = QPushButton(S("get_key_open_direct"))
+        self.btn_open_direct.clicked.connect(self._on_open_key_page_direct)
+        self.btn_open_direct.setVisible(False)
+        self.row_get_key.addWidget(self.btn_open_direct)
+        layout.addLayout(self.row_get_key)
 
         # --- مدل ---
         self.row_model = QHBoxLayout()
@@ -1235,6 +1552,7 @@ class SettingsDialog(QDialog):
         outer.addLayout(btn_row)
 
         self._on_provider_changed()
+        self._refresh_browser_address()
 
     def open_data_folder(self):
         """باز کردن پوشهٔ داده‌ها (%APPDATA%) در اکسپلورر ویندوز."""
@@ -1253,6 +1571,7 @@ class SettingsDialog(QDialog):
             self.cfg["base_url"] = self.txt_base.text().strip()
             self.cfg["model"] = self.txt_model.text().strip()
             self.cfg["gemini_proxy"] = self.txt_gemini_proxy.text().strip()
+            self.cfg["key_url"] = self.txt_key_url.text().strip()
             if self._provider == "anthropic":
                 self.cfg["anthropic_base_mode"] = (
                     self.combo_anthropic_base.currentData())
@@ -1267,6 +1586,7 @@ class SettingsDialog(QDialog):
             self.txt_api.setText(self.cfg.get("api_key", ""))
             self.txt_model.setText(self.cfg.get("model", ""))
             self.txt_gemini_proxy.setText(self.cfg.get("gemini_proxy", ""))
+            self.txt_key_url.setText(self.cfg.get("key_url", ""))
             if new_provider == "anthropic":
                 stored = (self.cfg.get("base_url") or "").strip()
                 if stored and stored.rstrip("/") != core.ANTHROPIC_API_BASE_URL:
@@ -1305,6 +1625,159 @@ class SettingsDialog(QDialog):
         else:
             self.txt_api.setPlaceholderText(S("key_ph_gemini"))
             self.txt_model.setPlaceholderText(S("model_ph_gemini"))
+        self._update_get_key_visibility()
+
+    def _update_get_key_visibility(self):
+        """دکمهٔ «دریافت کلید» و فیلد نشانی صفحهٔ کلید بر اساس موتور:
+        gemini/anthropic همیشه دکمه؛ openai فقط وقتی نشانی ذخیره شده است."""
+        provider = self.combo_provider.currentData()
+        is_openai = provider == "openai"
+        self.lbl_key_url.setVisible(is_openai)
+        self.txt_key_url.setVisible(is_openai)
+        self.lbl_key_url_hint.setVisible(is_openai)
+        if provider == "gemini":
+            self.btn_get_key.setText(S("get_key_gemini"))
+            self.btn_get_key.setVisible(True)
+        elif provider == "anthropic":
+            self.btn_get_key.setText(S("get_key_anthropic"))
+            self.btn_get_key.setVisible(True)
+        else:  # openai: دکمه فقط وقتی نشانی صفحهٔ کلید هست
+            self.btn_get_key.setText(S("get_key_custom"))
+            self.btn_get_key.setVisible(
+                bool(self.txt_key_url.text().strip()))
+        self.btn_enable_tunnel.setVisible(False)
+        self.btn_open_direct.setVisible(False)
+        self.lbl_browser_manual_hint.setVisible(False)
+
+    def _on_key_url_changed(self, *_args):
+        self._update_get_key_visibility()
+
+    def _refresh_browser_address(self):
+        """نشانی اتصال امن را در بخش پیشرفته تازه می‌کند
+        (فقط خواندن؛ تونل را بالا نمی‌آورد)."""
+        proxy = tunnel.TunnelManager.get().http_proxy_url()
+        if proxy:
+            self.lbl_tunnel_browser_addr.setText(proxy)
+            self.btn_copy_browser_addr.setEnabled(True)
+        else:
+            self.lbl_tunnel_browser_addr.setText(
+                S("tunnel_browser_addr_none"))
+            self.btn_copy_browser_addr.setEnabled(False)
+        return proxy
+
+    def _on_get_key_clicked(self):
+        """فلو باز کردن صفحهٔ دریافت کلید؛ هرگز ترد UI را قفل نمی‌کند
+        و save() را صدا نمی‌زند (تنظیمات ذخیره‌نشده دور ریخته نمی‌شود)."""
+        cfg = self._collect()
+        url = key_page_url_for(cfg)
+        if not is_valid_key_page_url(url):
+            self.lbl_status.setText(S("get_key_bad_url"))
+            if cfg.get("provider") == "openai":
+                self.txt_key_url.setFocus()
+            return
+        proxy, _via = tunnel.key_page_proxy(cfg)
+        if proxy:
+            self._launch_key_page_with_proxy(proxy)
+            return
+        mode = tunnel.normalize_tunnel(cfg.get("tunnel"))["mode"]
+        if mode == "direct":
+            self.lbl_status.setText(S("get_key_tunnel_off"))
+            self.btn_enable_tunnel.setVisible(True)
+            self.btn_open_direct.setVisible(False)
+            return
+        self.btn_get_key.setEnabled(False)
+        self.lbl_status.setText(S("get_key_connecting"))
+        self._start_tunnel_for_key_page(cfg)
+
+    def _start_tunnel_for_key_page(self, cfg):
+        """_KeyPageTunnelWorker با force=True؛ روی پایان،
+        _on_key_page_tunnel_ready صدا زده می‌شود."""
+        self._key_page_worker = _KeyPageTunnelWorker(cfg)
+        self._key_page_worker.done.connect(self._on_key_page_tunnel_ready)
+        self._key_page_worker.start()
+
+    def _on_key_page_tunnel_ready(self, proxy_url):
+        self.btn_get_key.setEnabled(True)
+        self._key_page_worker = None
+        if proxy_url:
+            self._refresh_browser_address()
+            self._launch_key_page_with_proxy(proxy_url)
+            return
+        self.lbl_status.setText(S("get_key_tunnel_failed"))
+        self.btn_open_direct.setVisible(True)
+
+    def _launch_key_page_with_proxy(self, proxy_url):
+        """مرورگر را با نشانی اتصال باز می‌کند؛ فایرفاکس/ناشناخته
+        به نمایش نشانی دستی می‌روند."""
+        cfg = self._collect()
+        provider = cfg.get("provider", "gemini")
+        ok, reason = launch_key_page(
+            provider, proxy_url, custom_url=cfg.get("key_url", ""))
+        if ok:
+            self.lbl_status.setText(S("get_key_opened"))
+            self.txt_api.setFocus()
+            return
+        if reason == "firefox":
+            self.lbl_browser_manual_hint.setText(S("get_key_firefox"))
+            self._show_manual_key_address(proxy_url)
+            self.lbl_status.setText(S("get_key_firefox"))
+        elif reason == "browser_unknown":
+            self.lbl_browser_manual_hint.setText(S("get_key_browser_unknown"))
+            self._show_manual_key_address(proxy_url)
+            self.lbl_status.setText(S("get_key_browser_unknown"))
+        elif reason == "key_page_url_missing":
+            self.lbl_status.setText(S("get_key_bad_url"))
+        else:  # launch_failed
+            self.lbl_status.setText(S("get_key_launch_failed"))
+
+    def _on_enable_tunnel_for_key_page(self):
+        """chk_tunnel را تیک می‌زند (حالت auto) و تونل را بالا می‌آورد."""
+        self.btn_enable_tunnel.setVisible(False)
+        self.chk_tunnel.setChecked(True)
+        for i in range(self.combo_tunnel_mode.count()):
+            if self.combo_tunnel_mode.itemData(i) == "auto":
+                self.combo_tunnel_mode.setCurrentIndex(i)
+                break
+        self.btn_get_key.setEnabled(False)
+        self.lbl_status.setText(S("get_key_connecting"))
+        self._start_tunnel_for_key_page(self._collect())
+
+    def _on_open_key_page_direct(self):
+        """صفحهٔ کلید را بدون اتصال امن، با مرورگر پیش‌فرض باز می‌کند."""
+        url = key_page_url_for(self._collect())
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+        self.btn_open_direct.setVisible(False)
+
+    def _show_manual_key_address(self, proxy_url):
+        """نشانی را در بخش پیشرفته می‌گذارد و راهنمای دستی را نشان می‌دهد."""
+        self.lbl_tunnel_browser_addr.setText(proxy_url)
+        self.btn_copy_browser_addr.setEnabled(True)
+        self.lbl_browser_manual_hint.setVisible(True)
+
+    def _on_copy_browser_address(self):
+        """نشانی اتصال امن را در کلیپ‌بورد می‌گذارد."""
+        addr = self.lbl_tunnel_browser_addr.text().strip()
+        if not addr or addr == S("tunnel_browser_addr_none"):
+            return
+        QApplication.clipboard().setText(addr)
+        self.lbl_status.setText(S("tunnel_browser_addr_copied"))
+
+    def _on_clear_browser_profile(self):
+        """پوشهٔ پروفایل پنجرهٔ امن را حذف می‌کند
+        (وقتی مرورگر بسته است؛ اگر باز باشد، پاک نمی‌شود)."""
+        folder = tunnel_browser_profile_dir()
+        try:
+            shutil.rmtree(folder)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            self.lbl_status.setText(S("browser_profile_clear_busy"))
+            return
+        if os.path.isdir(folder):
+            self.lbl_status.setText(S("browser_profile_clear_busy"))
+            return
+        self.lbl_status.setText(S("browser_profile_cleared"))
 
     def _on_tunnel_toggle_changed(self, on):
         # خاموش یعنی حالت direct؛ روشن یعنی همان حالتی که در کرکره است
@@ -1390,6 +1863,7 @@ class SettingsDialog(QDialog):
         cfg["api_key"] = self.txt_api.text().strip()
         cfg["model"] = self.txt_model.text().strip()
         cfg["gemini_proxy"] = self.txt_gemini_proxy.text().strip()
+        cfg["key_url"] = self.txt_key_url.text().strip()
         mode = self.combo_tunnel_mode.currentData()
         if self.chk_tunnel.isChecked() and mode == "direct":
             mode = "auto"  # تاگل روشن با حالت direct تناقض دارد

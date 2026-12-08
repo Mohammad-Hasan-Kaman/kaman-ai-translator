@@ -875,3 +875,26 @@ def ensure_tunnel_forced(cfg, manager=None):
                              tunnel_cfg=tunnel_cfg):
         return manager.http_proxy_url()
     return ""
+
+
+def key_page_proxy(cfg, manager=None):
+    """نشانی اتصال برای صفحهٔ دریافت کلید: (proxy_url, via).
+
+    تقدم دقیقاً مثل موتورها (resolve_proxy): نشانی دستی کاربر اول
+    است (فیلد Gemini)، بعد تونلِ بالاست، وگرنه ('', 'none').
+    این تابع تونل را بالا نمی‌آورد؛ اگر تونل پایین است '' برمی‌گرداند
+    و بالا آوردن با ترد جدا در لایهٔ UI انجام می‌شود.
+    برمی‌گرداند: (str, str) — via در {"manual", "tunnel", "none"}.
+    """
+    manager = manager or TunnelManager.get()
+    provider = (cfg or {}).get("provider", "gemini")
+    # ۱) نشانی دستی کاربر (فقط Gemini) همیشه اول است.
+    if provider == "gemini":
+        manual = ((cfg or {}).get("gemini_proxy") or "").strip()
+        if manual:
+            return manual, "manual"
+    # ۲) تونلِ بالا (بدون بالا آوردن؛ پایین باشد '' می‌دهد).
+    proxy = manager.http_proxy_url()
+    if proxy:
+        return proxy, "tunnel"
+    return "", "none"

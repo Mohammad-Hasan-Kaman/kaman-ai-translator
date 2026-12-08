@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-08
+
+### Added
+
+- "Get key" button in Settings, under the key field: opens the provider's key page in the browser through the app's own secure connection, so the page loads with no VPN of your own. Gemini opens Google AI Studio, Claude opens the Anthropic console, and a custom OpenAI-compatible server opens the key page address you saved once for that engine (the button only appears for custom servers once an address is saved).
+- Chrome and Edge open the key page in a separate window with a dedicated, persistent browser profile (`browser-profile` under the app data folder), so the tunnel flag is actually applied even when the browser is already running, and your Google sign-in there is kept for next time. The advanced section always shows the secure-connection address (copyable) for manual browser setup, and a button to clear the secure window's sign-ins.
+- Firefox (and any unrecognised browser) gets a manual fallback: the dialog shows the secure-connection address plus short setup guidance instead of touching the Firefox profile.
+- Per-engine key page address (`key_url`), stored with the engine's own profile like its key and model, so it never leaks between engines; old configs migrate silently with an empty address.
+
+### Changed
+
+- The key field label is now "Key:" ("کلید:") instead of "API Key:".
+- Manual proxy precedence stays as it was for the engines: your own manual proxy wins over the tunnel, which wins over a direct connection — the key page follows the same order.
+- The "Get key" button never saves your settings, and launching the browser always uses an argument list (never a shell command).
+
+### Notes
+
+- Honest limit: the button only gets the key page to load. Phone verification, account verification, and payment are still yours — Google may ask for a one-time mobile QR check before creating a key, and Anthropic requires phone verification plus a prepaid balance before a key works. The tunnel changes your network path, not your account.
+
 ## [3.4.0] - 2026-12-08
 
 ### Added

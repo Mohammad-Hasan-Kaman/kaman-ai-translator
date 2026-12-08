@@ -1,4 +1,4 @@
-![Kaman AI Translator v3.4.0 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
+![Kaman AI Translator v3.4.1 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
 
 ### 🌐 Telegram: [@mohaka_programmer](https://t.me/mohaka_programmer)
 
@@ -229,6 +229,9 @@ If your provider (Gemini, Claude, or a custom server) is unreachable from your o
 - The status line in the header shows the current route in plain words (Direct / Secure connection / Connecting… / Could not connect securely / Offline), with a retry button when the secure route fails. If the tunnel cannot come up, the app falls back to a direct connection and says so — never silently.
 - The tunnel runs entirely on your PC as its own process and is stopped when the app closes. It is fully independent from other apps: even if another program on the same computer runs its own tunnel, each keeps its own route, ports, and identity.
 - Your own manual proxy (Settings → Gemini proxy) always wins over the tunnel.
+- **Get key button (Settings, under the key field):** opens the provider's key page (Google AI Studio for Gemini, the Anthropic console for Claude, or your own saved page address for a custom server) in your browser through the same secure connection, so the page loads without your own VPN. Chrome and Edge open in a separate window with a dedicated, persistent browser profile — your Google sign-in there is kept for next time and is never cleared when the translator closes (clear it from the advanced section if you want). Firefox cannot take the address itself, so the dialog shows the secure-connection address for manual setup instead. The button never saves your settings; after the page opens, paste the key into the key field yourself.
+
+> **What the button does not do:** it only gets the key page to load. Phone verification, account verification, and payment are still yours. Google may ask for a one-time mobile QR check before creating a key, and Anthropic requires phone verification plus a prepaid balance before a key works. The tunnel changes your network path, not your account, so if a provider asks for your country or phone number, give your own correct details.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the Aether (AGPL-3.0) and Psiphon (GPL-3.0) licenses and source links.
 
@@ -238,7 +241,7 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the Aether (AGPL-3.0) a
 
 ### Option A — Windows executable (recommended)
 
-Download `kaman-ai-translator-3.4.0-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
+Download `kaman-ai-translator-3.4.1-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
 
 ### Option B — Run from source
 
@@ -293,9 +296,9 @@ If you do not want to call Anthropic directly, the Anthropic engine also offers 
 | Engine | Google Gemini, Anthropic Claude, or any OpenAI-compatible server (local or cloud). |
 | Base URL | OpenAI-compatible endpoint, an optional Gemini-native API gateway URL for Gemini, or the Anthropic server choice (Anthropic default / Custom Base URL). |
 | Gemini proxy | Optional HTTP(S) network proxy for Gemini (for example `http://127.0.0.1:7890`). If blank, the SDK uses the system `HTTPS_PROXY` setting. |
-| Secure connection | One switch ("Automatic secure connection", on by default). Advanced: connection mode (Automatic / Always secure / Always direct), Psiphon for a foreign exit, and an optional Psiphon exit country (two-letter code, blank means automatic). See [Secure connection](#secure-connection). |
+| Secure connection | One switch ("Automatic secure connection", on by default). Advanced: connection mode (Automatic / Always secure / Always direct), Psiphon for a foreign exit, an optional Psiphon exit country (two-letter code, blank means automatic), the secure-connection address (copyable, for manual browser setup), and clearing the secure browser window's sign-ins. See [Secure connection](#secure-connection). |
 | Model | Model name, e.g. `gemini-3.8-flash` or a local model id. Leave blank for Gemini's default, or for automatic discovery from an OpenAI-compatible server (see **Automatic model selection**: capability metadata decides when a server sends it; metadata-less local servers keep the first advertised model). |
-| API Key | Stored encrypted with Windows DPAPI; masked in the UI. |
+| API Key | Stored encrypted with Windows DPAPI; masked in the UI. The "Get key" button under it opens the provider's key page through the secure connection (Chrome/Edge: separate window; Firefox: manual address). For a custom server, save its key page address once and the button opens it. |
 | App language | Persian or English; interface text and RTL/LTR layout update immediately after saving. |
 | Theme | System / Dark / Light. |
 | Auto-analyze structure on file open | Free, fully local detection of headings & recurring labels of the opened book. |
@@ -327,7 +330,7 @@ pyinstaller --noconfirm --clean --onefile --windowed `
   --add-data "vendor\aether\pt;vendor\aether\pt" `
   --collect-data google.genai `
   --collect-all pydantic --collect-all pydantic_core `
-  --name kaman-ai-translator-3.4.0 `
+  --name kaman-ai-translator-3.4.1 `
   translator_app_v3.py
 ```
 
@@ -351,12 +354,15 @@ python tests/test_v3.py
 # outside Windows — identical on the unmodified code)
 python tests/test_model_discovery.py
 # focused catalog selection and explicit-model override regressions
-python -m pytest tests/test_reported_issues_310.py tests/test_tunnel_340.py tests/test_tunnel_ui_340.py -q
+python -m pytest tests/test_reported_issues_310.py tests/test_tunnel_340.py tests/test_tunnel_ui_340.py tests/test_browser_key_341.py -q
 # reported-issue regressions + tunnel core/UI (incl. the both-apps-open
-# coexistence scenario with a fake Aether on each side)
+# coexistence scenario with a fake Aether on each side) + the 3.4.1
+# key-page feature (browser through the tunnel, manual fallback,
+# per-engine key page address; the two Chrome tests use a local
+# logging proxy and skip when google-chrome is not installed)
 ```
 
-Covered: prompts & JSON parsing, chunking and context rolling, structure detection & template merging, header/footer removal, job store resume/restart, RTL geometry of every screen, the batch UI state machine (pause/cancel/settings-while-paused), exports, the encrypted-config round-trip, the three tunnel modes, proxy injection for all three engines plus custom endpoints, config migration, tunnel independence from other apps, and the secure-connection settings UI.
+Covered: prompts & JSON parsing, chunking and context rolling, structure detection & template merging, header/footer removal, job store resume/restart, RTL geometry of every screen, the batch UI state machine (pause/cancel/settings-while-paused), exports, the encrypted-config round-trip, the three tunnel modes, proxy injection for all three engines plus custom endpoints, config migration, tunnel independence from other apps, the secure-connection settings UI, and the key page through the secure connection (manual address first, then tunnel; separate browser window; manual fallback; per-engine key page address).
 
 ---
 

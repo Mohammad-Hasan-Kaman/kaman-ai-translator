@@ -3,7 +3,7 @@
 ;
 ; Before compiling this script:
 ;   1. Build the portable exe first (see README), so this file exists:
-;        dist\kaman-ai-translator-3.4.0.exe
+;        dist\kaman-ai-translator-3.4.1.exe
 ;   2. Fetch the tunnel core first (see README), so these files exist:
 ;        vendor\aether\aether.exe
 ;        vendor\aether\pt\psiphon-tunnel-core.exe
@@ -14,13 +14,13 @@
 ; or from a terminal:
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" kaman-ai-translator.iss
 ;
-; Output: installer-output\kaman-ai-translator-3.4.0-setup.exe
+; Output: installer-output\kaman-ai-translator-3.4.1-setup.exe
 
 #define MyAppName "Kaman AI Translator"
-#define MyAppVersion "3.4.0"
+#define MyAppVersion "3.4.1"
 #define MyAppPublisher "Mohammad Hasan Kaman"
 #define MyAppURL "https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator"
-#define MyAppExeName "kaman-ai-translator-3.4.0.exe"
+#define MyAppExeName "kaman-ai-translator-3.4.1.exe"
 
 [Setup]
 ; AppId uniquely identifies this application. Do not change it in later

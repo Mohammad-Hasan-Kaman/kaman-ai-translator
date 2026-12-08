@@ -27,7 +27,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.4.0"
+APP_VERSION = "3.4.1"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -387,17 +387,19 @@ def jobs_dir():
 def default_profiles():
     """حافظهٔ پیش‌فرض هر موتور: کلید، آدرس سرور و مدلِ مخصوص خودش."""
     return {
-        "gemini": {"api_key": "", "base_url": "", "proxy": "", "model": "gemini-3.8-flash"},
+        "gemini": {"api_key": "", "base_url": "", "proxy": "", "model": "gemini-3.8-flash", "key_url": ""},
         "openai": {
             "api_key": "",
             "base_url": "http://localhost:11434/v1",
             "model": "",
+            "key_url": "",
         },
         "anthropic": {
             "api_key": "",
             "base_url": ANTHROPIC_API_BASE_URL,
             "base_mode": "default",  # default | custom
             "model": ANTHROPIC_DEFAULT_MODEL,
+            "key_url": "",
         },
     }
 
@@ -416,6 +418,10 @@ def _sync_active_profile(cfg):
     slot["api_key"] = cfg.get("api_key", "")
     slot["base_url"] = cfg.get("base_url", "")
     slot["model"] = cfg.get("model", "")
+    # نشانی صفحهٔ دریافت کلید فقط وقتی در cfg هست همگام می‌شود؛ وگرنه
+    # مقدار ذخیره‌شدهٔ پروفایل دست نمی‌خورد (بارگذاری کانفیگ قدیمی).
+    if "key_url" in cfg:
+        slot["key_url"] = cfg.get("key_url", "")
     if provider == "gemini":
         slot["proxy"] = cfg.get("gemini_proxy", "")
     if provider == "anthropic":
@@ -437,6 +443,7 @@ def switch_provider(cfg, new_provider):
     cfg["api_key"] = slot.get("api_key", "")
     cfg["base_url"] = slot.get("base_url", "")
     cfg["model"] = slot.get("model", "")
+    cfg["key_url"] = slot.get("key_url", "")
     cfg["gemini_proxy"] = slot.get("proxy", "") if new_provider == "gemini" else cfg.get("gemini_proxy", "")
     if new_provider == "anthropic":
         cfg["anthropic_base_mode"] = slot.get("base_mode", "default")
@@ -450,7 +457,7 @@ def _ensure_profiles(cfg, stored_profiles=None):
     if isinstance(stored_profiles, dict):
         for name, slot in stored_profiles.items():
             if name in profiles and isinstance(slot, dict):
-                for key in ("api_key", "base_url", "model", "proxy", "base_mode"):
+                for key in ("api_key", "base_url", "model", "proxy", "base_mode", "key_url"):
                     if key in slot:
                         profiles[name][key] = slot[key]
     gemini_stored = stored_profiles.get("gemini", {}) if isinstance(stored_profiles, dict) else {}
@@ -523,6 +530,10 @@ def _ensure_profiles(cfg, stored_profiles=None):
     cfg["profiles"] = profiles
     if cfg.get("provider", "gemini") == "gemini":
         cfg["gemini_proxy"] = profiles["gemini"].get("proxy", "")
+    # نشانی صفحهٔ کلید موتور فعال، پیش از همگام‌سازی نهایی، تا مقدار
+    # ذخیره‌شده با "" رونویسی نشود.
+    cfg["key_url"] = profiles.get(
+        cfg.get("provider", "gemini"), {}).get("key_url", "")
     _sync_active_profile(cfg)
     return cfg
 
