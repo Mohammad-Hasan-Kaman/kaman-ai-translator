@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.6] - 2026-12-10
+
+### Fixed
+
+- Batch translation through the local opeeen server failed with
+  `Extra data: line 1 column 12289 (char 12288)`: the server
+  returns a complete JSON document followed by trailing bytes
+  and the OpenAI-compatible engine parsed it with strict
+  `json.loads`. `_post` now takes the first document with
+  `JSONDecoder().raw_decode` (same for the `/models` discovery
+  parse) and retries a genuinely corrupt/truncated body instead
+  of surfacing a raw `JSONDecodeError` as an unexpected error.
+- Key-page tunnel budget raised from 120 s to 240 s: the 3.4.5
+  ladder needs ~200+ s to reach the chained-Psiphon fallback
+  (~198-220 s; 160.9 s just before WireGuard in the diagnosis),
+  so the 120 s budget could never get there (OPS-12 failed at
+  152.6 s with "secure connection could not be established").
+- The tunnel never came up in the GUI: `refresh()` held the
+  plain `threading.Lock` while `_refresh_locked()` called
+  `ensure()`, which re-acquires the same lock -- the 45 s GUI
+  timer thread deadlocked on its first tick, the pill stayed
+  "direct" forever, no translator aether child ever spawned,
+  and every later `ensure()` (key page, test connection, batch)
+  blocked until its own watchdog fired. The manager lock is
+  now a re-entrant `RLock`.
+
 ## [3.4.5] - 2026-12-09
 
 ### Fixed

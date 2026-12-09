@@ -715,6 +715,48 @@ class TestAutoLadderFastFail(unittest.TestCase):
         self.assertGreaterEqual(first, 20)
 
 
+class TestRefreshNoDeadlock(unittest.TestCase):
+    """3.4.6 (GUI tunnel never came up, 2026-12-10): refresh() held the
+    plain Lock while _refresh_locked() called ensure(), which tried to
+    re-acquire the same Lock -- the 45 s timer thread deadlocked on its
+    first tick, the pill stayed 'direct' forever, no aether child ever
+    spawned, and every later ensure() (key-page worker, test
+    connection, batch) blocked until its own watchdog fired. The lock
+    must be re-entrant."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v346_refresh_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+        self.mgr._detect_ip_run = lambda: {"ip": "46.34.173.222",
+                                           "country": "IR", "city": ""}
+        self.mgr._system_vpn_active = lambda: True
+        self.mgr.run_attempt = lambda a, t, s, tg: {"ok": False,
+                                                    "error": "timeout"}
+        self.mgr.find_binary = lambda: os.path.join(self.tmp, "aether.exe")
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_refresh_returns_when_tunnel_needed(self):
+        box = {}
+        th = threading.Thread(
+            target=lambda: box.update({"route": self.mgr.refresh()}),
+            daemon=True)
+        th.start()
+        th.join(timeout=10)
+        self.assertFalse(th.is_alive(), "refresh() deadlocked")
+        self.assertEqual(box["route"]["state"], "error")
+        self.assertEqual(box["route"]["error"], "tunnel-failed")
+
+    def test_ensure_still_works_after_refresh(self):
+        self.mgr.refresh()
+        route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertEqual(route["error"], "tunnel-failed")
+
+
 class TestProxyValidation(unittest.TestCase):
     def test_valid_proxy_urls(self):
         for url in ("http://127.0.0.1:1835",

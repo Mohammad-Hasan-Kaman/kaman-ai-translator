@@ -186,5 +186,105 @@ class ModelDiscoveryTests(unittest.TestCase):
                 self.assertEqual(str(raised.exception), core.msg("model_chat_not_identified"))
 
 
+class TrailingHandler(CatalogHandler):
+    """opeeen-shaped replies: a complete JSON document followed by
+    trailing bytes (3.4.5: strict json.loads raised 'Extra data' and
+    every batch page failed, 2026-12-10)."""
+
+    def reply(self, payload, status=200):
+        body = json.dumps(payload).encode("utf-8")
+        if getattr(self.server, "trailing", False):
+            body += b'{"trailing": true}\nGARBAGE'
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(
+            int(self.headers["Content-Length"])))
+        self.server.requests.append(("POST", self.path, payload))
+        if getattr(self.server, "bad_posts", 0) > 0:
+            self.server.bad_posts -= 1
+            body = b'{"choices": [{"message": {"content": "OK"'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.reply({"choices": [{"message": {"content": "OK"},
+                                 "finish_reason": "stop"}]})
+
+
+class TrailingDataTests(unittest.TestCase):
+    """3.4.6: the local opeeen server returns a complete JSON document
+    followed by trailing bytes; the engine must take the first document
+    (and retry a genuinely corrupt body) instead of failing the batch
+    with 'Extra data'."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), TrailingHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_port}/v1"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+
+    def setUp(self):
+        self.previous_language = core.get_language()
+        core.set_language("en")
+        self.addCleanup(core.set_language, self.previous_language)
+        self.server.catalog = {"data": [{"id": "opeeen"}]}
+        self.server.catalog_status = 200
+        self.server.requests = []
+        self.server.trailing = True
+        self.server.bad_posts = 0
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        patcher = mock.patch.object(core.urllib.request, "urlopen",
+                                    opener.open)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def engine(self, model=""):
+        return core.OpenAICompatEngine(self.base_url, "fixture-placeholder",
+                                       model)
+
+    def test_loads_first_json_ignores_trailing_data(self):
+        self.assertEqual(core._loads_first_json('{"a": 1}\n{"b": 2}'),
+                         {"a": 1})
+        self.assertEqual(core._loads_first_json('  {"a": 1} trailing'),
+                         {"a": 1})
+        with self.assertRaises(json.JSONDecodeError):
+            core._loads_first_json("not json at all")
+        with self.assertRaises(json.JSONDecodeError):
+            core._loads_first_json("")
+
+    def test_post_accepts_trailing_data(self):
+        engine = self.engine()
+        self.assertEqual(engine.generate("fixture", json_mode=False),
+                         "OK")
+        self.assertEqual(engine.model, "opeeen")
+
+    def test_post_retries_corrupt_body_then_succeeds(self):
+        self.server.bad_posts = 2
+        self.assertEqual(self.engine().generate("fixture",
+                                                json_mode=False), "OK")
+        posts = [r for r in self.server.requests if r[0] == "POST"]
+        self.assertEqual(len(posts), 3)
+
+    def test_post_gives_up_after_four_corrupt_bodies(self):
+        self.server.bad_posts = 10
+        with self.assertRaises(core.TranslationError):
+            self.engine().generate("fixture", json_mode=False)
+
+
 if __name__ == "__main__":
     unittest.main()

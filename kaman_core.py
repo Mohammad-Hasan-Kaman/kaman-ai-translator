@@ -27,7 +27,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.4.5"
+APP_VERSION = "3.4.6"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -1064,6 +1064,23 @@ def parse_json_response(raw, _depth=0):
     return None
 
 
+def _loads_first_json(text):
+    """اولین سند JSON در متن پاسخ سرور را برمی‌گرداند.
+
+    بعضی سرورهای سازگار با OpenAI (مثلاً پروکسی لوکال opeeen)
+    بعد از سند JSON دادهٔ اضافی می‌چسبانند؛ json.loads
+    سخت‌گیرانه با «Extra data» می‌افتد و ترجمهٔ دسته‌ای را
+    می‌شکند (2026-12-10: سه پروب تازه روی 3.4.5 هر سه FAIL،
+    بدنهٔ خام ۳۶۵۴ بایت با سند اول تا char 3640). raw_decode
+    اولین سند کامل را می‌گیرد و دنباله را نادیده می‌گیرد؛ متنِ
+    بدون هیچ سند معتبر هنوز JSONDecodeError می‌دهد تا فراخواننده
+    retry کند.
+    """
+    decoder = json.JSONDecoder()
+    obj, _end = decoder.raw_decode((text or "").lstrip())
+    return obj
+
+
 def _json_unescape(s):
     def repl(m):
         esc = m.group(1)
@@ -1624,7 +1641,7 @@ class OpenAICompatEngine(BaseEngine):
         )
         try:
             with self._opener.open(req, timeout=20) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+                payload = _loads_first_json(resp.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             raise TranslationError(
                 f"{msg('model_not_set')}\n{msg('model_empty')}\n"
@@ -1684,7 +1701,7 @@ class OpenAICompatEngine(BaseEngine):
         for attempt in range(4):
             try:
                 with self._opener.open(req, timeout=timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                    return _loads_first_json(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 body = ""
                 try:
@@ -1719,6 +1736,18 @@ class OpenAICompatEngine(BaseEngine):
                     delay *= 2
                     continue
                 raise TranslationError(msg("server_timeout")) from exc
+            except json.JSONDecodeError as exc:
+                # بدنهٔ واقعاً خراب/نصفه (نه دادهٔ اضافیِ بعد از
+                # سند کامل — آن را _loads_first_json حل می‌کند):
+                # پاسخ سرور per-request فرق می‌کند، پس مثل
+                # URLError/Timeout دوباره تلاش می‌کنیم.
+                last_error = exc
+                if attempt < 3:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise TranslationError(
+                    msg("server_error", detail=last_error)) from exc
         raise TranslationError(msg("server_error", detail=last_error))
 
     @staticmethod

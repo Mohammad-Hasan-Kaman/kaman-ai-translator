@@ -84,7 +84,11 @@ MAX_DEAD_VERIFY_ROUNDS = 3
 
 # سقف کلی اتصال از راه دکمهٔ «دریافت کلید» (مشخصات §۵٫۳): هرچقدر هم
 # نردبان تلاش طولانی باشد، این فلو بیشتر از این طول نمی‌کشد.
-KEY_PAGE_TUNNEL_BUDGET_S = 120
+# ۱۲۰ ثانیه هرگز به سایفون نمی‌رسید (نردبان 3.4.5 حدود ۲۰۰+ ثانیه
+# تا سایفون نیاز دارد: در diag ۱۶۰٫۹ ثانیه فقط تا قبل از wg؛
+# سایفون در ~۱۹۸–۲۲۰ ثانیه؛ OPS-12 در ۱۵۲٫۶ ثانیه به «اتصال امن
+# برقرار نشد» رسید). ۲۴۰ ثانیه کمترین تغییر است.
+KEY_PAGE_TUNNEL_BUDGET_S = 240
 
 BLOCKED_COUNTRIES = ["IR"]
 
@@ -323,7 +327,15 @@ class TunnelManager:
         self._rejecting = False
         self._ip_cache = None
         self._settings = dict(TUNNEL_DEFAULTS)
-        self._lock = threading.Lock()
+        # RLock، نه Lock: refresh() قفل را می‌گیرد و
+        # _refresh_locked() وقتی تونل لازم است ensure() را صدا
+        # می‌زند که همان قفل را دوباره می‌خواهد. با Lock ساده،
+        # ترد تایمر ۴۵ ثانیه‌ای GUI در اولین تیک deadlock می‌کرد:
+        # pill برای همیشه «مستقیم» می‌ماند، فرزند aether هرگز
+        # ظاهر نمی‌شد و هر ensure() بعدی (صفحهٔ کلید، تست اتصال،
+        # ترجمهٔ دسته‌ای) تا watchdog خودش قفل می‌ماند (اثبات:
+        # t346-probe-deadlock، 2026-12-10).
+        self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._output_lines = []
 
