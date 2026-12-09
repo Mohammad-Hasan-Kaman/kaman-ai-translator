@@ -54,7 +54,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QTextEdit, QFileDialog, QProgressBar, QFrame, QMessageBox,
     QScrollArea, QDialog, QComboBox, QLineEdit, QCheckBox, QSpinBox,
-    QRadioButton, QMenu,
+    QRadioButton, QMenu, QTabWidget,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEvent, QObject, QTimer, QUrl
 from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices
@@ -226,6 +226,10 @@ STRINGS = {
         "no_file": "هیچ فایلی انتخاب نشده است",
         "settings": "⚙️ تنظیمات",
         "settings_title": "تنظیمات",
+        "settings_tab_general": "عمومی",
+        "settings_tab_connection": "اتصال",
+        "settings_tab_keys": "کلیدها",
+        "settings_tab_advanced": "پیشرفته",
         "open_book": "انتخاب کتاب (PDF / EPUB)",
         "next_page": "◀ صفحه بعد",
         "prev_page": "صفحه قبل ▶",
@@ -265,6 +269,8 @@ STRINGS = {
         "page_failed": "ترجمه ناتمام ماند ❌",
         "unexpected": "خطای غیرمنتظره رخ داد:\n{detail}",
         "file_error": "خطا در باز کردن فایل:\n{detail}",
+        "file_error_title": "خطا در باز کردن فایل",
+        "file_no_pages": "این فایل صفحه‌ای ندارد و باز نشد؛ ممکن است فایل خراب یا خالی باشد.",
         "extract_error": "خطا در استخراج متن:\n{detail}",
         "render_error": "خطا در رندر تصویری صفحه:\n{detail}",
         "no_text_page": "(این صفحه متن استخراج‌پذیری ندارد — تصویر اسکن‌شده است)",
@@ -320,10 +326,10 @@ STRINGS = {
         "provider_gemini": "Google Gemini",
         "provider_openai": "سرور سازگار با OpenAI (لوکال/ابری)",
         "provider_anthropic": "Anthropic Claude",
-        "base_label": "آدرس سرور سازگار با OpenAI (Base URL):",
-        "gemini_endpoint_label": "درگاه/پراکسی Gemini (اختیاری):",
+        "base_label": "آدرس سرور:",
+        "gemini_endpoint_label": "درگاه Gemini (اختیاری):",
         "gemini_endpoint_ph": "خالی = اتصال مستقیم به Google؛ یا آدرس درگاه Gemini-native",
-        "gemini_endpoint_hint": "اگر اتصال مستقیم Google از شبکهٔ شما کار نمی‌کند، آدرس یک درگاه سازگار با Gemini API را وارد کنید. متغیر HTTPS_PROXY ویندوز نیز پشتیبانی می‌شود. آدرس سرور OpenAI-compatible را اینجا وارد نکنید.",
+        "gemini_endpoint_hint": "اگر اتصال مستقیم Google از شبکهٔ شما کار نمی‌کند، آدرس یک درگاه Gemini را اینجا وارد کنید.",
         "gemini_proxy_label": "آدرس پراکسی شبکه (اختیاری):",
         "gemini_proxy_ph": "مثلاً http://127.0.0.1:7890",
         "gemini_proxy_hint": "اگر پراکسی/VPN شما آدرس محلی دارد، اینجا وارد کنید. اگر خالی بماند، برنامه متغیر سیستم HTTPS_PROXY را استفاده می‌کند.",
@@ -339,6 +345,11 @@ STRINGS = {
         "tunnel_psiphon_hint": "اگر خروجی معمول تونل برای ارائه‌دهنده مسدود باشد، از سایفون استفاده می‌شود تا آی‌پی یک کشور خارجی بگیرد.",
         "tunnel_region_label": "کشور خروجی سایفون (اختیاری):",
         "tunnel_region_ph": "مثلاً DE — خالی یعنی خودکار",
+        "tunnel_isolation_label": "جداسازی اتصال برنامه از VPN سیستم:",
+        "tunnel_isolation_auto": "تشخیص خودکار",
+        "tunnel_isolation_on": "جداسازی از اتصال سیستم",
+        "tunnel_isolation_off": "خاموش",
+        "tunnel_isolation_hint": "خودکار: فقط وقتی لازم است جدا می‌شود (مثلاً وقتی VPN سیستم روشن است).",
         "tunnel_reset": "بازگردانی پیش‌فرض",
         "tunnel_browser_addr_label": "نشانی اتصال امن:",
         "tunnel_browser_addr_copy": "کپی نشانی",
@@ -355,6 +366,11 @@ STRINGS = {
         "tunnel_status_connecting": "در حال اتصال امن…",
         "tunnel_status_error": "اتصال امن نشد",
         "tunnel_status_offline": "آفلاین",
+        "tunnel_status_tip_direct": "ترافیک بدون تونل می‌رود؛ اگر ارائه‌دهنده از شبکهٔ شما در دسترس نباشد، برنامه خودش اتصال امن را روشن می‌کند.",
+        "tunnel_status_tip_tunnel": "ترافیک از راه اتصال امن (تونل) می‌رود.",
+        "tunnel_status_tip_connecting": "در حال برقراری اتصال امن…",
+        "tunnel_status_tip_error": "اتصال امن برقرار نشد؛ با «تلاش دوباره» دوباره امتحان کنید.",
+        "tunnel_status_tip_offline": "به اینترنت وصل نیستید.",
         "tunnel_last_check": "آخرین بررسی: {time}",
         "tunnel_fallback_notice": "اتصال امن برقرار نشد؛ با اتصال مستقیم ادامه می‌دهیم.",
         "api_label": "کلید:",
@@ -389,7 +405,7 @@ STRINGS = {
         "model_ph_openai": "خالی بگذارید تا برنامه از سرور مدل پیدا کند؛ مثلاً qwen2.5:14b",
         "model_ph_gemini": "gemini-3.8-flash",
         "model_ph_anthropic": "claude-sonnet-5-5",
-        "encrypt_note": "کلید API به‌صورت رمزنگاری‌شده (DPAPI ویندوز) ذخیره می‌شود. تنظیمات و ترجمه‌های شما فقط در این پوشهٔ رایانهٔ شماست:",
+        "encrypt_note": "کلید شما رمزنگاری‌شده ذخیره می‌شود. تنظیمات و ترجمه‌های شما فقط در این پوشهٔ رایانهٔ شماست:",
         "open_folder": "باز کردن پوشه",
         "open_folder_tip": "پوشهٔ ذخیرهٔ تنظیمات، کلید رمزنگاری‌شده و ترجمه‌های شما را در ویندوز باز می‌کند.",
         "theme_label": "تم برنامه:",
@@ -399,7 +415,7 @@ STRINGS = {
         "ui_lang_label": "زبان برنامه:",
         "ui_lang_hint": "زبان رابط پس از ذخیره فوراً اعمال می‌شود.",
         "local_hint": "سرور لوکال: مدل پیشنهادی qwen2.5:14b یا قوی‌تر است. در Ollama پنجرهٔ کانتکست پیش‌فرض کوچک است؛ برای کتاب‌های طولانی num_ctx را بالا ببرید (مثلاً 16384) وگرنه پاسخ‌ها نصفه قطع می‌شوند.",
-        "anthropic_base_label": "آدرس سرور Anthropic (Base URL):",
+        "anthropic_base_label": "آدرس سرور Anthropic:",
         "anthropic_base_mode_label": "سرور Anthropic:",
         "anthropic_base_default": "Anthropic (پیش‌فرض)",
         "anthropic_base_custom": "آدرس دلخواه",
@@ -410,7 +426,7 @@ STRINGS = {
         "anthropic_cost_unknown": "\nمدل در جدول قیمت‌ها نیست؛ برآورد با نرخ Sonnet انجام شد.",
         "structure_section": "ساختار کتاب و تمپلیت",
         "struct_auto": "تحلیل خودکار ساختار هنگام باز شدن فایل (محلی و رایگان)",
-        "struct_ai": "تشخیص عمیق ساختار با هوش مصنوعی (۱ درخواست API برای هر فایل)",
+        "struct_ai": "تشخیص عمیق ساختار با هوش مصنوعی (۱ درخواست برای هر فایل)",
         "struct_editor": "نمایش ویرایشگر تمپلیت (ویرایش دستی سرفصل‌ها و برچسب‌ها)",
         "headings_label": "سرفصل‌ها (هر خط یک مورد):",
         "headings_ph": "مثلاً: فصل اول: مقدمه / Chapter 1: Introduction",
@@ -442,6 +458,10 @@ STRINGS = {
         "no_file": "No file selected",
         "settings": "⚙️ Settings",
         "settings_title": "Settings",
+        "settings_tab_general": "General",
+        "settings_tab_connection": "Connection",
+        "settings_tab_keys": "Keys",
+        "settings_tab_advanced": "Advanced",
         "open_book": "Open book (PDF / EPUB)",
         "next_page": "Next page ▶",
         "prev_page": "◀ Previous page",
@@ -481,6 +501,8 @@ STRINGS = {
         "page_failed": "Translation stopped ❌",
         "unexpected": "Unexpected error:\n{detail}",
         "file_error": "Error opening the file:\n{detail}",
+        "file_error_title": "Error opening file",
+        "file_no_pages": "This file has no pages and was not opened; it may be corrupt or empty.",
         "extract_error": "Error extracting text:\n{detail}",
         "render_error": "Error rendering the page image:\n{detail}",
         "no_text_page": "(This page has no extractable text — it is a scanned image)",
@@ -536,10 +558,10 @@ STRINGS = {
         "provider_gemini": "Google Gemini",
         "provider_openai": "OpenAI-compatible server (local/cloud)",
         "provider_anthropic": "Anthropic Claude",
-        "base_label": "OpenAI-compatible server URL (Base URL):",
-        "gemini_endpoint_label": "Gemini gateway/proxy (optional):",
+        "base_label": "Server address:",
+        "gemini_endpoint_label": "Gemini gateway (optional):",
         "gemini_endpoint_ph": "Blank = direct Google connection; or enter a Gemini-native gateway URL",
-        "gemini_endpoint_hint": "If direct Google access fails on your network, enter a Gemini API-compatible gateway URL. Windows HTTPS_PROXY is also supported. Do not enter an OpenAI-compatible endpoint here.",
+        "gemini_endpoint_hint": "If direct Google access fails on your network, enter a Gemini gateway URL here.",
         "gemini_proxy_label": "Network proxy URL (optional):",
         "gemini_proxy_ph": "e.g. http://127.0.0.1:7890",
         "gemini_proxy_hint": "If your proxy/VPN exposes a local address, enter it here. If blank, the app uses the system HTTPS_PROXY variable.",
@@ -555,6 +577,11 @@ STRINGS = {
         "tunnel_psiphon_hint": "If the tunnel's usual exit is blocked for the provider, Psiphon is used to get an exit IP from another country.",
         "tunnel_region_label": "Psiphon exit country (optional):",
         "tunnel_region_ph": "e.g. DE — blank means automatic",
+        "tunnel_isolation_label": "Isolate the app connection from the system VPN:",
+        "tunnel_isolation_auto": "Automatic detection",
+        "tunnel_isolation_on": "Isolate from the system connection",
+        "tunnel_isolation_off": "Off",
+        "tunnel_isolation_hint": "Automatic: isolates only when needed (for example, when a system VPN is on).",
         "tunnel_reset": "Restore defaults",
         "tunnel_retry": "Retry",
         "tunnel_status_direct": "Direct",
@@ -562,6 +589,11 @@ STRINGS = {
         "tunnel_status_connecting": "Establishing a secure connection…",
         "tunnel_status_error": "Secure connection failed",
         "tunnel_status_offline": "Offline",
+        "tunnel_status_tip_direct": "Traffic goes direct; if the provider is unreachable from your network, the app turns the secure connection on by itself.",
+        "tunnel_status_tip_tunnel": "Traffic goes through the secure connection (tunnel).",
+        "tunnel_status_tip_connecting": "Establishing the secure connection…",
+        "tunnel_status_tip_error": "The secure connection failed; press Retry to try again.",
+        "tunnel_status_tip_offline": "You are offline.",
         "tunnel_last_check": "Last check: {time}",
         "tunnel_fallback_notice": "Secure connection failed; continuing directly.",
         "tunnel_browser_addr_label": "Secure connection address:",
@@ -605,7 +637,7 @@ STRINGS = {
         "model_ph_openai": "Leave blank to discover a server model; e.g. qwen2.5:14b",
         "model_ph_gemini": "gemini-3.8-flash",
         "model_ph_anthropic": "claude-sonnet-5-5",
-        "encrypt_note": "The API key is stored encrypted (Windows DPAPI). Your settings and translations live only in this folder on your computer:",
+        "encrypt_note": "Your key is stored encrypted. Your settings and translations live only in this folder on your computer:",
         "open_folder": "Open folder",
         "open_folder_tip": "Opens the folder holding your settings, encrypted key and translations in Windows Explorer.",
         "theme_label": "App theme:",
@@ -615,7 +647,7 @@ STRINGS = {
         "ui_lang_label": "App language:",
         "ui_lang_hint": "The interface language takes effect as soon as you save.",
         "local_hint": "Local server: a recommended model is qwen2.5:14b or stronger. Ollama's default context window is small; for long books raise num_ctx (e.g. 16384) or replies will be cut off.",
-        "anthropic_base_label": "Anthropic server URL (Base URL):",
+        "anthropic_base_label": "Anthropic server address:",
         "anthropic_base_mode_label": "Anthropic server:",
         "anthropic_base_default": "Anthropic (default)",
         "anthropic_base_custom": "Custom Base URL",
@@ -626,7 +658,7 @@ STRINGS = {
         "anthropic_cost_unknown": "\nThe model is not in the price table; the estimate uses Sonnet rates.",
         "structure_section": "Book structure & template",
         "struct_auto": "Automatic structure analysis when a file opens (local & free)",
-        "struct_ai": "Deep structure detection with AI (1 API request per file)",
+        "struct_ai": "Deep structure detection with AI (1 request per file)",
         "struct_editor": "Show template editor (manual heading/label editing)",
         "headings_label": "Headings (one per line):",
         "headings_ph": "e.g. Chapter 1: Introduction",
@@ -804,14 +836,41 @@ class _KeyPageTunnelWorker(QThread):
             manager = tunnel.TunnelManager.get()
             self._manager = manager
             tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
-            manager.ensure(
-                mode=tunnel_cfg["mode"],
-                provider=self.cfg.get("provider", "gemini"),
-                base_url=tunnel.effective_base_url(self.cfg),
-                tunnel_cfg=tunnel_cfg, force=True,
-                budget_s=tunnel.KEY_PAGE_TUNNEL_BUDGET_S,
-                on_attempt=lambda label, i, n: self.progress.emit(i, n, label))
-            proxy = manager.http_proxy_url()
+            budget = tunnel.KEY_PAGE_TUNNEL_BUDGET_S
+            # نگهبان: ensure() می‌تواند وسط یک فراخوانی شبکهٔ مسدود
+            # (مثلاً DNS بدون تایم‌اوت) از سقف ۱۲۰ ثانیه هم بگذرد و
+            # پرچم توقف را نبیند؛ دیالوگ نباید گروگان آن بماند.
+            # ensure را در ترد دیمن جدا می‌دویم و حداکثر سقف+۳۰ ثانیه
+            # صبر می‌کنیم؛ اگر تمام نشد، توقف می‌خواهیم و با شکست
+            # برمی‌گردیم (تردِ گیرکرده دیمن است و قفل مدیر را وقتی
+            # فراخوانی‌اش برگشت آزاد می‌کند).
+            result = {}
+
+            def _ensure():
+                try:
+                    manager.ensure(
+                        mode=tunnel_cfg["mode"],
+                        provider=self.cfg.get("provider", "gemini"),
+                        base_url=tunnel.effective_base_url(self.cfg),
+                        tunnel_cfg=tunnel_cfg, force=True,
+                        budget_s=budget,
+                        on_attempt=lambda label, i, n: self.progress.emit(
+                            i, n, label))
+                    result["proxy"] = manager.http_proxy_url()
+                except Exception:
+                    result["proxy"] = ""
+
+            worker = threading.Thread(target=_ensure, daemon=True)
+            worker.start()
+            worker.join(timeout=budget + 30)
+            if worker.is_alive():
+                try:
+                    manager.request_stop()
+                except Exception:
+                    pass
+                proxy = ""
+            else:
+                proxy = result.get("proxy", "")
         except Exception:
             proxy = ""
         self._manager = None
@@ -1294,12 +1353,36 @@ class SettingsDialog(QDialog):
             self.resize(720, min(840, max(420, avail_h - 30)))
 
         outer = QVBoxLayout(self)
+        # --- تب‌های تنظیمات (3.4.3): عمومی / اتصال / کلیدها / پیشرفته ---
+        self._tabs = QTabWidget()
+        self._tab_general = QWidget()
+        self._lay_general = QVBoxLayout(self._tab_general)
+        self._lay_general.setContentsMargins(4, 4, 4, 4)
+        self._lay_general.setSpacing(12)
+        self._tab_connection = QWidget()
+        self._lay_conn = QVBoxLayout(self._tab_connection)
+        self._lay_conn.setContentsMargins(4, 4, 4, 4)
+        self._lay_conn.setSpacing(12)
+        self._tab_keys = QWidget()
+        self._lay_keys = QVBoxLayout(self._tab_keys)
+        self._lay_keys.setContentsMargins(4, 4, 4, 4)
+        self._lay_keys.setSpacing(12)
+        self._tab_advanced = QWidget()
+        self._lay_adv = QVBoxLayout(self._tab_advanced)
+        self._lay_adv.setContentsMargins(4, 4, 4, 4)
+        self._lay_adv.setSpacing(12)
+        self._tabs.addTab(self._tab_general, S("settings_tab_general"))
+        self._tabs.addTab(self._tab_connection, S("settings_tab_connection"))
+        self._tabs.addTab(self._tab_keys, S("settings_tab_keys"))
+        self._tabs.addTab(self._tab_advanced, S("settings_tab_advanced"))
         content = QWidget()
         content.setObjectName("settingsContent")
         content.setAutoFillBackground(True)
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(12)
+        layout.addWidget(self._tabs)
+        layout.addStretch(1)
         self._content_layout = layout
 
         # --- موتور ترجمه ---
@@ -1316,7 +1399,7 @@ class SettingsDialog(QDialog):
                 break
         self.combo_provider.currentIndexChanged.connect(self._on_provider_changed)
         row.addWidget(self.combo_provider, 1)
-        layout.addLayout(row)
+        self._lay_general.addLayout(row)
 
         # --- آدرس endpoint: پروفایل جدا برای OpenAI-compatible و Gemini ---
         hint_color = "#a39e93" if self._theme_mode == "dark" else "#64748b"
@@ -1334,41 +1417,41 @@ class SettingsDialog(QDialog):
         self.row_base.addWidget(self.lbl_base)
         self.row_base.addWidget(self.combo_anthropic_base)
         self.row_base.addWidget(self.txt_base, 1)
-        layout.addLayout(self.row_base)
+        self._lay_keys.addLayout(self.row_base)
         self.lbl_gemini_hint = QLabel(S("gemini_endpoint_hint"))
         self.lbl_gemini_hint.setWordWrap(True)
         self.lbl_gemini_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_gemini_hint)
+        self._lay_keys.addWidget(self.lbl_gemini_hint)
         proxy_row = QHBoxLayout()
         self.lbl_gemini_proxy = QLabel(S("gemini_proxy_label"))
         self.txt_gemini_proxy = QLineEdit(self.cfg.get("gemini_proxy", ""))
         self.txt_gemini_proxy.setPlaceholderText(S("gemini_proxy_ph"))
         proxy_row.addWidget(self.lbl_gemini_proxy)
         proxy_row.addWidget(self.txt_gemini_proxy, 1)
-        layout.addLayout(proxy_row)
+        self._lay_adv.addLayout(proxy_row)
         self.lbl_gemini_proxy_hint = QLabel(S("gemini_proxy_hint"))
         self.lbl_gemini_proxy_hint.setWordWrap(True)
         self.lbl_gemini_proxy_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_gemini_proxy_hint)
+        self._lay_adv.addWidget(self.lbl_gemini_proxy_hint)
 
         # --- اتصال امن (تونل Aether؛ بدون هیچ فیلد فنی در جریان اصلی) ---
-        layout.addWidget(section_label(
+        self._lay_conn.addWidget(section_label(
             S("tunnel_section"), dark=(self._theme_mode == "dark")
         ))
         tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
         self.chk_tunnel = QCheckBox(S("tunnel_toggle"))
         self.chk_tunnel.setChecked(tunnel_cfg["mode"] != "direct")
         self.chk_tunnel.toggled.connect(self._on_tunnel_toggle_changed)
-        layout.addWidget(self.chk_tunnel)
+        self._lay_conn.addWidget(self.chk_tunnel)
         self.lbl_tunnel_hint = QLabel(S("tunnel_toggle_hint"))
         self.lbl_tunnel_hint.setWordWrap(True)
         self.lbl_tunnel_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_tunnel_hint)
+        self._lay_conn.addWidget(self.lbl_tunnel_hint)
 
         # پیشرفته: حالت‌ها + سایفون + کشور خروجی + بازگردانی پیش‌فرض
         self.lbl_tunnel_adv = QLabel(S("tunnel_advanced"))
         self.lbl_tunnel_adv.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_tunnel_adv)
+        self._lay_adv.addWidget(self.lbl_tunnel_adv)
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel(S("tunnel_mode_label")))
         self.combo_tunnel_mode = QComboBox()
@@ -1380,17 +1463,34 @@ class SettingsDialog(QDialog):
                 self.combo_tunnel_mode.setCurrentIndex(i)
                 break
         mode_row.addWidget(self.combo_tunnel_mode, 1)
-        layout.addLayout(mode_row)
+        self._lay_conn.addLayout(mode_row)
+        iso_row = QHBoxLayout()
+        iso_row.addWidget(QLabel(S("tunnel_isolation_label")))
+        self.combo_tunnel_isolation = QComboBox()
+        self.combo_tunnel_isolation.addItem(S("tunnel_isolation_auto"), "auto")
+        self.combo_tunnel_isolation.addItem(S("tunnel_isolation_on"), "on")
+        self.combo_tunnel_isolation.addItem(S("tunnel_isolation_off"), "off")
+        for i in range(self.combo_tunnel_isolation.count()):
+            if self.combo_tunnel_isolation.itemData(i) == tunnel_cfg.get("isolation", "auto"):
+                self.combo_tunnel_isolation.setCurrentIndex(i)
+                break
+        iso_row.addWidget(self.combo_tunnel_isolation, 1)
+        self._lay_conn.addLayout(iso_row)
+        self.lbl_tunnel_isolation_hint = QLabel(S("tunnel_isolation_hint"))
+        self.lbl_tunnel_isolation_hint.setWordWrap(True)
+        self.lbl_tunnel_isolation_hint.setStyleSheet(
+            f"color: {hint_color}; font-size: 9pt;")
+        self._lay_conn.addWidget(self.lbl_tunnel_isolation_hint)
         self.chk_tunnel_psiphon = QCheckBox(S("tunnel_psiphon"))
         self.chk_tunnel_psiphon.setChecked(bool(tunnel_cfg["psiphon"]))
         self.chk_tunnel_psiphon.toggled.connect(
             self._on_tunnel_psiphon_changed)
-        layout.addWidget(self.chk_tunnel_psiphon)
+        self._lay_adv.addWidget(self.chk_tunnel_psiphon)
         self.lbl_tunnel_psiphon_hint = QLabel(S("tunnel_psiphon_hint"))
         self.lbl_tunnel_psiphon_hint.setWordWrap(True)
         self.lbl_tunnel_psiphon_hint.setStyleSheet(
             f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_tunnel_psiphon_hint)
+        self._lay_adv.addWidget(self.lbl_tunnel_psiphon_hint)
         region_row = QHBoxLayout()
         self.lbl_tunnel_region = QLabel(S("tunnel_region_label"))
         self.txt_tunnel_region = QLineEdit(tunnel_cfg["region"])
@@ -1398,10 +1498,10 @@ class SettingsDialog(QDialog):
         self.txt_tunnel_region.setMaxLength(2)
         region_row.addWidget(self.lbl_tunnel_region)
         region_row.addWidget(self.txt_tunnel_region, 1)
-        layout.addLayout(region_row)
+        self._lay_adv.addLayout(region_row)
         self.btn_tunnel_reset = QPushButton(S("tunnel_reset"))
         self.btn_tunnel_reset.clicked.connect(self._on_tunnel_reset)
-        layout.addWidget(self.btn_tunnel_reset)
+        self._lay_adv.addWidget(self.btn_tunnel_reset)
         # نشانی اتصال امن برای تنظیم دستی مرورگر — همیشه دیده می‌شود
         # (فایرفاکس/مرورگر ناشناخته فقط از همین راه می‌رسند).
         addr_row = QHBoxLayout()
@@ -1414,17 +1514,17 @@ class SettingsDialog(QDialog):
         self.btn_copy_browser_addr = QPushButton(S("tunnel_browser_addr_copy"))
         self.btn_copy_browser_addr.clicked.connect(self._on_copy_browser_address)
         addr_row.addWidget(self.btn_copy_browser_addr)
-        layout.addLayout(addr_row)
+        self._lay_adv.addLayout(addr_row)
         self.lbl_browser_manual_hint = QLabel("")
         self.lbl_browser_manual_hint.setWordWrap(True)
         self.lbl_browser_manual_hint.setStyleSheet(
             f"color: {hint_color}; font-size: 9pt;")
         self.lbl_browser_manual_hint.setVisible(False)
-        layout.addWidget(self.lbl_browser_manual_hint)
+        self._lay_adv.addWidget(self.lbl_browser_manual_hint)
         self.btn_clear_browser_profile = QPushButton(S("browser_profile_clear"))
         self.btn_clear_browser_profile.clicked.connect(
             self._on_clear_browser_profile)
-        layout.addWidget(self.btn_clear_browser_profile)
+        self._lay_adv.addWidget(self.btn_clear_browser_profile)
         self._apply_tunnel_advanced_enabled()
 
         # --- API Key ---
@@ -1441,7 +1541,7 @@ class SettingsDialog(QDialog):
         )
         self.row_api.addWidget(self.txt_api, 1)
         self.row_api.addWidget(self.chk_show)
-        layout.addLayout(self.row_api)
+        self._lay_keys.addLayout(self.row_api)
 
         # --- نشانی صفحهٔ دریافت کلید (فقط موتور سازگار با OpenAI) ---
         self.row_key_url = QHBoxLayout()
@@ -1451,12 +1551,12 @@ class SettingsDialog(QDialog):
         self.txt_key_url.setPlaceholderText(S("key_page_url_ph"))
         self.txt_key_url.textChanged.connect(self._on_key_url_changed)
         self.row_key_url.addWidget(self.txt_key_url, 1)
-        layout.addLayout(self.row_key_url)
+        self._lay_keys.addLayout(self.row_key_url)
         self.lbl_key_url_hint = QLabel(S("key_page_url_hint"))
         self.lbl_key_url_hint.setWordWrap(True)
         self.lbl_key_url_hint.setStyleSheet(
             f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_key_url_hint)
+        self._lay_keys.addWidget(self.lbl_key_url_hint)
 
         # --- دریافت کلید (صفحهٔ ساخت کلید از راه اتصال امن) ---
         self.row_get_key = QHBoxLayout()
@@ -1480,30 +1580,30 @@ class SettingsDialog(QDialog):
         self.btn_cancel_key_page.clicked.connect(self._on_cancel_key_page)
         self.btn_cancel_key_page.setVisible(False)
         self.row_get_key.addWidget(self.btn_cancel_key_page)
-        layout.addLayout(self.row_get_key)
+        self._lay_keys.addLayout(self.row_get_key)
 
         # --- مدل ---
         self.row_model = QHBoxLayout()
         self.row_model.addWidget(QLabel(S("model_label")))
         self.txt_model = QLineEdit(self.cfg.get("model", ""))
         self.row_model.addWidget(self.txt_model, 1)
-        layout.addLayout(self.row_model)
+        self._lay_general.addLayout(self.row_model)
 
         # راهنمای سرور لوکال (فقط برای موتور سازگار با OpenAI دیده می‌شود)
         self.lbl_local_hint = QLabel(S("local_hint"))
         self.lbl_local_hint.setWordWrap(True)
         hint_color = "#a39e93" if self._theme_mode == "dark" else "#64748b"
         self.lbl_local_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_local_hint)
+        self._lay_keys.addWidget(self.lbl_local_hint)
 
         self.lbl_anthropic_hint = QLabel(S("anthropic_hint"))
         self.lbl_anthropic_hint.setWordWrap(True)
         self.lbl_anthropic_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_anthropic_hint)
+        self._lay_keys.addWidget(self.lbl_anthropic_hint)
 
         self.lbl_encrypt = QLabel(S("encrypt_note"))
         self.lbl_encrypt.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(self.lbl_encrypt)
+        self._lay_keys.addWidget(self.lbl_encrypt)
 
         data_row = QHBoxLayout()
         self.lbl_data_dir = QLabel(core.config_dir())
@@ -1519,7 +1619,7 @@ class SettingsDialog(QDialog):
         self.btn_open_data.setToolTip(S("open_folder_tip"))
         self.btn_open_data.clicked.connect(self.open_data_folder)
         data_row.addWidget(self.btn_open_data)
-        layout.addLayout(data_row)
+        self._lay_general.addLayout(data_row)
 
         # --- تم ---
         theme_row = QHBoxLayout()
@@ -1534,7 +1634,7 @@ class SettingsDialog(QDialog):
                 self.combo_theme.setCurrentIndex(i)
                 break
         theme_row.addWidget(self.combo_theme, 1)
-        layout.addLayout(theme_row)
+        self._lay_general.addLayout(theme_row)
 
         # --- زبان رابط کاربری ---
         lang_row = QHBoxLayout()
@@ -1548,28 +1648,28 @@ class SettingsDialog(QDialog):
                 self.combo_ui_lang.setCurrentIndex(i)
                 break
         lang_row.addWidget(self.combo_ui_lang, 1)
-        layout.addLayout(lang_row)
+        self._lay_general.addLayout(lang_row)
         lbl_lang_hint = QLabel(S("ui_lang_hint"))
         lbl_lang_hint.setWordWrap(True)
         lbl_lang_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        layout.addWidget(lbl_lang_hint)
+        self._lay_general.addWidget(lbl_lang_hint)
 
         # --- ساختار کتاب / تمپلیت (سه سوییچ جداگانه) ---
-        layout.addWidget(section_label(
+        self._lay_general.addWidget(section_label(
             S("structure_section"), dark=(self._theme_mode == "dark")
         ))
 
         self.chk_struct_auto = QCheckBox(S("struct_auto"))
         self.chk_struct_auto.setChecked(bool(self.cfg.get("structure_auto", True)))
-        layout.addWidget(self.chk_struct_auto)
+        self._lay_general.addWidget(self.chk_struct_auto)
 
         self.chk_struct_ai = QCheckBox(S("struct_ai"))
         self.chk_struct_ai.setChecked(bool(self.cfg.get("structure_ai", False)))
-        layout.addWidget(self.chk_struct_ai)
+        self._lay_general.addWidget(self.chk_struct_ai)
 
         self.chk_struct_editor = QCheckBox(S("struct_editor"))
         self.chk_struct_editor.setChecked(bool(self.cfg.get("structure_editor", True)))
-        layout.addWidget(self.chk_struct_editor)
+        self._lay_general.addWidget(self.chk_struct_editor)
 
         self.editor_widget = QWidget()
         ev = QVBoxLayout(self.editor_widget)
@@ -1605,7 +1705,12 @@ class SettingsDialog(QDialog):
             self.txt_labels.setEnabled(False)
         self.chk_struct_editor.toggled.connect(self.editor_widget.setVisible)
         self.editor_widget.setVisible(self.chk_struct_editor.isChecked())
-        layout.addWidget(self.editor_widget)
+        self._lay_general.addWidget(self.editor_widget)
+
+        self._lay_general.addStretch(1)
+        self._lay_conn.addStretch(1)
+        self._lay_keys.addStretch(1)
+        self._lay_adv.addStretch(1)
 
         # --- مونتاژ نهایی: محتوای اسکرول‌دار + وضعیت و دکمه‌های ثابت ---
         scroll = QScrollArea()
@@ -1694,6 +1799,12 @@ class SettingsDialog(QDialog):
         if is_anthropic:
             self._apply_anthropic_base_mode(
                 self.cfg.get("anthropic_base_mode", "default"))
+        if not is_anthropic:
+            # _apply_anthropic_base_mode("default") locks the Base URL
+            # field; leaving Anthropic must unlock it again, or the
+            # field stays uneditable in the OpenAI/Gemini views until
+            # the dialog is reopened.
+            self.txt_base.setEnabled(True)
         if is_openai:
             self.txt_api.setPlaceholderText(S("key_ph_local"))
             self.txt_model.setPlaceholderText(S("model_ph_openai"))
@@ -1909,6 +2020,7 @@ class SettingsDialog(QDialog):
         self.lbl_tunnel_browser_addr.setText(proxy_url)
         self.btn_copy_browser_addr.setEnabled(True)
         self.lbl_browser_manual_hint.setVisible(True)
+        self._tabs.setCurrentWidget(self._tab_advanced)
 
     def _on_copy_browser_address(self):
         """نشانی اتصال امن را در کلیپ‌بورد می‌گذارد."""
@@ -1984,6 +2096,10 @@ class SettingsDialog(QDialog):
                 break
         self.chk_tunnel_psiphon.setChecked(True)
         self.txt_tunnel_region.setText("")
+        for i in range(self.combo_tunnel_isolation.count()):
+            if self.combo_tunnel_isolation.itemData(i) == "auto":
+                self.combo_tunnel_isolation.setCurrentIndex(i)
+                break
 
     def _on_anthropic_base_mode_changed(self, *_args):
         if self.combo_provider.currentData() != "anthropic":
@@ -2039,6 +2155,7 @@ class SettingsDialog(QDialog):
             "mode": mode if self.chk_tunnel.isChecked() else "direct",
             "psiphon": bool(self.chk_tunnel_psiphon.isChecked()),
             "region": self.txt_tunnel_region.text().strip().upper()[:2],
+            "isolation": self.combo_tunnel_isolation.currentData(),
         }
         if cfg["provider"] == "gemini":
             cfg["gemini_endpoint_version"] = 1
@@ -2367,6 +2484,13 @@ class ModernTranslatorApp(QMainWindow):
             "error": "tunnel_status_error",
             "offline": "tunnel_status_offline",
         }.get(state, "tunnel_status_connecting")
+        tip_key = {
+            "tunnel": "tunnel_status_tip_tunnel",
+            "direct": "tunnel_status_tip_direct",
+            "checking": "tunnel_status_tip_connecting",
+            "error": "tunnel_status_tip_error",
+            "offline": "tunnel_status_tip_offline",
+        }.get(state, "tunnel_status_tip_connecting")
         self.lbl_tunnel.setText(S(key))
         # رنگ‌ها به تم وابسته‌اند تا در هر دو تم روشن و تیره کنتراست
         # متن با پس‌زمینه دست‌کم 4.5:1 باشد (WCAG AA) — رنگ ثابت
@@ -2380,9 +2504,11 @@ class ModernTranslatorApp(QMainWindow):
             "offline": "#a39e93" if dark else "#64748b",
         }.get(state, "#a39e93" if dark else "#64748b")
         self.lbl_tunnel.setStyleSheet(f"color: {color}; font-weight: bold;")
+        self.lbl_tunnel_dot.setStyleSheet(
+            f"color: {color}; font-size: 10pt;")
         self.btn_tunnel_retry.setVisible(state == "error")
         self.btn_tunnel_retry.setEnabled(state == "error")
-        tip_parts = []
+        tip_parts = [S(tip_key)]
         if status.get("protocol"):
             tip_parts.append(str(status["protocol"]))
         if status.get("exit_country"):
@@ -2390,7 +2516,10 @@ class ModernTranslatorApp(QMainWindow):
         if status.get("last_check"):
             tip_parts.append(
                 S("tunnel_last_check", time=status["last_check"]))
-        self.lbl_tunnel.setToolTip(" · ".join(tip_parts))
+        tip = " · ".join(tip_parts)
+        self.lbl_tunnel.setToolTip(tip)
+        self.lbl_tunnel_dot.setToolTip(tip)
+        self._tunnel_pill.setToolTip(tip)
 
     def _on_tunnel_refresh_tick(self):
         if (self._tunnel_refresh_worker is not None
@@ -2428,19 +2557,12 @@ class ModernTranslatorApp(QMainWindow):
         header_frame.setObjectName("bar")
         header_layout = QHBoxLayout(header_frame)
         self.lbl_file = QLabel(S("no_file"))
-        self.lbl_tunnel = QLabel(S("tunnel_status_direct"))
-        self.lbl_tunnel.setStyleSheet("color: #64748b; font-weight: bold;")
-        self.btn_tunnel_retry = QPushButton(S("tunnel_retry"))
-        self.btn_tunnel_retry.setVisible(False)
-        self.btn_tunnel_retry.clicked.connect(self._on_tunnel_retry)
         self.btn_settings = QPushButton(S("settings"))
         self.btn_settings.clicked.connect(self.open_settings)
         self.btn_open = QPushButton(S("open_book"))
         self.btn_open.clicked.connect(self.open_file)
         header_layout.addWidget(self.lbl_file)
         header_layout.addStretch()
-        header_layout.addWidget(self.lbl_tunnel)
-        header_layout.addWidget(self.btn_tunnel_retry)
         header_layout.addWidget(self.btn_settings)
         header_layout.addWidget(self.btn_open)
 
@@ -2639,6 +2761,39 @@ class ModernTranslatorApp(QMainWindow):
         progress_row.addWidget(self.progress_bar, 1)
         main_layout.addLayout(progress_row)
         main_layout.addLayout(workspace_layout)
+
+        # نوار وضعیت پایین (همیشه دیده می‌شود): نشان مسیر اتصال.
+        # قبلاً برچسب «مستقیم» در هدر، بین نام فایل و دکمه‌ها بود.
+        tunnel_bar = QFrame()
+        tunnel_bar.setObjectName("bar")
+        tunnel_bar_layout = QHBoxLayout(tunnel_bar)
+        tunnel_bar_layout.setContentsMargins(8, 4, 8, 4)
+        tunnel_bar_layout.setSpacing(8)
+        self._tunnel_pill = QFrame()
+        _pill_bg = ("#26261f" if effective_theme(self.cfg) == "dark"
+                    else "#eef2f7")
+        _pill_border = ("#37362c" if effective_theme(self.cfg) == "dark"
+                        else "#dbe2ea")
+        self._tunnel_pill.setStyleSheet(
+            f"background-color: {_pill_bg}; "
+            f"border: 1px solid {_pill_border}; border-radius: 10px;")
+        pill_layout = QHBoxLayout(self._tunnel_pill)
+        pill_layout.setContentsMargins(10, 2, 10, 2)
+        pill_layout.setSpacing(6)
+        self.lbl_tunnel_dot = QLabel("●")
+        self.lbl_tunnel_dot.setStyleSheet(
+            "color: #64748b; font-size: 10pt;")
+        self.lbl_tunnel = QLabel(S("tunnel_status_direct"))
+        self.lbl_tunnel.setStyleSheet("color: #64748b; font-weight: bold;")
+        pill_layout.addWidget(self.lbl_tunnel_dot)
+        pill_layout.addWidget(self.lbl_tunnel)
+        self.btn_tunnel_retry = QPushButton(S("tunnel_retry"))
+        self.btn_tunnel_retry.setVisible(False)
+        self.btn_tunnel_retry.clicked.connect(self._on_tunnel_retry)
+        tunnel_bar_layout.addWidget(self._tunnel_pill)
+        tunnel_bar_layout.addWidget(self.btn_tunnel_retry)
+        tunnel_bar_layout.addStretch()
+        main_layout.addWidget(tunnel_bar)
 
         self.apply_output_direction()
 
@@ -2873,20 +3028,44 @@ class ModernTranslatorApp(QMainWindow):
         if not file_path:
             return
         old_doc, old_view = self.doc, self.view_doc
-        try:
-            self.doc = pymupdf.open(file_path)
-            self.view_doc = pymupdf.open(file_path)
-        except Exception as exc:  # noqa: BLE001
-            # بازگرداندن وضعیت قبلی تا سند و job از هم جدا نیفتند
+
+        def _fail_open(detail):
+            # بازگرداندن وضعیت قبلی + پیام خطای واضح (دیالوگ + کادر
+            # خروجی)؛ باز شدنِ بی‌صدای فایل خراب/خالی با صفحهٔ ۰/۰ (OPS-17)
             if self.doc is not old_doc:
                 try:
                     self.doc.close()
                 except Exception:  # noqa: BLE001
                     pass
+            if self.view_doc is not old_view:
+                try:
+                    self.view_doc.close()
+                except Exception:  # noqa: BLE001
+                    pass
             self.doc, self.view_doc = old_doc, old_view
-            self.txt_output.setText(S("file_error", detail=exc))
+            message = S("file_error", detail=detail)
+            self.txt_output.setText(message)
+            QMessageBox.critical(self, S("file_error_title"), message)
+
+        try:
+            self.doc = pymupdf.open(file_path)
+            self.view_doc = pymupdf.open(file_path)
+        except Exception as exc:  # noqa: BLE001
+            # بازگرداندن وضعیت قبلی تا سند و job از هم جدا نیفتند
+            _fail_open(str(exc))
             return
         # بستن اسناد قبلی (نشت هندل/حافظه در باز کردن‌های پشت‌سرهم)
+        # برخی نسخه‌های PyMuPDF فایل خراب را باز می‌کنند ولی شمارش
+        # صفحه‌هایش خطا می‌دهد؛ و فایل خالی را بی‌صدا با ۰ صفحه باز
+        # می‌کنند. هر دو «باز نشده» حساب می‌شوند، نه کتاب ۰ صفحه‌ای.
+        try:
+            page_count = len(self.doc)
+        except Exception as exc:  # noqa: BLE001
+            _fail_open(str(exc))
+            return
+        if page_count == 0:
+            _fail_open(S("file_no_pages"))
+            return
         for old in (old_doc, old_view):
             if old is not None:
                 try:

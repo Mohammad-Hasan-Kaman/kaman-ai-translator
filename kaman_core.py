@@ -27,7 +27,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.4.2"
+APP_VERSION = "3.4.4"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -1401,6 +1401,12 @@ class BaseEngine:
             return False, msg("test_fail", detail=str(exc))
 
 
+def _is_loopback_url(url):
+    """True وقتی نشانی، لوکال است (localhost / 127.0.0.1 / ::1)."""
+    host = (urllib.parse.urlparse(url or "").hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "[::1]")
+
+
 class GeminiEngine(BaseEngine):
     provider = "gemini"
 
@@ -1415,14 +1421,24 @@ class GeminiEngine(BaseEngine):
         from google.genai import types
 
         http_options = {"timeout": 90_000}
-        if (base_url or "").strip():
+        base_url = (base_url or "").strip()
+        if base_url:
             # Allows a user-configured Gemini-native API gateway/proxy. The
             # official Google endpoint remains the default when left blank.
-            http_options["base_url"] = base_url.strip().rstrip("/")
+            http_options["base_url"] = base_url.rstrip("/")
         if (proxy_url or "").strip():
             proxy = proxy_url.strip()
             http_options["client_args"] = {"proxy": proxy}
             http_options["async_client_args"] = {"proxy": proxy}
+        elif _is_loopback_url(base_url):
+            # A loopback gateway lives on this machine: it must be reached
+            # directly. google-genai's httpx client otherwise honors the
+            # OS-wide proxy (Windows registry) and routes the request to
+            # it; a local VPN/proxy refuses loopback targets (HTTP 503)
+            # and the gateway is never contacted. trust_env=False stops
+            # that fallback for loopback endpoints only.
+            http_options["client_args"] = {"trust_env": False}
+            http_options["async_client_args"] = {"trust_env": False}
         self.client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(**http_options),

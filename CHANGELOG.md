@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.4] - 2026-12-09
+
+### Fixed
+
+- Corrupt or empty files no longer open silently as a 0/0-page book; opening one now shows a clear error dialog (OPS-17).
+- When the provider itself rejects a tunnel egress with HTTP 403/451, that route is now rejected and the ladder tries the next egress (Psiphon fallback) instead of stopping at the first tunnel that merely connects.
+- MASQUE now connects to a fixed known-good peer, so the tunnel comes up in seconds instead of scanning for a gateway.
+
+### Added
+
+- Connection-isolation option ("Isolate the app connection from the system VPN"): Automatic detection (default, isolates only when needed, e.g. when a system VPN is on), Isolate from the system connection (always), Off (never; the app uses the system connection).
+
+## [3.4.3] - 2026-12-09
+
+### Fixed
+
+- Gemini with a custom loopback gateway (e.g. a local mock at
+  http://127.0.0.1:PORT) no longer fails with HTTP 503 on machines with
+  an OS-wide proxy: the engine now passes `trust_env=False` to the
+  SDK's HTTP client for loopback base URLs, so the request reaches the
+  gateway directly instead of being routed to the system proxy.
+- After visiting Anthropic (default mode), the Base URL field stayed
+  disabled when switching back to OpenAI/Gemini; leaving Anthropic now
+  re-enables it.
+
 ## [3.4.2] - 2026-12-08
 
 ### Fixed

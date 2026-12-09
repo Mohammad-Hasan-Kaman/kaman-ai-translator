@@ -76,7 +76,14 @@ KEY_PAGE_TUNNEL_BUDGET_S = 120
 
 BLOCKED_COUNTRIES = ["IR"]
 
-TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": ""}
+TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": "",
+                   "isolation": "auto"}
+
+# همتای MASQUE که PattN با آن کار می‌کند (یک لبهٔ عمومی Cloudflare):
+# با peer ثابت، اتر مستقیم به دروازهٔ شناخته‌شده وصل می‌شود و اسکن
+# ۲۰۷۹ نامزد لازم نیست — اتصال در ~۵ ثانیه بالا می‌آید، نه ۳۹ ثانیه
+# یا تایم‌اوت. اگر این peer از کار بیفتد، نردبان سراغ تلاش بعدی می‌رود.
+MASQUE_PEER = "162.159.199.102:443"
 
 # کشورهایی که ارائه‌دهنده‌های بزرگ از آن‌ها سرویس نمی‌دهند؛ تونل فقط
 # وقتی لازم است که کشور شناسایی‌شده در این فهرست باشد (حالت auto).
@@ -111,8 +118,15 @@ BASE_ATTEMPTS = [
      "label": "MASQUE in MASQUE", "masque": True},
 ]
 PSIPHON_ATTEMPTS = [
-    {"id": "psiphon", "args": ["--psiphon"],
-     "label": "Psiphon in tunnel"},
+    # Chained Psiphon is the FALLBACK (only when the normal route is
+    # blocked for the provider): MASQUE-H2 to the fixed peer, with
+    # Psiphon chained inside (aether -> warp -> psiphon -> internet),
+    # so the egress is Psiphon's, not WARP's. Same recipe as PattN's
+    # working setup (idea only). "masque" makes the SNI loop and the
+    # fixed --peer apply here too.
+    {"id": "psiphon",
+     "args": ["--masque", "--h2", "--psiphon", "--psiphon-mode", "auto"],
+     "label": "Psiphon in tunnel", "masque": True},
     {"id": "psiphon-only", "args": ["--psiphon-only"], "label": "Psiphon"},
 ]
 
@@ -144,6 +158,8 @@ def normalize_tunnel(stored):
             out["psiphon"] = stored["psiphon"]
         if isinstance(stored.get("region"), str):
             out["region"] = stored["region"].strip().upper()[:2]
+        if stored.get("isolation") in ("auto", "on", "off"):
+            out["isolation"] = stored["isolation"]
     return out
 
 
@@ -227,13 +243,19 @@ def _status_from_response(status, body):
     return 100 <= status < 600
 
 
-def _http_get(url, timeout_s, proxy=None):
-    """GET ساده؛ برمی‌گرداند (status, body) یا None در صورت نرسیدن."""
+def _http_get(url, timeout_s, proxy=None, no_proxy=False):
+    """GET ساده؛ برمی‌گرداند (status, body) یا None در صورت نرسیدن.
+    no_proxy یعنی پروکسی سیستمی (که VPN سیستم ممکن است گذاشته باشد)
+    کاملاً نادیده گرفته شود."""
     handlers = []
     if proxy:
         handlers.append(
             urllib.request.ProxyHandler({"http": proxy, "https": proxy})
         )
+    elif no_proxy:
+        # یک ProxyHandler خالی یعنی «بدون پروکسی»؛ برخلاف opener
+        # پیش‌فرض که پروکسی را از محیط/رجیستری می‌خواند.
+        handlers.append(urllib.request.ProxyHandler({}))
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(url, method="GET")
     try:
@@ -354,6 +376,8 @@ class TunnelManager:
             "exit_country": self.exit_country,
             "using_tunnel": self.using_tunnel,
             "protocol": self.protocol_label,
+            "isolation": self._isolation_active(),
+            "system_vpn": self._system_vpn_active(),
             "port": self.http_port,
             "last_check": self.last_check,
             "error": self.last_error,
@@ -383,13 +407,15 @@ class TunnelManager:
         return info
 
     def _detect_ip_run(self):
-        got = _http_get("https://cloudflare.com/cdn-cgi/trace", 5)
+        no_proxy = self._isolation_active()
+        got = _http_get("https://cloudflare.com/cdn-cgi/trace", 5,
+                        no_proxy=no_proxy)
         if got:
             _status, body = got
             info = _parse_trace(body)
             if info.get("ip"):
                 return info
-        got = _http_get("https://ipapi.co/json/", 5)
+        got = _http_get("https://ipapi.co/json/", 5, no_proxy=no_proxy)
         if got:
             _status, body = got
             try:
@@ -440,17 +466,102 @@ class TunnelManager:
 
     # ----------------------------------------------------- صحت‌سنجی مسیر
 
+    # ------------------------------------------- جداسازی از VPN سیستم
+
+    def _system_vpn_active(self):
+        """True وقتی یک VPN سیستمی فعال به‌نظر می‌رسد: یک پروکسی
+        سیستمی تنظیم شده، یا یک آداپتور VPN/TAP/TUN/WireGuard بالاست،
+        یا یک برنامهٔ VPN/تونل (مثل PattN کاربر) در حال اجراست.
+        نتیجه حداکثر ۱۲۰ ثانیه کش می‌شود؛ هر خطا یعنی «فعال نیست»."""
+        now = time.time()
+        cached = getattr(self, "_vpn_check_cache", None)
+        if cached and now - cached[0] < 120:
+            return cached[1]
+        active = False
+        try:
+            if urllib.request.getproxies():
+                active = True
+        except Exception:
+            pass
+        if not active and sys.platform == "win32":
+            try:
+                out = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' "
+                     "-and $_.InterfaceDescription -match "
+                     "'VPN|TAP|TUN|WireGuard|OpenVPN|SoftEther|Cisco|Forti' "
+                     "} | Select-Object -First 1 -ExpandProperty Name"],
+                    capture_output=True, text=True, timeout=15)
+                if (out.stdout or "").strip():
+                    active = True
+            except Exception:
+                pass
+        if not active and sys.platform == "win32":
+            # PattN کاربر پروکسی‌محور است (TUN ندارد و پروکسی سیستمی
+            # هم نمی‌گذارد)؛ پس خودِ پروسس‌هایش نشانهٔ VPN فعال‌اند.
+            # نمونهٔ اترِ خود مترجم هرگز PattN.exe یا p-xray-p.exe
+            # نیست، پس این بررسی با تونل خود برنامه تداخل ندارد.
+            try:
+                out = subprocess.run(
+                    ["tasklist", "/FO", "TABLE"],
+                    capture_output=True, text=True, timeout=15)
+                lowered = (out.stdout or "").lower()
+                if ("pattn.exe" in lowered
+                        or "p-xray-p.exe" in lowered):
+                    active = True
+            except Exception:
+                pass
+        self._vpn_check_cache = (now, active)
+        return active
+
+    def _isolation_active(self):
+        """جداسازی فعال است؟ on همیشه، off هرگز، auto (پیش‌فرض) فقط
+        وقتی VPN سیستم فعال است (یا تداخل هست)."""
+        mode = (self._settings.get("isolation") or "auto").strip().lower()
+        if mode == "on":
+            return True
+        if mode == "off":
+            return False
+        return self._system_vpn_active()
+
+    def _aether_env(self):
+        """محیط اجرای اتر؛ وقتی جداسازی فعال است، متغیرهای پروکسی و
+        AETHER_* محیط (که VPN سیستم ممکن است گذاشته باشد) حذف می‌شوند
+        تا نمونهٔ اترِ خود برنامه مستقل از VPN سیستم کار کند. وقتی
+        جداسازی خاموش است None برمی‌گردد (ارث‌بری عادی)."""
+        if not self._isolation_active():
+            return None
+        env = dict(os.environ)
+        for key in list(env):
+            upper = key.upper()
+            if upper in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                         "NO_PROXY") or upper.startswith("AETHER_"):
+                env.pop(key, None)
+        env["NO_PROXY"] = "localhost,127.0.0.1"
+        return env
+
     def verify_proxy(self, proxy_url, timeout_s, targets):
         """True وقتی ترافیک واقعی از پروکسی به یکی از مقصدها می‌رسد
-        و آن مقصد، این خروجی را مسدود نکرده است."""
+        و آن مقصد، این خروجی را مسدود نکرده است. استثنا: اگر خودِ
+        ارائه‌دهنده (targets[0]، وقتی ریشهٔ شناخته‌شده است) این خروجی
+        را با 403/451 رد کند، این مسیر برای آن ارائه‌دهنده مردود است —
+        تلاش رد می‌شود تا نردبان سراغ خروجی بعدی (fallback سایفون)
+        برود، حتی اگر مقصدهای عمومی از همین پروکسی جواب بدهند."""
         deadline = time.time() + timeout_s
+        provider_root = targets[0] if targets else ""
+        strict_provider = provider_root in PROVIDER_ENDPOINTS.values()
         while time.time() < deadline:
             if self._stop_event.is_set():
                 return False
             for url in targets:
                 remain = max(1, int(deadline - time.time()))
                 got = _http_get(url, min(8, remain), proxy=proxy_url)
-                if got and _status_from_response(*got):
+                if not got:
+                    continue
+                if (strict_provider and url == provider_root
+                        and got[0] in GEO_BLOCKED_CODES):
+                    return False
+                if _status_from_response(*got):
                     return True
                 if time.time() >= deadline:
                     break
@@ -459,7 +570,8 @@ class TunnelManager:
         return False
 
     def verify_direct(self, url, timeout_s=DIRECT_PROBE_TIMEOUT_S):
-        got = _http_get(url, timeout_s)
+        got = _http_get(url, timeout_s,
+                        no_proxy=self._isolation_active())
         return bool(got) and _status_from_response(*got)
 
     # ----------------------------------------------------------- چرخهٔ عمر
@@ -532,9 +644,27 @@ class TunnelManager:
         args = list(attempt["args"])
         if sni and attempt.get("masque"):
             args += ["--masque-sni", sni]
+        if attempt.get("masque"):
+            # peer ثابت (ایدهٔ PattN): اتصال مستقیم به دروازهٔ
+            # شناخته‌شده، بدون اسکن ۲۰۷۹ نامزد.
+            args += ["--peer", MASQUE_PEER]
         region = (self._settings.get("region") or "").strip().upper()
-        if region and attempt["id"].startswith("psiphon"):
-            args += ["--psiphon-region", region]
+        if attempt["id"].startswith("psiphon"):
+            # PattN's working setup uses a JP Psiphon exit; when the user
+            # has not chosen a region, the Psiphon fallback defaults to JP
+            # (an explicit user region still wins).
+            args += ["--psiphon-region", region or "JP"]
+        if attempt["id"] == "psiphon":
+            # The Psiphon egress is served on its OWN ports, not on the
+            # main --http-proxy port (which stays WARP). The default bind
+            # 127.0.0.1:1821 would collide with Kemend's port range, so
+            # both are set explicitly to translator-range free ports.
+            psiphon_socks = getattr(self, "_psiphon_socks_port", 0) or 0
+            psiphon_http = getattr(self, "_psiphon_http_port", 0) or 0
+            if psiphon_socks:
+                args += ["--psiphon-bind", f"127.0.0.1:{psiphon_socks}"]
+            if psiphon_http:
+                args += ["--psiphon-http", f"127.0.0.1:{psiphon_http}"]
         args += [
             "--noize", "firewall",
             "--scan", "balanced",
@@ -552,7 +682,8 @@ class TunnelManager:
         os.makedirs(self.data_dir(), exist_ok=True)
         args = self.build_args(attempt, sni)
         kwargs = {"cwd": self.data_dir(), "stdout": subprocess.PIPE,
-                  "stderr": subprocess.STDOUT}
+                  "stderr": subprocess.STDOUT,
+                  "env": self._aether_env()}
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = subprocess.Popen([self.bin_path] + args, **kwargs)
@@ -606,11 +737,29 @@ class TunnelManager:
             return {"ok": False, "error": "aether-missing"}
         self.socks_port = self.free_port()
         self.http_port = self.free_port(exclude={self.socks_port})
+        if attempt["id"] == "psiphon":
+            # The chained Psiphon egress gets its own ports (see
+            # build_args); the verify below waits on the Psiphon HTTP
+            # port, not the main WARP port.
+            self._psiphon_socks_port = self.free_port(
+                exclude={self.socks_port, self.http_port})
+            self._psiphon_http_port = self.free_port(
+                exclude={self.socks_port, self.http_port,
+                         self._psiphon_socks_port})
+        else:
+            self._psiphon_socks_port = 0
+            self._psiphon_http_port = 0
         proc = self._spawn_attempt(attempt, sni)
         self.proc = proc
         current = proc
         saw_port = False
         deadline = time.time() + timeout_s
+        verify_port = (self._psiphon_http_port
+                       if attempt["id"] == "psiphon" else self.http_port)
+        # Psiphon's handshake is slow (child spawns ~13s in, then it must
+        # find a server): let it use the full budget instead of giving up
+        # after a few slow verifications.
+        max_slow = 10 if attempt["id"] == "psiphon" else MAX_SLOW_TRIES
         slow_tries = 0
         while time.time() < deadline:
             if self._stop_event.is_set():
@@ -618,18 +767,22 @@ class TunnelManager:
                 return {"ok": False, "error": "cancelled"}
             time.sleep(1.5)
             if not saw_port:
-                saw_port = self._port_open(self.http_port)
+                saw_port = self._port_open(verify_port)
                 if saw_port:
-                    proxy = f"http://127.0.0.1:{self.http_port}"
+                    proxy = f"http://127.0.0.1:{verify_port}"
                     if self.verify_proxy(proxy, VERIFY_TIMEOUT_S, targets):
                         self.using_tunnel = True
                         self.protocol_label = attempt["label"]
                         self.recipe_key = attempt["id"]
+                        if attempt["id"] == "psiphon":
+                            # Route provider traffic via the Psiphon egress,
+                            # not the WARP egress on the main port.
+                            self.http_port = self._psiphon_http_port
                         self._save_recipe(attempt["id"])
                         return {"ok": True, "proc": proc, "attempt": attempt}
                     saw_port = False
                     slow_tries += 1
-                    if slow_tries >= MAX_SLOW_TRIES:
+                    if slow_tries >= max_slow:
                         self._log(f"{attempt['label']}: route slow, "
                                   "trying next option...")
                         break

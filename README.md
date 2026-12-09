@@ -1,4 +1,4 @@
-![Kaman AI Translator v3.4.2 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
+![Kaman AI Translator v3.4.3 – مترجم هوشمند کتاب](assets/translator-banner.jpg)
 
 ### 🌐 Telegram: [@mohaka_programmer](https://t.me/mohaka_programmer)
 
@@ -241,7 +241,7 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the Aether (AGPL-3.0) a
 
 ### Option A — Windows executable (recommended)
 
-Download `kaman-ai-translator-3.4.2-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
+Download `kaman-ai-translator-3.4.3-setup.exe` (the Windows installer) from the [latest release](../../releases/latest) and run it. No Python required.
 
 ### Option B — Run from source
 
@@ -330,7 +330,7 @@ pyinstaller --noconfirm --clean --onefile --windowed `
   --add-data "vendor\aether\pt;vendor\aether\pt" `
   --collect-data google.genai `
   --collect-all pydantic --collect-all pydantic_core `
-  --name kaman-ai-translator-3.4.2 `
+  --name kaman-ai-translator-3.4.3 `
   translator_app_v3.py
 ```
 

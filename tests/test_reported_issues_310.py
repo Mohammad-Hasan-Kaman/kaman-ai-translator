@@ -215,6 +215,83 @@ class ReportedIssueTests(unittest.TestCase):
         )
         self.assertEqual(engine.client._api_client._http_options.timeout, 90_000)
 
+    def test_gemini_loopback_gateway_ignores_system_proxy(self):
+        # A loopback gateway lives on this machine: the SDK's HTTP client
+        # must not route it through the OS-wide proxy (Windows registry),
+        # which refuses loopback targets with HTTP 503.
+        gateway = "http://127.0.0.1:18081"
+        engine = core.GeminiEngine("test-key", "gemini-3.8-flash", base_url=gateway)
+        opts = engine.client._api_client._http_options
+        self.assertEqual(opts.base_url, gateway)
+        self.assertFalse(opts.client_args["trust_env"])
+        self.assertFalse(opts.async_client_args["trust_env"])
+
+    def test_gemini_loopback_gateway_reached_with_dead_system_proxy(self):
+        import json as _json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                body = _json.dumps({
+                    "candidates": [{"content": {"parts": [
+                        {"text": "{\"body_text\": \"OK\"}"}
+                    ]}}],
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        import threading as _threading
+        thread = _threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = {
+                "HTTP_PROXY": "http://127.0.0.1:1",
+                "HTTPS_PROXY": "http://127.0.0.1:1",
+                "ALL_PROXY": "http://127.0.0.1:1",
+                "NO_PROXY": "",
+                "no_proxy": "",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                engine = core.GeminiEngine(
+                    "test-key", "gemini-3.8-flash",
+                    base_url=f"http://127.0.0.1:{port}",
+                )
+                with mock.patch("kaman_core.time.sleep"):
+                    ok, _message = engine.test()
+            self.assertTrue(ok)
+            self.assertTrue(seen)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_base_url_reenabled_after_leaving_anthropic(self):
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini")
+        core._ensure_profiles(cfg)
+        window = ui.ModernTranslatorApp()
+        dialog = ui.SettingsDialog(cfg, window)
+        self.assertTrue(dialog.txt_base.isEnabled())
+        dialog.combo_provider.setCurrentIndex(2)
+        self.assertEqual(dialog.combo_provider.currentData(), "anthropic")
+        self.assertFalse(dialog.txt_base.isEnabled())
+        dialog.combo_provider.setCurrentIndex(1)
+        self.assertEqual(dialog.combo_provider.currentData(), "openai")
+        self.assertTrue(dialog.txt_base.isEnabled())
+        dialog.close()
+        window.close()
+
     def test_gemini_proxy_is_passed_to_transport_and_profile_isolated(self):
         proxy = "http://127.0.0.1:7890"
         engine = core.GeminiEngine("test-key", "gemini-3.8-flash", proxy_url=proxy)
