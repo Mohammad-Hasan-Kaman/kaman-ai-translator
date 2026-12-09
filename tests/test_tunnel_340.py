@@ -130,15 +130,17 @@ def _install_fake_aether(tmpdir):
 class TestNormalizeTunnel(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(tunnel.normalize_tunnel(None),
-                         {"mode": "auto", "psiphon": True, "region": ""})
+                         {"mode": "auto", "psiphon": True, "region": "",
+                          "isolation": "auto"})
         self.assertEqual(tunnel.normalize_tunnel({}),
-                         {"mode": "auto", "psiphon": True, "region": ""})
+                         {"mode": "auto", "psiphon": True, "region": "",
+                          "isolation": "auto"})
 
     def test_stored_values_kept(self):
         got = tunnel.normalize_tunnel(
             {"mode": "tunnel", "psiphon": False, "region": "de"})
         self.assertEqual(got, {"mode": "tunnel", "psiphon": False,
-                               "region": "DE"})
+                               "region": "DE", "isolation": "auto"})
 
     def test_invalid_mode_falls_back_to_auto(self):
         got = tunnel.normalize_tunnel({"mode": "warp-only"})
@@ -258,7 +260,8 @@ class TestConfigMigration(unittest.TestCase):
         core.save_config(cfg)
         restored = core.load_config()
         self.assertEqual(restored["tunnel"],
-                         {"mode": "tunnel", "psiphon": True, "region": "DE"})
+                         {"mode": "tunnel", "psiphon": True, "region": "DE",
+                          "isolation": "auto"})
 
     def test_invalid_stored_mode_migrates_to_auto(self):
         cfg = dict(core.CONFIG_DEFAULTS)
@@ -569,6 +572,147 @@ class TestTunnelManagerModes(unittest.TestCase):
         # Independence rule (user order 19:32): the translator never
         # adopts another app's tunnel — there is no adopt at all.
         self.assertFalse(hasattr(self.mgr, "adopt_existing"))
+
+
+class TestAutoLadderFastFail(unittest.TestCase):
+    """3.4.5 (TUNNEL-AUTO root cause 2026-12-09): the auto ladder burned
+    its whole 240 s budget on the first 4 MASQUE SNI slots (20.2 +
+    86.9 + 86.4 + 52.5 s) and never reached the chained-Psiphon
+    fallback, although Psiphon connects in ~13-18 s. Deterministic
+    verify outcomes must fail fast, a geo-blocked egress must not
+    rotate SNIs, and the Psiphon fallback keeps a 60 s reserve."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v345_fastfail_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _mock_spawn(self):
+        proc = mock.Mock()
+        proc.pid = 424242
+        proc.poll.return_value = None
+        return proc
+
+    def _mock_verify(self, calls, geo_blocked, any_response):
+        def fake_verify(proxy, timeout, targets):
+            calls.append(1)
+            self.mgr._last_verify_geo_blocked = geo_blocked
+            self.mgr._last_verify_any_response = any_response
+            return False
+        return fake_verify
+
+    def test_geo_blocked_fails_fast_without_slow_retries(self):
+        calls = []
+        self.mgr._spawn_attempt = lambda a, s=None: self._mock_spawn()
+        self.mgr._port_open = lambda port: True
+        self.mgr.verify_proxy = self._mock_verify(calls, True, True)
+        result = self.mgr.run_attempt(tunnel.BASE_ATTEMPTS[0], 120, None,
+                                      ["https://example.com/"])
+        self.assertEqual(result.get("error"), "geo-blocked")
+        self.assertEqual(len(calls), 1)
+
+    def test_dead_proxy_gives_up_after_three_silent_rounds(self):
+        calls = []
+        self.mgr._spawn_attempt = lambda a, s=None: self._mock_spawn()
+        self.mgr._port_open = lambda port: True
+        self.mgr.verify_proxy = self._mock_verify(calls, False, False)
+        result = self.mgr.run_attempt(tunnel.BASE_ATTEMPTS[0], 120, None,
+                                      ["https://example.com/"])
+        self.assertEqual(result.get("error"), "timeout")
+        self.assertEqual(len(calls), 3)
+
+    def test_psiphon_keeps_slow_handshake_allowance(self):
+        calls = []
+        self.mgr._spawn_attempt = lambda a, s=None: self._mock_spawn()
+        self.mgr._port_open = lambda port: True
+        self.mgr.verify_proxy = self._mock_verify(calls, False, False)
+        result = self.mgr.run_attempt(tunnel.PSIPHON_ATTEMPTS[0], 300,
+                                      None, ["https://example.com/"])
+        self.assertEqual(result.get("error"), "timeout")
+        self.assertEqual(len(calls), 10)
+
+    def test_geo_blocked_skips_sni_rotation(self):
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        seen = []
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            seen.append((attempt["id"], sni))
+            if attempt["id"] == "masque-h2":
+                return {"ok": False, "error": "geo-blocked"}
+            if attempt["id"] == "psiphon":
+                self.mgr.using_tunnel = True
+                self.mgr.http_port = 1835
+                self.mgr.protocol_label = attempt["label"]
+                return {"ok": True}
+            return {"ok": False, "error": "timeout"}
+
+        self.mgr.run_attempt = fake_run
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertTrue(route["using_tunnel"])
+        h2_calls = [s for a, s in seen if a == "masque-h2"]
+        self.assertEqual(len(h2_calls), 1)
+        self.assertIn("psiphon", [a for a, _s in seen])
+
+    def test_verify_requires_provider_answer_when_strict(self):
+        # Provider probe times out while the tunnel comes up, generic
+        # target answers: verify must NOT pass on the generic target
+        # alone, or a geo-blocked egress would be accepted unseen.
+        def fake_get(url, timeout_s, proxy=None, no_proxy=False):
+            if "generativelanguage" in url:
+                return None
+            return 204, ""
+
+        with mock.patch.object(tunnel, "_http_get",
+                               side_effect=fake_get):
+            ok = self.mgr.verify_proxy(
+                "http://127.0.0.1:1833", 3,
+                ["https://generativelanguage.googleapis.com/",
+                 "https://www.google.com/generate_204"])
+        self.assertFalse(ok)
+
+    def test_verify_passes_when_provider_answers(self):
+        # Provider root answers without a geo-block (404 on the API
+        # root counts as reachable): verify may pass.
+        def fake_get(url, timeout_s, proxy=None, no_proxy=False):
+            if "generativelanguage" in url:
+                return 404, "not found"
+            return 204, ""
+
+        with mock.patch.object(tunnel, "_http_get",
+                               side_effect=fake_get):
+            ok = self.mgr.verify_proxy(
+                "http://127.0.0.1:1833", 10,
+                ["https://generativelanguage.googleapis.com/",
+                 "https://www.google.com/generate_204"])
+        self.assertTrue(ok)
+
+    def test_budget_reserves_sixty_seconds_for_psiphon(self):
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        seen = []
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            seen.append((attempt["id"], timeout_s))
+            return {"ok": False, "error": "timeout"}
+
+        self.mgr.run_attempt = fake_run
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            self.mgr.ensure(mode="tunnel", provider="gemini",
+                            budget_s=90)
+        first = [t for a, t in seen if a == "masque-h2"][0]
+        self.assertLessEqual(first, 30)
+        self.assertGreaterEqual(first, 20)
 
 
 class TestProxyValidation(unittest.TestCase):

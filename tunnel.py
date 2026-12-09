@@ -70,6 +70,18 @@ MAX_SLOW_TRIES = 5
 ATTEMPT_TIMEOUT_S = 120
 DIRECT_PROBE_TIMEOUT_S = 8
 
+# رزرو زمانی برای fallback سایفون زنجیره‌ای (برگرفته از اندازه‌گیری
+# ۲۰۲۶-۱۲-۰۹: برقراری سایفون ۱۲٫۶–۱۷٫۷ ثانیه؛ ۶۰ ثانیه ~۳ برابر حاشیه
+# دارد). وقتی بودجهٔ کلی تنظیم شده و از این مقدار بزرگ‌تر است،
+# تلاش‌های معمولی اجازه ندارند این سهم را بسوزانند تا نردبان همیشه
+# به سایفون برسد.
+PSIPHON_RESERVE_S = 60
+# صحت‌سنجی‌های پیاپیِ کاملاً بی‌پاسخ (هیچ مقصدی هیچ پاسخی نداد) که
+# یعنی مسیر داده مرده است، نه کند. سه دور ≈ ۴۵ ثانیه سکوت بعد از باز
+# شدن پورت؛ مسیر سالمی که تا ۳۰ ثانیه بعد از باز شدن پورت بالا بیاید
+# هنوز در دور دوم جواب می‌دهد.
+MAX_DEAD_VERIFY_ROUNDS = 3
+
 # سقف کلی اتصال از راه دکمهٔ «دریافت کلید» (مشخصات §۵٫۳): هرچقدر هم
 # نردبان تلاش طولانی باشد، این فلو بیشتر از این طول نمی‌کشد.
 KEY_PAGE_TUNNEL_BUDGET_S = 120
@@ -546,10 +558,22 @@ class TunnelManager:
         ارائه‌دهنده (targets[0]، وقتی ریشهٔ شناخته‌شده است) این خروجی
         را با 403/451 رد کند، این مسیر برای آن ارائه‌دهنده مردود است —
         تلاش رد می‌شود تا نردبان سراغ خروجی بعدی (fallback سایفون)
-        برود، حتی اگر مقصدهای عمومی از همین پروکسی جواب بدهند."""
+        برود، حتی اگر مقصدهای عمومی از همین پروکسی جواب بدهند.
+        وقتی ارائه‌دهنده سخت‌گیرانه است، جواب یک مقصد عمومی به‌تنهایی
+        کافی نیست: ریشهٔ ارائه‌دهنده باید دست‌کم یک بار بدون رد
+        جغرافیایی جواب داده باشد. وگرنه پروب ارائه‌دهنده ممکن است
+        هنگام بالا آمدن تونل تایم‌اوت خورده باشد و خروجی مسدودشده
+        به‌اشتباه قبول شود."""
         deadline = time.time() + timeout_s
         provider_root = targets[0] if targets else ""
         strict_provider = provider_root in PROVIDER_ENDPOINTS.values()
+        # دلیل رد، برای تصمیم سریع run_attempt: ردِ مسدودِ جغرافیایی
+        # (ارائه‌دهنده خروجی را با 403/451 رد کرد) یعنی خروجی برای
+        # این ارائه‌دهنده مرده است و تکرار همان پروکسی فایده ندارد؛
+        # بی‌پاسخی کامل یعنی مسیر داده مرده است.
+        self._last_verify_geo_blocked = False
+        self._last_verify_any_response = False
+        provider_ok = False
         while time.time() < deadline:
             if self._stop_event.is_set():
                 return False
@@ -558,11 +582,22 @@ class TunnelManager:
                 got = _http_get(url, min(8, remain), proxy=proxy_url)
                 if not got:
                     continue
+                self._last_verify_any_response = True
                 if (strict_provider and url == provider_root
                         and got[0] in GEO_BLOCKED_CODES):
+                    self._last_verify_geo_blocked = True
                     return False
+                if url == provider_root:
+                    # ریشهٔ ارائه‌دهنده بدون رد جغرافیایی جواب داد:
+                    # این خروجی می‌تواند به ارائه‌دهنده برسد.
+                    provider_ok = True
                 if _status_from_response(*got):
-                    return True
+                    if (not strict_provider) or provider_ok:
+                        return True
+                    # مقصد عمومی جواب داد ولی ریشهٔ ارائه‌دهنده هنوز
+                    # هیچ جوابی نداده (احتمالاً پروبش هنگام بالا آمدن
+                    # تونل تایم‌اوت خورد) — دور بعد دوباره سراغش
+                    # می‌رویم، به‌جای قبول خروجیِ شاید مسدود.
                 if time.time() >= deadline:
                     break
             if time.time() < deadline:
@@ -761,6 +796,8 @@ class TunnelManager:
         # after a few slow verifications.
         max_slow = 10 if attempt["id"] == "psiphon" else MAX_SLOW_TRIES
         slow_tries = 0
+        dead_rounds = 0
+        fail_error = "timeout"
         while time.time() < deadline:
             if self._stop_event.is_set():
                 self._kill_proc()
@@ -780,6 +817,32 @@ class TunnelManager:
                             self.http_port = self._psiphon_http_port
                         self._save_recipe(attempt["id"])
                         return {"ok": True, "proc": proc, "attempt": attempt}
+                    # رد قطعی: خروجی برای این ارائه‌دهنده مسدود است
+                    # (403/451) یا مسیر داده کاملاً مرده است (در چند
+                    # دور پیاپی هیچ مقصدی هیچ پاسخی نداد) — تکرار
+                    # همان پروکسی خروجی را عوض نمی‌کند؛ نردبان باید
+                    # جلو برود، نه اینکه دورهای کند را بسوزاند.
+                    # (سایفون از سقف دور مرده مستثناست: دست‌دهی‌اش
+                    # کند است و پورتش وقتی باز می‌شود که فرزندش
+                    # آماده است.)
+                    if getattr(self, "_last_verify_geo_blocked",
+                               False):
+                        self._log(f"{attempt['label']}: provider "
+                                  "rejects this egress, trying "
+                                  "next option...")
+                        fail_error = "geo-blocked"
+                        break
+                    if not getattr(self, "_last_verify_any_response",
+                                   False):
+                        dead_rounds += 1
+                        if (dead_rounds >= MAX_DEAD_VERIFY_ROUNDS
+                                and attempt["id"] != "psiphon"):
+                            self._log(f"{attempt['label']}: no "
+                                      "traffic through this route, "
+                                      "trying next option...")
+                            break
+                    else:
+                        dead_rounds = 0
                     saw_port = False
                     slow_tries += 1
                     if slow_tries >= max_slow:
@@ -790,6 +853,7 @@ class TunnelManager:
                 self._kill_proc()
                 self._archive_identity()
                 self._rejecting = False
+                dead_rounds = 0
                 self._log(f"Retrying {attempt['label']} with a fresh "
                           "WARP key…")
                 proc2 = self._spawn_attempt(attempt, sni)
@@ -800,7 +864,7 @@ class TunnelManager:
                 self._kill_proc()
                 return {"ok": False, "error": "process exited"}
         self._kill_proc()
-        return {"ok": False, "error": "timeout"}
+        return {"ok": False, "error": fail_error}
 
     # -------------------------------------------------------------- مسیر
 
@@ -900,6 +964,14 @@ class TunnelManager:
             self.last_ip = info.get("ip")
             self.last_country = info.get("country")
         ladder = self.attempts()
+        # رزرو سایفون فقط وقتی بودجه از خود رزرو بزرگ‌تر است؛ با
+        # بودجهٔ کوچک‌تر، رفتار قبلی (سقف به‌ازای باقی‌مانده) می‌ماند.
+        reserve_total = (PSIPHON_RESERVE_S
+                       if (budget_s is not None
+                           and budget_s > PSIPHON_RESERVE_S
+                           and any(a["id"] == "psiphon"
+                                   for a in ladder))
+                       else 0)
         for idx, attempt in enumerate(ladder, start=1):
             if self._stop_event.is_set():
                 self.last_error = "cancelled"
@@ -917,8 +989,23 @@ class TunnelManager:
                     remain = deadline - time.monotonic()
                     if remain <= 0:
                         break
-                    attempt_timeout = min(ATTEMPT_TIMEOUT_S,
-                                          max(5, int(remain)))
+                    # رزرو سایفون: تا وقتی fallback زنجیره‌ای سایفون
+                    # جلوتر در نردبان است، تلاش‌های معمولی حق ندارند
+                    # سهم آن را بسوزانند؛ وگرنه نردبان (۱۷ اسلات
+                    # SNI) در بودجهٔ ۲۴۰ ثانیه‌ای هرگز به سایفون
+                    # نمی‌رسد (علت ریشه‌ای auto در ۲۰۲۶-۱۲-۰۹: ۴
+                    # اسلات اول ۲۴۵٫۹ ثانیه سوزاندند).
+                    reserve = (reserve_total
+                             if any(a["id"] == "psiphon"
+                                    for a in ladder[idx:])
+                             else 0)
+                    if remain <= reserve:
+                        # فقط رزرو مانده: تلاش معمولی را رد کن تا
+                        # نوبت سایفون برسد.
+                        break
+                    attempt_timeout = min(
+                        ATTEMPT_TIMEOUT_S,
+                        max(5, int(remain - reserve)))
                 else:
                     attempt_timeout = ATTEMPT_TIMEOUT_S
                 tag = f" ({sni})" if sni else ""
@@ -941,6 +1028,12 @@ class TunnelManager:
                         on_attempt(attempt["label"], idx, len(ladder))
                     except Exception:
                         pass
+                if result.get("error") == "geo-blocked":
+                    # خروجی این تلاش برای ارائه‌دهنده مسدود است؛
+                    # چرخش SNI همان تلاش، خروجیِ WARP را عوض
+                    # نمی‌کند (peer و هویت ثابت‌اند) — سراغ تلاش
+                    # بعدی با مسیر خروجی دیگر می‌رویم.
+                    break
             if connected:
                 return self._emit()
         if self._stop_event.is_set():

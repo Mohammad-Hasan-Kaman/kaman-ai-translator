@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.5] - 2026-12-09
+
+### Fixed
+
+- Auto connection mode (TUNNEL-AUTO) could never reach the Psiphon
+  fallback: the ladder burned its whole 240-second budget on the
+  first MASQUE attempts (20.2 + 86.9 + 86.4 + 52.5 s in the
+  2026-12-09 diagnosis) while the Psiphon egress — the only one
+  Google accepts for Gemini — sits 14th of 17 SNI slots. Three
+  changes: a deterministically rejected route now fails fast
+  instead of burning five slow verification rounds (provider
+  403/451 geo-block, or three verification rounds with zero
+  responses from any target); a geo-blocked egress no longer
+  rotates SNIs within the same attempt (the WARP egress does not
+  change with the SNI); and 60 seconds of any overall budget are
+  reserved for the chained-Psiphon fallback so the ladder always
+  reaches it.
+- Tunnel verification could accept a geo-blocked egress when the
+  provider probe timed out while the tunnel was still coming up
+  and a generic target then answered: with a strict provider,
+  verify now requires the provider root itself to answer once
+  without a geo-block before any generic target can pass it.
+
+### Tests
+
+- New regression tests for the auto-ladder fast-fail, geo-block
+  SNI skip, Psiphon budget reserve, and strict-provider
+  verification; fixed three stale tunnel-settings expectations
+  left behind by the 3.4.4 isolation option.
 ## [3.4.4] - 2026-12-09
 
 ### Fixed
