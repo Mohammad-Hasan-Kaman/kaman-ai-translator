@@ -5,6 +5,53 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.10] - 2026-12-10
+
+### Fixed
+
+- Cold tunnel startup took 320–480 s (single-save auto+psiphon:
+  320.5 s in PILL-TEARDOWN, 448 s and 480 s in earlier runs,
+  465.7 s in the OPS-25 setup) while Kemend brings the same chain
+  up in ~60 s. Root cause: the ladder always started from the top
+  — five WARP-only attempts that never answer on this network —
+  and only reached Psiphon last, even though `_save_recipe()` has
+  written the winning attempt to `recipe.json` on every success
+  since 3.4.0 and `_load_recipe()` was never called anywhere. Now
+  `attempts()` reads the recipe and moves that attempt to the front
+  of the ladder (no duplicates); no attempt is removed, so the full
+  ladder stays as fallback, and a missing/corrupt/unknown recipe —
+  or a Psiphon recipe while Psiphon is off in settings — leaves the
+  order unchanged. Expected cold startup when the recipe says
+  `psiphon`: ~60 s (the Psiphon attempt itself, same recipe Kemend
+  uses), instead of ~320–480 s burning the five dead WARP-only
+  attempts first.
+- TWO-STEP (run2h): the second save (psiphon=True) only landed in
+  the file while the ladder started by the first save (auto,
+  psiphon=False) kept running its BASE-only list — it never came
+  up in 603 s even though the aether child was alive. Root cause:
+  `apply_settings()` stored non-direct settings and returned
+  without touching the running ladder, which had built its attempt
+  list at start. Now a save that changes a ladder key (mode,
+  psiphon, region, isolation) while a ladder holds the lock in
+  another thread calls `request_stop()`, so the next refresh tick
+  builds a fresh ladder with the new settings; when no ladder is
+  running the save just lands, and when nothing changed the save
+  just lands too, so unrelated saves never disturb a running
+  ladder. The direct path (teardown, 3.4.8) is untouched.
+
+### Tests
+
+- New `TestRecipeFirstLadder` regression tests in
+  `test_tunnel_340.py`: Psiphon recipe moves first (full ladder
+  kept, no duplicates), a middle attempt moves first, an
+  already-first recipe keeps the order, unknown/missing/corrupt/
+  non-dict recipes keep the order, a Psiphon recipe is ignored
+  while Psiphon is off, and `ensure()` starts with the recipe
+  attempt. New `TestDirectTeardown` tests: a non-direct save that
+  flips Psiphon while the ladder holds the lock cancels it and the
+  next `ensure()` works with the fresh settings, while an unchanged
+  non-direct save does not cancel anything.
+
 ## [3.4.9] - 2026-12-10
 
 ### Fixed

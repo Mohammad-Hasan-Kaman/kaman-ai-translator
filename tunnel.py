@@ -661,16 +661,34 @@ class TunnelManager:
         می‌خواند؛ پس فرزند aether بعد از ذخیرهٔ direct تا ۳۲۰ ثانیه
         زنده ماند و pill روی «اتصال امن» ماند. حالا ذخیرهٔ direct
         فرزند را همان‌جا می‌کشد و pill را به «مستقیم» برمی‌گرداند.
-        حالت‌های دیگر فقط ذخیره می‌شوند؛ تیک بعدی refresh آن‌ها را
-        ارزیابی می‌کند. اگر نردبان ensure() در ترد دیگری در جریان
-        باشد، قفل گرفته نمی‌شود: تنظیمات همان‌جا ذخیره می‌شود و
-        request_stop() نردبان را لغو می‌کند تا تیک بعدی refresh
-        (که حالا mode=direct را می‌بیند) teardown را تمام کند.
-        برمی‌گرداند وضعیت تازه، یا None وقتی کاری برای انجام فوری
-        نیست."""
+        TWO-STEP (3.4.10, run2h): ذخیرهٔ دوم (psiphon=True) فقط در
+        فایل می‌نشست و نردبانِ در حال اجرا — که فهرست تلاش را در
+        شروعش ساخته بود — آن را نمی‌دید؛ نردبان BASE-تنها تا ۶۰۳
+        ثانیه بالا نیامد با اینکه فرزند aether زنده بود. حالا وقتی
+        یکی از کلیدهای مربوط به نردبان (mode، psiphon، region،
+        isolation) عوض شده و نردبان در ترد دیگری در جریان است،
+        request_stop() نردبان را لغو می‌کند تا تیک بعدی refresh با
+        تنظیمات تازه نردبان تازه بسازد؛ وقتی نردبانی در جریان نیست
+        فقط ذخیره می‌شود. وقتی چیزی عوض نشده فقط ذخیره می‌شود تا
+        ذخیره‌های بی‌ربط نردبان را نلغزانند. اگر نردبان ensure() در
+        ترد دیگری در جریان باشد، قفل گرفته نمی‌شود: تنظیمات همان‌جا
+        ذخیره می‌شود و request_stop() نردبان را لغو می‌کند تا تیک
+        بعدی refresh (که حالا mode=direct را می‌بیند) teardown را
+        تمام کند. برمی‌گرداند وضعیت تازه، یا None وقتی کاری برای
+        انجام فوری نیست."""
         settings = normalize_tunnel(tunnel_cfg)
+        old = self._settings or {}
+        changed = any(settings.get(key) != old.get(key)
+                      for key in ("mode", "psiphon", "region",
+                                  "isolation"))
         self._settings = settings
         if settings.get("mode") != "direct":
+            if not changed:
+                return None
+            if not self._lock.acquire(blocking=False):
+                self.request_stop()
+                return None
+            self._lock.release()
             return None
         self._forced = False
         if not self._lock.acquire(blocking=False):
@@ -709,8 +727,11 @@ class TunnelManager:
         try:
             with open(os.path.join(self.data_dir(), "recipe.json"),
                       encoding="utf-8") as fh:
-                return json.load(fh).get("attempt")
-        except (OSError, ValueError):
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                return None
+            return data.get("attempt")
+        except (OSError, ValueError, AttributeError):
             return None
 
     def _save_recipe(self, attempt_id):
@@ -724,9 +745,33 @@ class TunnelManager:
     # ------------------------------------------------------------- تلاش‌ها
 
     def attempts(self):
+        """نردبان تلاش‌ها، به ترتیب؛ تلاشِ موفقِ دفعهٔ قبل (رسپی)
+        اگر در نردبان باشد اول می‌آید.
+
+        3.4.10 (بالاآمدن سرد ۳۲۰–۴۸۰ ثانیه‌ای): نردبانِ سرد همیشه
+        از اول می‌رفت — ۵ تلاش WARP-تنها که روی این شبکه هیچ‌وقت
+        جواب نداده‌اند — و آخر به سایفون می‌رسید، در حالی که
+        `_save_recipe()` از 3.4.0 روی هر موفقیت رسپی را در
+        recipe.json می‌نوشت و هیچ‌جا خوانده نمی‌شد. حالا رسپی
+        خوانده می‌شود و همان تلاش به اول نردبان می‌رود (بدون
+        تکرار)؛ هیچ تلاشی حذف نمی‌شود — نردبان کامل به‌عنوان
+        fallback می‌ماند. رسپیِ نبود/خراب/خارج از نردبان ترتیب را
+        عوض نمی‌کند، و رسپیِ سایفون وقتی سایفون در تنظیمات خاموش
+        است نادیده گرفته می‌شود (تلاش‌های سایفون در نردبان نیستند).
+        """
         attempts = list(BASE_ATTEMPTS)
         if self._settings.get("psiphon", True):
             attempts.extend(PSIPHON_ATTEMPTS)
+        try:
+            recipe = self._load_recipe()
+        except Exception:
+            recipe = None
+        if recipe:
+            for i, attempt in enumerate(attempts):
+                if attempt["id"] == recipe:
+                    if i:
+                        attempts.insert(0, attempts.pop(i))
+                    break
         return attempts
 
     @staticmethod

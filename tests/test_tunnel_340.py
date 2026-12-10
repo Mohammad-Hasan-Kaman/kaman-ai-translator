@@ -886,6 +886,189 @@ class TestDirectTeardown(unittest.TestCase):
         self.assertIs(self.mgr.proc, self.child)
         self.assertIsNone(self.child.poll())
 
+    def test_apply_settings_non_direct_change_cancels_in_flight(self):
+        # TWO-STEP (3.4.10, run2h): ذخیرهٔ اول auto با psiphon=False
+        # نردبان BASE-تنها را استارت زد؛ ذخیرهٔ دوم (psiphon=True)
+        # فقط در فایل نشست و نردبان در حال اجرا آن را ندید — تا
+        # ۶۰۳ ثانیه بالا نیامد. حالا ذخیره‌ای که psiphon را عوض
+        # می‌کند و نردبان در ترد دیگری قفل را گرفته، باید نردبان را
+        # لغو کند تا ensure بعدی با تنظیمات تازه کار کند.
+        self._bring_tunnel_up()
+        self.mgr._settings = tunnel.normalize_tunnel(
+            dict(self.AUTO, psiphon=False))
+        acquired = threading.Event()
+        release = threading.Event()
+
+        def _hold_lock():
+            self.mgr._lock.acquire()
+            acquired.set()
+            release.wait(timeout=10)
+            self.mgr._lock.release()
+
+        holder = threading.Thread(target=_hold_lock, daemon=True)
+        holder.start()
+        self.assertTrue(acquired.wait(timeout=5))
+        try:
+            route = self.mgr.apply_settings(self.AUTO)
+        finally:
+            release.set()
+            holder.join(timeout=5)
+        self.assertIsNone(route)
+        self.assertTrue(self.mgr._settings["psiphon"])
+        self.assertTrue(self.mgr._stop_event.is_set())
+        # فرزند هنوز زنده است (قفل دست نردبان بود)؛ نردبان لغو شده
+        # و ensure بعدی باید با تنظیمات تازه (سایفون در نردبان)
+        # کار کند.
+        self.assertIsNone(self.child.poll())
+        self.assertIn("psiphon",
+                      [a["id"] for a in self.mgr.attempts()])
+        calls = []
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            calls.append(attempt["id"])
+            self.mgr.using_tunnel = True
+            self.mgr.http_port = 1835
+            self.mgr.protocol_label = attempt["label"]
+            return {"ok": True}
+
+        self.mgr.using_tunnel = False
+        self.mgr.http_port = 0
+        self.mgr.run_attempt = fake_run
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertTrue(route["using_tunnel"])
+        self.assertTrue(calls)
+        self.assertNotEqual(self.mgr.last_error, "cancelled")
+
+    def test_apply_settings_non_direct_unchanged_does_not_cancel(self):
+        # ذخیرهٔ بی‌ربط (هیچ کلید نردبانی عوض نشده) نباید نردبان
+        # در حال اجرا را بلغزاند — فقط ذخیره می‌شود.
+        self._bring_tunnel_up()
+        acquired = threading.Event()
+        release = threading.Event()
+
+        def _hold_lock():
+            self.mgr._lock.acquire()
+            acquired.set()
+            release.wait(timeout=10)
+            self.mgr._lock.release()
+
+        holder = threading.Thread(target=_hold_lock, daemon=True)
+        holder.start()
+        self.assertTrue(acquired.wait(timeout=5))
+        try:
+            route = self.mgr.apply_settings(self.AUTO)
+        finally:
+            release.set()
+            holder.join(timeout=5)
+        self.assertIsNone(route)
+        self.assertFalse(self.mgr._stop_event.is_set())
+        self.assertTrue(self.mgr.using_tunnel)
+        self.assertIsNone(self.child.poll())
+
+
+class TestRecipeFirstLadder(unittest.TestCase):
+    """3.4.10: بالاآمدن سرد ۳۲۰–۴۸۰ ثانیه‌ای — نردبان همیشه از اول
+    می‌رفت (۵ تلاش WARP-تنها که روی این شبکه جواب نداده‌اند) و آخر
+    به سایفون می‌رسید، در حالی که _save_recipe() از 3.4.0 روی هر
+    موفقیت رسپی را می‌نوشت و هیچ‌جا خوانده نمی‌شد. حالا تلاشِ موفقِ
+    دفعهٔ قبل اول می‌آید؛ نردبان کامل به‌عنوان fallback می‌ماند."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v3410_recipe_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_recipe(self, content):
+        path = os.path.join(self.mgr.data_dir(), "recipe.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            if isinstance(content, str):
+                fh.write(content)
+            else:
+                json.dump(content, fh)
+
+    def _ids(self):
+        return [a["id"] for a in self.mgr.attempts()]
+
+    def test_recipe_psiphon_moves_first(self):
+        self._write_recipe({"attempt": "psiphon", "at": 1234567890})
+        ids = self._ids()
+        self.assertEqual(ids[0], "psiphon")
+        self.assertEqual(sorted(ids), sorted(
+            ["masque-h2", "masque-h3", "wg", "gool", "mim",
+             "psiphon", "psiphon-only"]))
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_recipe_middle_attempt_moves_first(self):
+        self._write_recipe({"attempt": "wg", "at": 1234567890})
+        self.assertEqual(self._ids(), ["wg", "masque-h2", "masque-h3",
+                                       "gool", "mim", "psiphon",
+                                       "psiphon-only"])
+
+    def test_recipe_already_first_keeps_order(self):
+        self._write_recipe({"attempt": "masque-h2", "at": 1})
+        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
+                                       "gool", "mim", "psiphon",
+                                       "psiphon-only"])
+
+    def test_recipe_unknown_id_keeps_order(self):
+        self._write_recipe({"attempt": "no-such-attempt", "at": 1})
+        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
+                                       "gool", "mim", "psiphon",
+                                       "psiphon-only"])
+
+    def test_recipe_missing_keeps_order(self):
+        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
+                                       "gool", "mim", "psiphon",
+                                       "psiphon-only"])
+
+    def test_recipe_corrupt_keeps_order(self):
+        self._write_recipe("{not json")
+        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
+                                       "gool", "mim", "psiphon",
+                                       "psiphon-only"])
+
+    def test_recipe_non_dict_keeps_order(self):
+        self._write_recipe("[1, 2, 3]")
+        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
+                                       "gool", "mim", "psiphon",
+                                       "psiphon-only"])
+
+    def test_recipe_psiphon_ignored_when_psiphon_off(self):
+        self._write_recipe({"attempt": "psiphon", "at": 1})
+        self.mgr._settings = {"mode": "auto", "psiphon": False,
+                              "region": ""}
+        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
+                                       "gool", "mim"])
+
+    def test_ensure_uses_recipe_first(self):
+        self._write_recipe({"attempt": "psiphon", "at": 1})
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        calls = []
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            calls.append(attempt["id"])
+            self.mgr.using_tunnel = True
+            self.mgr.http_port = 1835
+            self.mgr.protocol_label = attempt["label"]
+            return {"ok": True}
+
+        self.mgr.run_attempt = fake_run
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertTrue(route["using_tunnel"])
+        self.assertEqual(calls[0], "psiphon")
+
 
 class TestProxyValidation(unittest.TestCase):
     def test_valid_proxy_urls(self):
