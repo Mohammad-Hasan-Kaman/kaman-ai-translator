@@ -1202,6 +1202,132 @@ class TestStalePsiphonReap(unittest.TestCase):
         self.assertLess(time.time() - started, 10)
 
 
+class TestFailureCooldown(unittest.TestCase):
+    """3.4.12 (OPS-14 روی 3.4.11): با fail-fast نردبان در ~۹ ثانیه
+    می‌مرد و تیکِ ۴۵ ثانیه‌ای پیش از نمونه‌برداری درایور نردبان تازه
+    ساخته بود، پس pill به‌جای حالتِ پایانی «در حال اتصال…» بود.
+    پس از شکستِ کاملِ نردبان، مانیتور دوره‌ای ۱۲۰ ثانیه مکث می‌کند و
+    pill روی «اتصال امن نشد» می‌ماند؛ تلاشِ صریحِ کاربر و ذخیرهٔ
+    تازهٔ تنظیمات از مکث رد می‌شوند و لغو، مکث نمی‌سازد."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v3412_cool_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
+        self.calls = []
+
+        def fake_run(attempt, timeout_s, sni, targets):
+            self.calls.append(attempt["id"])
+            return {"ok": False, "error": "timeout"}
+
+        self.mgr.run_attempt = fake_run
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _fail_once(self):
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertEqual(route["state"], "error")
+        self.assertIsNotNone(self.mgr._last_failure_at)
+
+    def _cfg(self):
+        return {"mode": "auto", "psiphon": True, "region": "",
+                "isolation": "auto"}
+
+    def test_refresh_holds_error_state_during_cooldown(self):
+        self._fail_once()
+        before = len(self.calls)
+        out = self.mgr.refresh(tunnel_cfg=self._cfg())
+        self.assertEqual(out["state"], "error")
+        self.assertEqual(len(self.calls), before)
+
+    def test_refresh_retries_after_cooldown_expires(self):
+        self._fail_once()
+        self.mgr._last_failure_at = (
+            time.monotonic() - tunnel.TUNNEL_FAILURE_COOLDOWN_S - 1)
+        before = len(self.calls)
+        out = self.mgr.refresh(tunnel_cfg=self._cfg())
+        self.assertEqual(out["state"], "error")
+        self.assertGreater(len(self.calls), before)
+
+    def test_settings_save_clears_cooldown(self):
+        self._fail_once()
+        self.mgr.apply_settings({"mode": "tunnel", "psiphon": True,
+                                 "region": "", "isolation": "auto"})
+        self.assertIsNone(self.mgr._last_failure_at)
+        before = len(self.calls)
+        self.mgr.refresh(tunnel_cfg=self._cfg())
+        self.assertGreater(len(self.calls), before)
+
+    def test_direct_ensure_bypasses_cooldown(self):
+        self._fail_once()
+        before = len(self.calls)
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            self.mgr.ensure(mode="tunnel", provider="gemini",
+                            force=True)
+        self.assertGreater(len(self.calls), before)
+
+    def test_cancelled_ensure_sets_no_cooldown(self):
+        def fake_cancel(attempt, timeout_s, sni, targets):
+            self.calls.append(attempt["id"])
+            self.mgr.request_stop()
+            return {"ok": False, "error": "cancelled"}
+
+        self.mgr.run_attempt = fake_cancel
+        with mock.patch.object(
+                tunnel.TunnelManager, "find_binary",
+                return_value=os.path.join(self.tmp, "aether.exe")):
+            route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertEqual(route["state"], "error")
+        self.assertIsNone(self.mgr._last_failure_at)
+
+
+class TestKeyPageTunnelProvider(unittest.TestCase):
+    """3.4.13 (OPS-13 روی 3.4.11): موتورِ لوکال (OpenAI روی
+    127.0.0.1:20128) باعث می‌شد ensure() با is_local بی‌صدا برگردد و
+    تونلِ صفحهٔ کلید هرگز بالا نیاید — دکمهٔ enable ترد را روشن
+    می‌کرد ولی هیچ aetherای اسپاون نمی‌شد و صفحه در ۶۰۰ ثانیه باز
+    نشد. صفحهٔ کلید راه‌دور است، پس برای موتور لوکال به Gemini
+    برمی‌گردیم تا تونل ساخته شود."""
+
+    def test_local_openai_falls_back_to_gemini(self):
+        self.assertEqual(
+            tunnel.key_page_tunnel_provider(
+                "openai", "http://127.0.0.1:20128/v1"),
+            ("gemini", ""))
+
+    def test_default_openai_ollama_falls_back_to_gemini(self):
+        self.assertEqual(
+            tunnel.key_page_tunnel_provider("openai", ""),
+            ("gemini", ""))
+
+    def test_localhost_anthropic_base_falls_back_to_gemini(self):
+        self.assertEqual(
+            tunnel.key_page_tunnel_provider(
+                "anthropic", "http://localhost:8080/v1"),
+            ("gemini", ""))
+
+    def test_remote_openai_unchanged(self):
+        self.assertEqual(
+            tunnel.key_page_tunnel_provider(
+                "openai", "https://api.openai.com/v1"),
+            ("openai", "https://api.openai.com/v1"))
+
+    def test_gemini_unchanged(self):
+        self.assertEqual(
+            tunnel.key_page_tunnel_provider("gemini", ""),
+            ("gemini", ""))
+
+
 class TestProxyValidation(unittest.TestCase):
     def test_valid_proxy_urls(self):
         for url in ("http://127.0.0.1:1835",

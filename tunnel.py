@@ -90,6 +90,17 @@ MAX_DEAD_VERIFY_ROUNDS = 3
 # برقرار نشد» رسید). ۲۴۰ ثانیه کمترین تغییر است.
 KEY_PAGE_TUNNEL_BUDGET_S = 240
 
+# مکثِ پس از شکستِ نردبان در مانیتور دوره‌ای (ثانیه): وقتی نردبان
+# کامل شکست خورد، تیک ۴۵ ثانیه‌ای تا این مدت نردبان تازه نمی‌سازد و
+# pill روی «اتصال امن نشد» می‌ماند (به‌جای چرخهٔ داغِ تلاشِ پیاپی و
+# چشمک‌زدن pill بین «در حال اتصال…» و «نشد»). تلاشِ صریحِ کاربر
+# (دکمهٔ تلاش دوباره، صفحهٔ کلید، ترجمه) از این مکث رد می‌شود — فقط
+# مانیتور دوره‌ای صبر می‌کند. (3.4.12، OPS-14 روی 3.4.11: با
+# fail-fast نردبان در ~۹ ثانیه می‌مرد و تیکِ بعدی پیش از نمونه‌برداری
+# درایور نردبان تازه ساخته بود، پس pill به‌جای حالتِ پایانی «در حال
+# اتصال…» بود.)
+TUNNEL_FAILURE_COOLDOWN_S = 120
+
 BLOCKED_COUNTRIES = ["IR"]
 
 TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": "",
@@ -251,6 +262,25 @@ def effective_base_url(cfg):
     return base_url
 
 
+def key_page_tunnel_provider(provider, base_url=""):
+    """ارائه‌دهندهٔ مؤثر برای تونلِ صفحهٔ دریافت کلید.
+
+    صفحهٔ کلید همیشه یک صفحهٔ راه‌دور است (aistudio، console، یا
+    نشانی سفارشی کاربر)؛ تونل باید ترافیک راه‌دور را ببرد. وقتی
+    موتورِ فعال یک سرور لوکال است (مثلاً OpenAI روی 127.0.0.1)،
+    ensure() با is_local بی‌صدا برمی‌گردد و هیچ تونلی بالا نمی‌آید
+    — پس OPS-13: دکمهٔ «روشن کردن اتصال امن» ترد را روشن می‌کند ولی
+    تونل هرگز بالا نمی‌آید و صفحه باز نمی‌شود. در این حالت به Gemini
+    (راه‌دور) برمی‌گردیم تا تونل ساخته و صحت‌سنجی شود؛ تونل
+    ارائه‌دهنده‌محور نیست و صفحهٔ کلید از همان اتصال باز می‌شود.
+    برای موتور راه‌دور، همان (provider, base_url) برمی‌گردد.
+    """
+    _endpoint, is_local = provider_endpoint(provider, base_url)
+    if is_local:
+        return "gemini", ""
+    return (provider or "gemini"), (base_url or "")
+
+
 def _status_from_response(status, body):
     """True وقتی پاسخ HTTP یعنی مسیر به مقصد می‌رسد و مسدود نیست."""
     if status is None:
@@ -344,6 +374,7 @@ class TunnelManager:
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._output_lines = []
+        self._last_failure_at = None
 
     def request_stop(self):
         """لغو نرم تلاشِ در جریان (از ترد UI): حلقهٔ تلاش بین
@@ -646,6 +677,7 @@ class TunnelManager:
         self.socks_port = 0
         self.protocol_label = None
         self.last_error = None
+        self._last_failure_at = None
         self._emit()
 
     def _teardown_locked(self):
@@ -664,6 +696,7 @@ class TunnelManager:
         self.last_error = None
         self.last_check = time.strftime("%H:%M:%S")
         self._forced = False
+        self._last_failure_at = None
         return self._emit()
 
     def apply_settings(self, tunnel_cfg):
@@ -696,6 +729,9 @@ class TunnelManager:
                       for key in ("mode", "psiphon", "region",
                                   "isolation"))
         self._settings = settings
+        # ذخیرهٔ تازهٔ کاربر یعنی قصد تازه — مکثِ پس از شکستِ قبلی
+        # دیگر معتبر نیست (3.4.12).
+        self._last_failure_at = None
         if settings.get("mode") != "direct":
             if not changed:
                 return None
@@ -1231,6 +1267,7 @@ class TunnelManager:
                 if result.get("ok"):
                     self._fetch_exit_ip()
                     self.last_check = time.strftime("%H:%M:%S")
+                    self._last_failure_at = None
                     self._emit()
                     self._log(f"Connected via {attempt['label']}")
                     connected = True
@@ -1263,6 +1300,7 @@ class TunnelManager:
             self.last_error = "cancelled"
         else:
             self.last_error = "tunnel-failed"
+            self._last_failure_at = time.monotonic()
         return self._emit({"state": "error"})
 
     def ensure_forced(self, provider="gemini", base_url="",
@@ -1331,6 +1369,16 @@ class TunnelManager:
                 self._emit()
             return self._emit()
         if not self.using_tunnel:
+            if (self._last_failure_at is not None
+                    and time.monotonic() - self._last_failure_at
+                    < TUNNEL_FAILURE_COOLDOWN_S):
+                # نردبان تازه شکست خورده: مانیتور دوره‌ای مکث می‌کند
+                # تا pill روی «اتصال امن نشد» بماند؛ تلاشِ صریحِ
+                # کاربر (صفحهٔ کلید، دکمهٔ تلاش دوباره، ترجمه) از
+                # ensure() مستقیم می‌رود و این مکث را نمی‌بیند
+                # (3.4.12، OPS-14 روی 3.4.11).
+                self.last_error = "tunnel-failed"
+                return self._emit({"state": "error"})
             return self.ensure(mode=mode, provider="gemini")
         if changed:
             ok = (self.http_port and self.verify_proxy(

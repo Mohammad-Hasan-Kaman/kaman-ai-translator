@@ -1,9 +1,41 @@
 # Changelog
 
+## 3.4.13 (2026-12-10)
+
+- OPS-13 (پروب 3.4.11): تونلِ صفحهٔ دریافت کلید برای موتورِ لوکال بالا نمی‌آمد — `ensure()` با `is_local` بی‌صدا برمی‌گشت و هیچ aetherای اسپاون نمی‌شد؛ صفحه در ۶۰۰ ثانیه باز نشد. تابع تازهٔ `key_page_tunnel_provider()` در `tunnel.py`: وقتی موتور لوکال است، تونلِ صفحهٔ کلید با Gemini (راه‌دور) ساخته و صحت‌سنجی می‌شود؛ صفحهٔ کلید همیشه راه‌دور است و تونل ارائه‌دهنده‌محور نیست. موتور راه‌دور بدون تغییر می‌ماند.
+- OPS-14 (پروب 3.4.11، از 3.4.12): پس از شکستِ کاملِ نردبان، مانیتور دوره‌ای ۱۲۰ ثانیه مکث می‌کند تا pill روی «اتصال امن نشد» بماند؛ تلاشِ صریحِ کاربر و ذخیرهٔ تازهٔ تنظیمات از مکث رد می‌شوند.
+
+
 All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.4.12] - 2026-12-10
+
+### Fixed
+
+- OPS-14 on the 3.4.11 probe failed on one assertion
+  (`pill_state_consistent`): the failure dialog itself worked and
+  the tunnel failed in 8.7 s (was 146.9 s), but the pill still
+  showed «در حال اتصال امن…» when sampled — the 45 s monitor tick
+  had already started a fresh ladder after the failure, so the
+  pill was mid-retry instead of in a terminal state. Root cause:
+  fail-fast (3.4.11) shortened the ladder from ~500 s to ~40 s,
+  turning the monitor's retry into a hot loop. Now the periodic
+  monitor waits 120 s after a full ladder failure before building
+  a new ladder, and the pill stays on «اتصال امن نشد» (retry
+  button visible) during the wait. Explicit user actions bypass
+  the wait: the retry button, the key page, translation, and any
+  fresh settings save. A cancelled ladder sets no wait.
+
+### Tests
+
+- New `TestFailureCooldown` regression tests in
+  `test_tunnel_340.py`: the monitor holds the error state during
+  the wait, retries after it expires, a settings save clears it,
+  a direct forced `ensure()` bypasses it, and a cancelled ladder
+  sets no wait.
 
 ## [3.4.11] - 2026-12-10
 

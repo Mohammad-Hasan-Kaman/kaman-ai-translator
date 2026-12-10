@@ -852,10 +852,15 @@ class _KeyPageTunnelWorker(QThread):
 
             def _ensure():
                 try:
+                    # صفحهٔ کلید راه‌دور است؛ اگر موتور لوکال باشد
+                    # تونل با Gemini (راه‌دور) ساخته می‌شود (3.4.13).
+                    kp_provider, kp_base = tunnel.key_page_tunnel_provider(
+                        self.cfg.get("provider", "gemini"),
+                        tunnel.effective_base_url(self.cfg))
                     manager.ensure(
                         mode=tunnel_cfg["mode"],
-                        provider=self.cfg.get("provider", "gemini"),
-                        base_url=tunnel.effective_base_url(self.cfg),
+                        provider=kp_provider,
+                        base_url=kp_base,
                         tunnel_cfg=tunnel_cfg, force=True,
                         budget_s=budget,
                         on_attempt=lambda label, i, n: self.progress.emit(
