@@ -160,6 +160,12 @@ LOCATION_MARKERS = (
     "not available in your", "geographic",
 )
 
+# پسوند مسیر باینری فرزند سایفونِ خودِ مترجم — هم کپیِ repo (dev) و هم
+# استخراجِ موقتِ PyInstaller (‏_MEI…\vendor\aether\pt\…‎) به همین پسوند
+# ختم می‌شوند؛ فرزندِ PattN/Kemend پوشهٔ خودش را دارد و این پسوند را
+# ندارد. برای تشخیص «مال ماست» در پاک‌سازی یتیم‌ها (3.4.11).
+PSIPHON_CHILD_SUFFIX = "vendor\\aether\\pt\\psiphon-tunnel-core.exe"
+
 
 def normalize_tunnel(stored):
     """تنظیمات تونل را از دادهٔ ذخیره‌شده کامل می‌کند (مهاجرت بی‌صدا).
@@ -564,7 +570,7 @@ class TunnelManager:
         env["NO_PROXY"] = "localhost,127.0.0.1"
         return env
 
-    def verify_proxy(self, proxy_url, timeout_s, targets):
+    def verify_proxy(self, proxy_url, timeout_s, targets, alive=None):
         """True وقتی ترافیک واقعی از پروکسی به یکی از مقصدها می‌رسد
         و آن مقصد، این خروجی را مسدود نکرده است. استثنا: اگر خودِ
         ارائه‌دهنده (targets[0]، وقتی ریشهٔ شناخته‌شده است) این خروجی
@@ -575,7 +581,9 @@ class TunnelManager:
         کافی نیست: ریشهٔ ارائه‌دهنده باید دست‌کم یک بار بدون رد
         جغرافیایی جواب داده باشد. وگرنه پروب ارائه‌دهنده ممکن است
         هنگام بالا آمدن تونل تایم‌اوت خورده باشد و خروجی مسدودشده
-        به‌اشتباه قبول شود."""
+        به‌اشتباه قبول شود. alive (وقتی داده شود) تابعی است که
+        False می‌دهد وقتی پروسس aether مرده است — verify دیگر ۱۵
+        ثانیهٔ کامل را با پروسس مرده نمی‌سوزاند (3.4.11)."""
         deadline = time.time() + timeout_s
         provider_root = targets[0] if targets else ""
         strict_provider = provider_root in PROVIDER_ENDPOINTS.values()
@@ -589,6 +597,12 @@ class TunnelManager:
         while time.time() < deadline:
             if self._stop_event.is_set():
                 return False
+            if alive is not None:
+                try:
+                    if not alive():
+                        return False
+                except Exception:
+                    pass
             for url in targets:
                 remain = max(1, int(deadline - time.time()))
                 got = _http_get(url, min(8, remain), proxy=proxy_url)
@@ -722,6 +736,99 @@ class TunnelManager:
                         proc.kill()
         except Exception:
             pass
+
+    def _list_psiphon_processes(self):
+        """همهٔ psiphon-tunnel-core.exeهای زنده را با pid، والد و مسیر
+        اجرایی برگردان (فقط win32؛ جاهای دیگر [] خالی). best-effort:
+        هر خطایی یعنی []."""
+        if sys.platform != "win32":
+            return []
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process "
+                 "-Filter \"Name='psiphon-tunnel-core.exe'\" | "
+                 "Select-Object ProcessId,ParentProcessId,"
+                 "ExecutablePath | ConvertTo-Csv -NoTypeInformation"],
+                capture_output=True, text=True, timeout=20)
+        except Exception:
+            return []
+        rows = []
+        try:
+            import csv
+            import io
+            for row in csv.DictReader(io.StringIO(res.stdout or "")):
+                try:
+                    pid = int(row.get("ProcessId") or 0)
+                    ppid = int(row.get("ParentProcessId") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if pid:
+                    rows.append({"pid": pid, "ppid": ppid,
+                                 "exe": row.get("ExecutablePath") or ""})
+        except Exception:
+            return []
+        return rows
+
+    def _parent_is_live_aether(self, ppid):
+        """True وقتی پروسس والد هنوز زنده است و aether.exe است — یعنی
+        فرزند سایفون صاحبِ زنده دارد و مال نوبتِ در جریان است، نه یتیم.
+        والدِ مرده یا غیر-aether یعنی یتیم."""
+        if not ppid:
+            return False
+        try:
+            res = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {ppid}", "/FO", "CSV",
+                 "/NH"],
+                capture_output=True, text=True, timeout=15)
+        except Exception:
+            return False
+        try:
+            import csv
+            import io
+            for row in csv.reader(io.StringIO(res.stdout or "")):
+                if len(row) >= 2 and row[1].strip() == str(ppid):
+                    return row[0].strip().lower() == "aether.exe"
+        except Exception:
+            return False
+        return False
+
+    def _reap_stale_psiphon(self):
+        r"""یتیم‌های psiphon-tunnel-core را که قفل datastore سایفون را
+        گرفته‌اند بکش؛ فقط پیش از تلاش سایفون صدا زده می‌شود.
+
+        3.4.11 (پروب 3.4.10، ۲۰۲۶-۱۲-۱۰): فرزند سایفونِ تلاشِ موفقِ
+        ۱۶:۰۴ (‏PID 1236‎، والد aether ‏24896‎) وقتی aether در پایان
+        ران کشته شد زنده ماند و قفل datastore در
+        ‏aether.toml-psiphon\‎‏ را ~۲٫۵ ساعت نگه داشت؛ هر تلاش سایفونِ
+        بعد با ‏tryDatastoreOpenDB timeout‎‏ مرد و aether با exit 1
+        بیرون رفت، نردبان به WARPهای geo-blocked افتاد و تونل هرگز
+        بالا نیامد — با اینکه رسپی‌اول (3.4.10) درست کار می‌کرد.
+        فقط باینری خودمان (پسوند ‏vendor\aether\pt\…‎) و فقط وقتی
+        والد aether زنده نیست؛ فرزند PattN/Kemend (پوشهٔ خودشان،
+        والد زنده) هرگز لمس نمی‌شود. best-effort؛ تعداد کشته‌شده
+        برگردانده می‌شود."""
+        if sys.platform != "win32":
+            return 0
+        killed = 0
+        for proc in self._list_psiphon_processes():
+            exe = (proc.get("exe") or "").replace("/", "\\").lower()
+            if not exe.endswith(PSIPHON_CHILD_SUFFIX):
+                continue
+            if self._parent_is_live_aether(proc.get("ppid") or 0):
+                continue
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(proc["pid"])],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=15)
+                killed += 1
+            except Exception:
+                continue
+        if killed:
+            self._log(f"Removed {killed} stale Psiphon helper(s) "
+                      "left by an earlier run…")
+        return killed
 
     def _load_recipe(self):
         try:
@@ -889,6 +996,10 @@ class TunnelManager:
         else:
             self._psiphon_socks_port = 0
             self._psiphon_http_port = 0
+        if attempt["id"] in ("psiphon", "psiphon-only"):
+            # یتیمِ رانِ قبل قفل datastore را گرفته باشد، این تلاش هم
+            # مثل پروب 3.4.10 با tryDatastoreOpenDB timeout می‌میرد.
+            self._reap_stale_psiphon()
         proc = self._spawn_attempt(attempt, sni)
         self.proc = proc
         current = proc
@@ -908,11 +1019,18 @@ class TunnelManager:
                 self._kill_proc()
                 return {"ok": False, "error": "cancelled"}
             time.sleep(1.5)
+            if current.poll() is not None:
+                # پروسس مرده (مثلاً سایفون با datastore timeout بیرون
+                # رفت): verify را روی پروسس مرده شروع نکن.
+                self._kill_proc()
+                return {"ok": False, "error": "process exited"}
             if not saw_port:
                 saw_port = self._port_open(verify_port)
                 if saw_port:
                     proxy = f"http://127.0.0.1:{verify_port}"
-                    if self.verify_proxy(proxy, VERIFY_TIMEOUT_S, targets):
+                    if self.verify_proxy(
+                            proxy, VERIFY_TIMEOUT_S, targets,
+                            alive=lambda: current.poll() is None):
                         self.using_tunnel = True
                         self.protocol_label = attempt["label"]
                         self.recipe_key = attempt["id"]
@@ -1120,7 +1238,14 @@ class TunnelManager:
                 if result.get("error") == "cancelled":
                     self.last_error = "cancelled"
                     return self._emit({"state": "error"})
-                self._log(f"{attempt['label']}{tag} did not work")
+                err_tail = ""
+                for ln in (self._output_lines or []):
+                    if "ERROR" in ln or ln.strip().startswith("Error:"):
+                        err_tail = ln.strip()[:160]
+                self._log(f"{attempt['label']}{tag} did not work"
+                          + (f" ({result.get('error')})"
+                             if result.get("error") else "")
+                          + (f" — {err_tail}" if err_tail else ""))
                 if on_attempt is not None:
                     try:
                         on_attempt(attempt["label"], idx, len(ladder))

@@ -5,6 +5,47 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.11] - 2026-12-10
+
+### Fixed
+
+- GUI probe of 3.4.10 (10 items: 5 pass, 4 fail, 1 blocked) never
+  brought the tunnel up, although recipe-first (3.4.10) worked:
+  every Psiphon attempt died at init with
+  `tryDatastoreOpenDB failed: timeout` and aether exited, so the
+  ladder fell through to the geo-blocked WARP attempts. Root cause:
+  the Psiphon child of the successful 16:04 run (PID 1236, parent
+  aether 24896) survived when its aether was killed at the end of
+  the run and held the Psiphon datastore lock in
+  `aether.toml-psiphon\` for ~2.5 hours; headless runs worked only
+  because they used the default data dir (a separate datastore).
+  Now `run_attempt()` reaps stale `psiphon-tunnel-core.exe`
+  orphans before spawning any Psiphon attempt — only our own
+  binary (`vendor\aether\pt\psiphon-tunnel-core.exe`, repo copy
+  and frozen `_MEI` extraction alike) and only when the parent is
+  not a live `aether.exe`, so PattN/Kemend children (own folders,
+  live parents) are never touched. Measured after killing the
+  orphan by hand: chained Psiphon comes up in ~15 s with a JP
+  exit (139.162.101.14), Gemini 404 (reachable, not geo-blocked),
+  Google 204.
+- `run_attempt()` also fails fast when the aether process dies:
+  it no longer spends the full 15 s verify budget probing a dead
+  process (`verify_proxy()` takes an `alive` check and returns
+  as soon as the process is gone), and a failed attempt now logs
+  its error plus aether's last error line instead of a bare
+  "did not work".
+
+### Tests
+
+- New `TestStalePsiphonReap` regression tests in
+  `test_tunnel_340.py`: only our binary with a dead (or
+  non-aether) parent is killed, a live-aether parent and a foreign
+  binary are spared, enumeration failure and non-Windows are
+  no-ops, `run_attempt()` reaps before a Psiphon attempt,
+  `verify_proxy()` stops without probing when the process is dead,
+  and `run_attempt()` returns "process exited" without verifying
+  when the process is already dead.
+
 ## [3.4.10] - 2026-12-10
 
 ### Fixed

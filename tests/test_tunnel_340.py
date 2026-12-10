@@ -599,7 +599,7 @@ class TestAutoLadderFastFail(unittest.TestCase):
         return proc
 
     def _mock_verify(self, calls, geo_blocked, any_response):
-        def fake_verify(proxy, timeout, targets):
+        def fake_verify(proxy, timeout, targets, alive=None):
             calls.append(1)
             self.mgr._last_verify_geo_blocked = geo_blocked
             self.mgr._last_verify_any_response = any_response
@@ -1070,6 +1070,138 @@ class TestRecipeFirstLadder(unittest.TestCase):
         self.assertEqual(calls[0], "psiphon")
 
 
+class TestStalePsiphonReap(unittest.TestCase):
+    """3.4.11 (پروب 3.4.10، ۲۰۲۶-۱۲-۱۰): فرزند سایفونِ یک رانِ قبلی
+    (‏PID 1236‎، والد مرده) قفل datastore را ~۲٫۵ ساعت نگه داشت و هر
+    تلاش سایفونِ بعد با tryDatastoreOpenDB timeout مرد. پیش از هر تلاش
+    سایفون، یتیم‌های خودمان (باینری خودمان + والدِ aether زنده نیست)
+    کشته می‌شوند؛ فرزند برنامهٔ دیگر هرگز لمس نمی‌شود."""
+
+    PS_CSV = ('"ProcessId","ParentProcessId","ExecutablePath"\r\n'
+              '"1236","24896","C:\\Users\\Nik\\AppData\\Local\\Temp\\'
+              '_MEI000069ac2\\vendor\\aether\\pt\\psiphon-tunnel-core.exe"\r\n'
+              '"2345","9999","C:\\Users\\Nik\\kaman-ai-translator\\vendor\\'
+              'aether\\pt\\psiphon-tunnel-core.exe"\r\n'
+              '"3456","7777","C:\\Tools\\PattN\\psiphon-tunnel-core.exe"\r\n'
+              '"4567","27504","C:\\Users\\Nik\\AppData\\Local\\Temp\\'
+              '_MEI000069ac2\\vendor\\aether\\pt\\psiphon-tunnel-core.exe"\r\n')
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v3411_reap_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, calls, tasklist_rows):
+        """subprocess.run را موک کن: powershell لیست را می‌دهد، tasklist
+        والد را می‌گوید، taskkill ثبت می‌شود."""
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            if argv[0] == "powershell":
+                return mock.Mock(stdout=self.PS_CSV, returncode=0)
+            if argv[0] == "tasklist":
+                pid = argv[2].split()[-1]
+                image = tasklist_rows.get(pid, "")
+                out = (f'"{image}","{pid}","Console","1","1,000 K"\r\n'
+                       if image else "INFO: No tasks are running.\r\n")
+                return mock.Mock(stdout=out, returncode=0)
+            return mock.Mock(stdout="", returncode=0)
+        return fake_run
+
+    def test_reap_kills_only_own_binary_with_dead_parent(self):
+        # 1236: باینری خودمان + والد مرده -> کشته می‌شود.
+        # 2345: باینری خودمان + والد زندهٔ غیر-aether -> کشته می‌شود.
+        # 3456: باینری برنامهٔ دیگر -> دست نمی‌خورد.
+        # 4567: باینری خودمان + والد aether زنده -> دست نمی‌خورد.
+        calls = []
+        tasklist_rows = {"24896": "", "9999": "explorer.exe",
+                         "7777": "", "27504": "aether.exe"}
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=self._run(calls,
+                                                        tasklist_rows)):
+            killed = self.mgr._reap_stale_psiphon()
+        taskkills = [c for c in calls if c[0] == "taskkill"]
+        self.assertEqual(killed, 2)
+        self.assertEqual(sorted(c[-1] for c in taskkills), ["1236", "2345"])
+
+    def test_reap_noop_when_no_psiphon_processes(self):
+        calls = []
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=self._run(calls, {})):
+            with mock.patch.object(
+                    tunnel.TunnelManager, "_list_psiphon_processes",
+                    return_value=[]):
+                killed = self.mgr._reap_stale_psiphon()
+        self.assertEqual(killed, 0)
+        self.assertFalse([c for c in calls if c[0] == "taskkill"])
+
+    def test_reap_ignores_enumeration_failure(self):
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=OSError("no powershell")):
+            killed = self.mgr._reap_stale_psiphon()
+        self.assertEqual(killed, 0)
+
+    def test_reap_is_noop_off_windows(self):
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(tunnel.subprocess, "run") as run_mock:
+            killed = self.mgr._reap_stale_psiphon()
+        self.assertEqual(killed, 0)
+        run_mock.assert_not_called()
+
+    def test_run_attempt_reaps_before_psiphon(self):
+        reaped = []
+        self.mgr._reap_stale_psiphon = lambda: reaped.append(1) or 0
+        self.mgr._spawn_attempt = lambda a, s=None: self._mock_spawn()
+        self.mgr._port_open = lambda port: True
+        self.mgr.verify_proxy = lambda *a, **k: False
+        self.mgr.run_attempt(tunnel.PSIPHON_ATTEMPTS[0], 5, None,
+                             ["https://example.com/"])
+        self.assertEqual(len(reaped), 1)
+
+    def _mock_spawn(self):
+        proc = mock.Mock()
+        proc.pid = 424242
+        proc.poll.return_value = None
+        return proc
+
+    def test_verify_stops_when_process_dies(self):
+        # پروسس وسط verify مرده: verify همان دور اول برمی‌گردد و هیچ
+        # مقصدی را پروب نمی‌کند.
+        fetched = []
+        with mock.patch.object(
+                tunnel, "_http_get",
+                side_effect=lambda *a, **k: fetched.append(1) or (204, "")):
+            ok = self.mgr.verify_proxy(
+                "http://127.0.0.1:1835", 15,
+                ["https://www.google.com/generate_204"],
+                alive=lambda: False)
+        self.assertFalse(ok)
+        self.assertEqual(fetched, [])
+
+    def test_run_attempt_fails_fast_when_proc_dies(self):
+        # پروسس پیش از verify مرده: «process exited» بدون هیچ verify.
+        proc = mock.Mock()
+        proc.pid = 424242
+        proc.poll.return_value = 1
+        self.mgr._spawn_attempt = lambda a, s=None: proc
+        self.mgr._port_open = lambda port: True
+        verified = []
+        self.mgr.verify_proxy = lambda *a, **k: verified.append(1) or True
+        started = time.time()
+        result = self.mgr.run_attempt(tunnel.BASE_ATTEMPTS[0], 120, None,
+                                      ["https://example.com/"])
+        self.assertEqual(result.get("error"), "process exited")
+        self.assertEqual(verified, [])
+        self.assertLess(time.time() - started, 10)
+
+
 class TestProxyValidation(unittest.TestCase):
     def test_valid_proxy_urls(self):
         for url in ("http://127.0.0.1:1835",
@@ -1214,8 +1346,9 @@ class TestFakeAetherIntegration(_FakeAetherCase):
         self.mgr._fetch_exit_ip = lambda: None
         real_verify = tunnel.TunnelManager.verify_proxy
         self.mgr.verify_proxy = (
-            lambda proxy, timeout, targets: real_verify(
-                self.mgr, proxy, timeout, [self.target_url]))
+            lambda proxy, timeout, targets, alive=None: real_verify(
+                self.mgr, proxy, timeout, [self.target_url],
+                alive=alive))
         route = self.mgr.ensure(mode="tunnel", provider="gemini")
         try:
             self.assertTrue(route["using_tunnel"], route)
@@ -1302,8 +1435,9 @@ class TestCoexistence(_FakeAetherCase):
         self.mgr._fetch_exit_ip = lambda: None
         real_verify = tunnel.TunnelManager.verify_proxy
         self.mgr.verify_proxy = (
-            lambda proxy, timeout, targets: real_verify(
-                self.mgr, proxy, timeout, [self.target_url]))
+            lambda proxy, timeout, targets, alive=None: real_verify(
+                self.mgr, proxy, timeout, [self.target_url],
+                alive=alive))
 
     def test_translator_ignores_kemend_range(self):
         # Even with Kemend's tunnel up on its range, the translator's
