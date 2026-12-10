@@ -89,13 +89,44 @@ class TestKeyPageProxy(unittest.TestCase):
         self.assertEqual(proxy, "")
         self.assertEqual(via, "none")
 
-    def test_key_page_proxy_anthropic_ignores_manual_gemini_proxy(self):
+    def test_key_page_proxy_manual_applies_to_anthropic(self):
+        # 3.4.7 (OPS-23): the manual address is the user's own local
+        # proxy and the key page opens in the browser, not in the
+        # translation engine — so it applies to every provider, not
+        # just Gemini. Replaces the old anthropic-ignores expectation.
         cfg = {"provider": "anthropic",
                "gemini_proxy": "http://127.0.0.1:9999"}
         proxy, via = tunnel.key_page_proxy(
             cfg, _FakeManager("http://127.0.0.1:1835"))
-        self.assertEqual(proxy, "http://127.0.0.1:1835")
-        self.assertEqual(via, "tunnel")
+        self.assertEqual(proxy, "http://127.0.0.1:9999")
+        self.assertEqual(via, "manual")
+
+    def test_key_page_proxy_ops23_openai_manual_no_tunnel(self):
+        # OPS-23 (run2d/run2e): provider openai with a manual
+        # gemini_proxy (http://127.0.0.1:18080) and the tunnel down
+        # used to return ("", "none") — the provider=="gemini" gate
+        # skipped the manual branch — so "Get key" started the
+        # tunnel worker ("connecting...") and Chrome never opened.
+        # The manual address must win and the tunnel must not be
+        # brought up (ensure is never called by key_page_proxy).
+        cfg = {"provider": "openai",
+               "gemini_proxy": "http://127.0.0.1:18080"}
+        manager = mock.Mock()
+        manager.http_proxy_url.return_value = ""
+        proxy, via = tunnel.key_page_proxy(cfg, manager)
+        self.assertEqual(proxy, "http://127.0.0.1:18080")
+        self.assertEqual(via, "manual")
+        manager.ensure.assert_not_called()
+        manager.ensure_forced.assert_not_called()
+
+    def test_key_page_proxy_bad_manual_openai(self):
+        # bad_manual is not Gemini-only either: a malformed manual
+        # address must be reported, not silently passed to the
+        # browser or swallowed by the tunnel fallback.
+        cfg = {"provider": "openai", "gemini_proxy": "not a proxy"}
+        proxy, via = tunnel.key_page_proxy(
+            cfg, _FakeManager("http://127.0.0.1:1835"))
+        self.assertEqual((proxy, via), ("", "bad_manual"))
 
     def test_key_page_proxy_does_not_bring_tunnel_up(self):
         # A down manager stays down: key_page_proxy never calls ensure.

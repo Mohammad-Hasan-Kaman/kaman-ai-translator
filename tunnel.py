@@ -1212,24 +1212,28 @@ def key_page_proxy(cfg, manager=None):
     """نشانی اتصال برای صفحهٔ دریافت کلید: (proxy_url, via).
 
     تقدم دقیقاً مثل موتورها (resolve_proxy): نشانی دستی کاربر اول
-    است (فیلد Gemini)، بعد تونلِ بالاست، وگرنه ('', 'none').
+    است، بعد تونلِ بالاست، وگرنه ('', 'none'). با این تفاوت که
+    نشانی دستی اینجا برای هر موتور اعمال می‌شود، نه فقط Gemini:
+    صفحهٔ کلید در مرورگر باز می‌شود (نه در موتور ترجمه) و نشانی
+    دستی، پراکسی محلی خود کاربر است — OPS-23: با موتور openai و
+    gemini_proxy دستی، این شاخه چون فقط gemini را می‌دید رد می‌شد،
+    تونل پایین بود و ('', 'none') برمی‌گشت، پس UI به‌جای باز کردن
+    مستقیم مرورگر ترد تونل را روشن می‌کرد.
     این تابع تونل را بالا نمی‌آورد؛ اگر تونل پایین است '' برمی‌گرداند
     و بالا آوردن با ترد جدا در لایهٔ UI انجام می‌شود.
     برمی‌گرداند: (str, str) — via در {"manual", "tunnel", "none",
     "bad_manual"} که آخری یعنی نشانی دستی کاربر بی‌معنی است.
     """
     manager = manager or TunnelManager.get()
-    provider = (cfg or {}).get("provider", "gemini")
-    # ۱) نشانی دستی کاربر (فقط Gemini) همیشه اول است — ولی اگر
+    # ۱) نشانی دستی کاربر (هر موتور) همیشه اول است — ولی اگر
     # بی‌معنی باشد، به‌جای فرستادن خام آن به مرورگر، «bad_manual»
     # برمی‌گردد تا UI خطا نشان بدهد (K13: مقدار خراب یعنی صفحهٔ
     # کلید بی‌صدا لود نمی‌شود).
-    if provider == "gemini":
-        manual = ((cfg or {}).get("gemini_proxy") or "").strip()
-        if manual:
-            if not is_valid_proxy_url(manual):
-                return "", "bad_manual"
-            return manual, "manual"
+    manual = ((cfg or {}).get("gemini_proxy") or "").strip()
+    if manual:
+        if not is_valid_proxy_url(manual):
+            return "", "bad_manual"
+        return manual, "manual"
     # ۲) تونلِ بالا (بدون بالا آوردن؛ پایین باشد '' می‌دهد).
     proxy = manager.http_proxy_url()
     if proxy:

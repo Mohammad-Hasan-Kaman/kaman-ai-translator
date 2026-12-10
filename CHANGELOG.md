@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.7] - 2026-12-10
+
+### Fixed
+
+- OPS-23 (run2d/run2e): with a manual proxy set and the engine on
+  OpenAI, clicking "Get key" started the tunnel worker ("connecting
+  to the secure connection") and Chrome never opened. `key_page_proxy`
+  only honoured the manual address for Gemini, so with provider
+  `openai` it returned `('', 'none')` and the UI fell through to the
+  tunnel. The manual address is the user's own local proxy and the
+  key page opens in the browser, not in the translation engine, so it
+  now applies to every provider: the key-page browser opens directly
+  with `--proxy-server=<manual proxy>` and the tunnel is never
+  started. Engine traffic routing (`resolve_proxy`,
+  `ensure_tunnel_forced`) is unchanged — the manual proxy stays
+  Gemini-only there.
+
+### Tests
+
+- New OPS-23 regression tests: OpenAI + manual proxy with the tunnel
+  down returns `manual` without bringing the tunnel up, the manual
+  address now wins for Anthropic too, and a malformed manual address
+  reports `bad_manual` for OpenAI as well.
+
 ## [3.4.6] - 2026-12-10
 
 ### Fixed
