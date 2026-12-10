@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.9] - 2026-12-10
+
+### Fixed
+
+- OPS-27 (run2g): typing an invalid custom key-page address
+  ("not a url", or non-local `http://…`) into the settings field
+  never showed "the key page address is not valid" — the browser
+  opened instead and the status said "the key page opened".
+  Root cause: `SettingsDialog._collect()` returned the typed
+  `key_url` only in the flat field while `profiles[openai].key_url`
+  kept the last saved (valid) value (shallow copy shared the
+  profiles dict), and `key_page_url_for()` prefers the profile slot,
+  so validation saw the stale saved URL while `launch_key_page`
+  received the flat typed garbage and opened Chrome with it. Now
+  `_collect()` deep-copies the profiles and syncs the active slot
+  from the freshly read fields (the same sync `save_config`
+  performs), so validation and launch see the typed address; and
+  `launch_key_page` refuses an invalid OpenAI custom URL itself
+  (defense in depth — no browser is ever opened with it). New
+  regression tests: `TestChromiumLaunch` launch-level refusal for
+  both invalid halves plus a valid-https control, and dialog-level
+  `_collect` / get-key-click tests proving the bad-URL message shows
+  with the tunnel already up and no launch happens.
+
 ## [3.4.8] - 2026-12-10
 
 ### Fixed

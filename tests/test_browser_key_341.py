@@ -355,6 +355,40 @@ class TestChromiumLaunch(unittest.TestCase):
         self.assertEqual((ok, reason), (False, "bad_proxy"))
         popen.assert_not_called()
 
+    def test_launch_openai_invalid_custom_url_never_opens_browser(self):
+        # OPS-27 (3.4.9): نشانی نامعتبر کاستوم ("not a url" یا http
+        # غیرلوکال) هرگز به مرورگر نمی‌رسد، حتی اگر صداکننده
+        # اعتبارسنجی نکرده باشد.
+        for bad in ("not a url", "http://example.com/keys"):
+            with mock.patch.object(
+                    ui, "detect_default_browser",
+                    return_value={"kind": "chrome",
+                                  "exe": "/usr/bin/google-chrome",
+                                  "prog_id": "ChromeHTML"}), \
+                    mock.patch.object(ui.subprocess, "Popen") as popen:
+                ok, reason = ui.launch_key_page(
+                    "openai", "http://127.0.0.1:1835", custom_url=bad)
+            self.assertEqual((ok, reason),
+                             (False, "key_page_url_missing"))
+            popen.assert_not_called()
+
+    def test_launch_openai_valid_custom_url_still_opens(self):
+        with mock.patch.object(
+                ui, "detect_default_browser",
+                return_value={"kind": "chrome",
+                              "exe": "/usr/bin/google-chrome",
+                              "prog_id": "ChromeHTML"}), \
+                mock.patch.object(ui, "tunnel_browser_profile_dir",
+                                  return_value="/tmp/prof"), \
+                mock.patch.object(ui.subprocess, "Popen") as popen:
+            ok, reason = ui.launch_key_page(
+                "openai", "http://127.0.0.1:1835",
+                custom_url="https://example.com/keys")
+        self.assertEqual((ok, reason), (True, "ok"))
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][-1],
+                         "https://example.com/keys")
+
 
 class TestKeyUrlValidation(unittest.TestCase):
     def test_custom_key_url_must_be_https(self):
@@ -767,6 +801,49 @@ class KeyPageUiTestCase(unittest.TestCase):
             dialog.btn_get_key.click()
             self.app.processEvents()
         self.assertFalse(os.path.exists(path))
+
+    def test_collect_sees_typed_key_url_not_saved_profile(self):
+        # OPS-27 (3.4.9, run2g): پروفایل ذخیره‌شده یک نشانی معتبر
+        # داشت و کاربر "not a url" (یا http غیرلوکال) تایپ کرده بود؛
+        # _collect قبلی key_url تایپ‌شده را فقط در فیلد تخت می‌گذاشت و
+        # key_page_url_for() نشانی کهنهٔ پروفایل را برمی‌گرداند، پس
+        # اعتبارسنجی رد می‌شد و مرورگر باز می‌شد.
+        for bad in ("not a url", "http://example.com/keys"):
+            dialog = self._dialog_for("openai", "https://example.com/keys")
+            dialog.txt_key_url.setText(bad)
+            self.app.processEvents()
+            collected = dialog._collect()
+            self.assertEqual(ui.key_page_url_for(collected), bad)
+            self.assertFalse(ui.is_valid_key_page_url(
+                ui.key_page_url_for(collected)))
+            self.assertEqual(
+                collected["profiles"]["openai"]["key_url"], bad)
+            # انصراف یعنی دور ریختن: cfg خود دیالوگ دست نخورده می‌ماند.
+            self.assertEqual(
+                dialog.cfg["profiles"]["openai"]["key_url"],
+                "https://example.com/keys")
+            dialog.close()
+            self.app.processEvents()
+
+    def test_get_key_click_invalid_url_shows_bad_url_no_launch(self):
+        # run2g: تونل از قبل بالا بود، پس proxy آماده بود و کلیک
+        # مستقیم به باز کردن مرورگر می‌رسید.
+        for bad in ("not a url", "http://example.com/keys"):
+            dialog = self._dialog_for("openai", "https://example.com/keys")
+            dialog.txt_key_url.setText(bad)
+            self.app.processEvents()
+            with mock.patch.object(
+                    tunnel, "key_page_proxy",
+                    return_value=("http://127.0.0.1:1835", "tunnel")), \
+                    mock.patch.object(ui, "launch_key_page",
+                                      return_value=(True, "ok")) as launch:
+                dialog.btn_get_key.click()
+                self.app.processEvents()
+            launch.assert_not_called()
+            self.assertEqual(dialog.lbl_status.text(),
+                             ui.S("get_key_bad_url"))
+            dialog.close()
+            self.app.processEvents()
 
 
 if __name__ == "__main__":

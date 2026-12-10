@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import copy
 import ctypes
 import threading
 import time
@@ -1052,6 +1053,12 @@ def launch_key_page(provider, proxy_url, custom_url=""):
     """
     if provider == "openai":
         url = (custom_url or "").strip()
+        # OPS-27 (3.4.9): دفاع دوم — نشانی نامعتبر کاستوم هرگز به
+        # مرورگر نمی‌رسد، حتی اگر صداکننده‌ای اعتبارسنجی نکرده باشد.
+        # _on_get_key_clicked این دلیل را به پیام get_key_bad_url
+        # ترجمه می‌کند.
+        if not is_valid_key_page_url(url):
+            return False, "key_page_url_missing"
     else:
         url = KEY_PAGE_URLS.get(provider, "")
     if not url:
@@ -2137,6 +2144,14 @@ class SettingsDialog(QDialog):
 
     def _collect(self):
         cfg = dict(self.cfg)
+        # OPS-27 (3.4.9): کپی سطحی، profiles را با self.cfg مشترک
+        # می‌گذاشت؛ key_url تایپ‌شده فقط در فیلد تخت می‌نشست و
+        # profiles[openai].key_url روی مقدار ذخیره‌شدهٔ قبلی می‌ماند.
+        # key_page_url_for() پروفایل را ترجیح می‌دهد، پس اعتبارسنجی
+        # نشانیِ کهنهٔ معتبر را می‌دید و مرورگر با نشانی تایپ‌شدهٔ
+        # نامعتبر باز می‌شد. پروفایل‌ها جدا کپی می‌شوند و در پایان با
+        # همان همگام‌سازی save_config، از روی فیلدهای تخت تازه می‌شوند.
+        cfg["profiles"] = copy.deepcopy(self.cfg.get("profiles") or {})
         cfg["provider"] = self.combo_provider.currentData()
         if cfg["provider"] == "anthropic":
             mode = self.combo_anthropic_base.currentData()
@@ -2167,6 +2182,13 @@ class SettingsDialog(QDialog):
         cfg["structure_auto"] = self.chk_struct_auto.isChecked()
         cfg["structure_ai"] = self.chk_struct_ai.isChecked()
         cfg["structure_editor"] = self.chk_struct_editor.isChecked()
+        # OPS-27 (3.4.9): مقدارهای تختِ تازه (از جمله key_url
+        # تایپ‌شده) را داخل پروفایل موتور فعال بنویس تا key_page_url_for
+        # و launch_key_page همان نشانی‌ای را ببینند که کاربر تایپ کرده،
+        # نه مقدار ذخیره‌شدهٔ قبلی را. (self.cfg دست نمی‌خورد: profiles
+        # در ابتدای _collect جدا کپی شد؛ save() هم بعداً همین همگام‌سازی
+        # را از راه save_config تکرار می‌کند.)
+        core._sync_active_profile(cfg)
         return cfg
 
     def test_connection(self):
