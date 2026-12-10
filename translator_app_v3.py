@@ -795,7 +795,10 @@ class _TunnelRefreshWorker(QThread):
                     base_url=tunnel.effective_base_url(self.cfg),
                     tunnel_cfg=tunnel_cfg, force=True)
             else:
-                manager.refresh()
+                # تنظیمات جاری را هم به refresh بده تا کپیِ مدیر
+                # همگام بماند (PILL-TEARDOWN 3.4.8: بدون این، تیک
+                # فقط mode کهنهٔ آخرین ensure را می‌دید).
+                manager.refresh(tunnel_cfg=self.cfg.get("tunnel"))
         except Exception:
             pass
 
@@ -2943,6 +2946,12 @@ class ModernTranslatorApp(QMainWindow):
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
+        # PILL-TEARDOWN (3.4.8, run2f): ذخیرهٔ direct باید همان‌جا
+        # تونل را تخریب کند — پیش از این هیچ مسیری از ذخیرهٔ تنظیمات
+        # به مدیر تونل نمی‌رسید و فرزند aether بعد از ذخیرهٔ direct
+        # ۳۲۰ ثانیه زنده ماند. apply_settings فرزند را می‌کشد و pill
+        # را همان‌جا به «مستقیم» برمی‌گرداند.
+        tunnel.TunnelManager.get().apply_settings(new_cfg.get("tunnel"))
         self.apply_theme()
         self.apply_output_direction()
         if new_cfg.get("ui_lang", "fa") != _UI_LANG:

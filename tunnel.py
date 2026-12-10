@@ -634,6 +634,54 @@ class TunnelManager:
         self.last_error = None
         self._emit()
 
+    def _teardown_locked(self):
+        """تونل را بکش و وضعیت را «مستقیم» کن؛ فقط وقتی قفل دست
+        ماست صدا زده می‌شود. برخلاف stop()، is_active=True می‌ماند
+        تا pill «مستقیم» نشان بدهد نه «در حال اتصال…»."""
+        if self.proc is not None:
+            self._kill_proc()
+        self.using_tunnel = False
+        self.protocol_label = None
+        self.exit_ip = None
+        self.exit_country = None
+        self.http_port = 0
+        self.socks_port = 0
+        self.is_active = True
+        self.last_error = None
+        self.last_check = time.strftime("%H:%M:%S")
+        self._forced = False
+        return self._emit()
+
+    def apply_settings(self, tunnel_cfg):
+        """تنظیمات تازهٔ تونل را اعمال کن (مسیر ذخیرهٔ تنظیمات).
+
+        PILL-TEARDOWN (3.4.8, run2f): ذخیرهٔ direct هیچ‌وقت به مدیر
+        تونل نمی‌رسید — نه stop() صدا زده می‌شد، نه ensure()، و
+        refresh() هم فقط کپیِ کهنهٔ _settings (mode=auto) را
+        می‌خواند؛ پس فرزند aether بعد از ذخیرهٔ direct تا ۳۲۰ ثانیه
+        زنده ماند و pill روی «اتصال امن» ماند. حالا ذخیرهٔ direct
+        فرزند را همان‌جا می‌کشد و pill را به «مستقیم» برمی‌گرداند.
+        حالت‌های دیگر فقط ذخیره می‌شوند؛ تیک بعدی refresh آن‌ها را
+        ارزیابی می‌کند. اگر نردبان ensure() در ترد دیگری در جریان
+        باشد، قفل گرفته نمی‌شود: تنظیمات همان‌جا ذخیره می‌شود و
+        request_stop() نردبان را لغو می‌کند تا تیک بعدی refresh
+        (که حالا mode=direct را می‌بیند) teardown را تمام کند.
+        برمی‌گرداند وضعیت تازه، یا None وقتی کاری برای انجام فوری
+        نیست."""
+        settings = normalize_tunnel(tunnel_cfg)
+        self._settings = settings
+        if settings.get("mode") != "direct":
+            return None
+        self._forced = False
+        if not self._lock.acquire(blocking=False):
+            self.request_stop()
+            return None
+        try:
+            self._log("Tunnel disabled by user (direct mode)")
+            return self._teardown_locked()
+        finally:
+            self._lock.release()
+
     def _kill_proc(self):
         proc = self.proc
         if proc is None:
@@ -912,15 +960,8 @@ class TunnelManager:
 
         # direct یعنی تونل کاملاً خاموش.
         if mode == "direct":
-            if self.proc is not None or self.using_tunnel:
-                self._kill_proc()
-            self.using_tunnel = False
-            self.protocol_label = None
-            self.is_active = True
-            self.last_error = None
-            self.last_check = time.strftime("%H:%M:%S")
             self._log("Tunnel disabled by user (direct mode)")
-            return self._emit()
+            return self._teardown_locked()
 
         # تونل از قبل بالاست و حالت عوض نشده: همان مسیر.
         if self.using_tunnel and self.http_port and not force:
@@ -1072,9 +1113,15 @@ class TunnelManager:
             self._forced = False
         return up
 
-    def refresh(self):
+    def refresh(self, tunnel_cfg=None):
         """ارزیابی دوبارهٔ مسیر (مانیتور دوره‌ای): شبکه عوض شده؟ تونل
-        هنوز لازم است؟ مسیر زنده است؟"""
+        هنوز لازم است؟ مسیر زنده است؟ tunnel_cfg (وقتی داده شود)
+        کپیِ تنظیمات مدیر را همگام می‌کند — وگرنه refresh فقط همان
+        mode کهنه‌ای را می‌دید که آخرین ensure() گذاشته بود (علت
+        ریشه‌ای PILL-TEARDOWN در 3.4.8: ذخیرهٔ direct هرگز به
+        _settings نمی‌رسید)."""
+        if tunnel_cfg is not None:
+            self._settings = normalize_tunnel(tunnel_cfg)
         if not self._lock.acquire(blocking=False):
             return None
         try:
@@ -1103,15 +1150,14 @@ class TunnelManager:
                  or mode == "tunnel" or self._forced)
         )
         if not needs_tunnel:
-            if self.proc is not None:
-                self._kill_proc()
-            if self.using_tunnel or changed or not was_active:
+            if self.proc is not None or self.using_tunnel:
+                return self._teardown_locked()
+            if changed or not was_active:
                 self.using_tunnel = False
                 self.protocol_label = None
                 self.exit_ip = None
                 self.exit_country = None
-                if self.proc is None:
-                    self.http_port = 0
+                self.http_port = 0
                 self._emit()
             return self._emit()
         if not self.using_tunnel:

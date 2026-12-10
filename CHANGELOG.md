@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.8] - 2026-12-10
+
+### Fixed
+
+- PILL-TEARDOWN (run2f): saving `direct` never tore the tunnel
+  down — the aether child stayed alive for 320 s after a confirmed
+  direct save and the pill stayed on "secure connection".
+  Root cause: no path from the settings save to the tunnel manager
+  existed. `SettingsDialog.save()` only wrote the config file,
+  `on_settings_saved()` never touched the manager, and the 45 s
+  refresh timer called `manager.refresh()` with no config, so
+  `_refresh_locked()` only ever read the manager's own stale
+  `_settings` (`mode=auto` from the last `ensure()`). Its
+  kill-the-child branch was never reached. Now
+  `TunnelManager.apply_settings()` is called from
+  `on_settings_saved()` and tears the child down immediately (pill
+  flips to "direct" on the same save); `refresh()` accepts the
+  current tunnel config so the periodic tick stays in sync too,
+  and if an `ensure()` ladder is in flight in another thread the
+  settings are still stored at once, the ladder is asked to stop,
+  and the next tick finishes the teardown. The teardown itself is
+  one shared `_teardown_locked()` used by the direct branches of
+  `ensure()` and `refresh()`.
+
+### Tests
+
+- New `TestDirectTeardown` regression tests in
+  `test_tunnel_340.py`: direct save kills a live child and flips
+  the state to `direct`, the refresh tick with a direct config
+  kills it too, a bare `refresh()` honours stored direct settings,
+  the in-flight-`ensure()` case stores the settings and finishes
+  on the next tick without blocking, and a non-direct save leaves
+  the tunnel up. `test_v3.py` window-title check now follows
+  `APP_VERSION` instead of the hardcoded `3.4.3`.
+
 ## [3.4.7] - 2026-12-10
 
 ### Fixed

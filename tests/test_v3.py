@@ -815,7 +815,7 @@ check("smoke back to gemini: key/model restored, hints correct",
 
 print("== K. UI: پنجره، فایل، نمایش ذخیره‌شده، بازبینی، نمای مبدأ ==")
 win = t3.ModernTranslatorApp()
-check("window title v3", "3.4.3" in win.windowTitle())
+check("window title v3", t3.APP_VERSION in win.windowTitle())
 
 win.doc = pymupdf.open(pdf1)
 win.current_file = pdf1

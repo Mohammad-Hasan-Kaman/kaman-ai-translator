@@ -757,6 +757,136 @@ class TestRefreshNoDeadlock(unittest.TestCase):
         self.assertEqual(route["error"], "tunnel-failed")
 
 
+class TestDirectTeardown(unittest.TestCase):
+    """3.4.8 PILL-TEARDOWN (run2f, 2026-12-10): saving direct never
+    reached the tunnel manager -- SettingsDialog.save() only wrote
+    the config file and on_settings_saved() never touched the
+    manager, while the 45 s refresh() only read the manager's own
+    stale _settings (mode=auto from the last ensure). The aether
+    child (pid 26376) survived a confirmed direct save for 320 s
+    and the pill stayed on 'secure connection'. Saving direct must
+    now kill the child and flip the pill to 'direct'."""
+
+    DIRECT = {"mode": "direct", "psiphon": False, "region": "",
+              "isolation": "auto"}
+    AUTO = {"mode": "auto", "psiphon": True, "region": "",
+            "isolation": "auto"}
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v348_teardown_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.child = None
+
+    def tearDown(self):
+        self.mgr.stop()
+        if self.child is not None and self.child.poll() is None:
+            self.child.terminate()
+            try:
+                self.child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _bring_tunnel_up(self):
+        """تونلِ بالا را شبیه‌سازی کن: یک فرزند واقعی (نه aether)
+        که مدیر مالکش است، با همان وضعیتی که ensure() بعد از
+        اتصال موفق می‌گذارد."""
+        self.child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"])
+        self.mgr.proc = self.child
+        self.mgr.using_tunnel = True
+        self.mgr.is_active = True
+        self.mgr.http_port = 1835
+        self.mgr.socks_port = 1832
+        self.mgr.protocol_label = "Psiphon in tunnel"
+        self.mgr._settings = dict(self.AUTO)
+
+    def _assert_child_dead(self):
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if self.child.poll() is not None:
+                return
+            time.sleep(0.1)
+        self.fail("aether child still alive after direct teardown")
+
+    def test_apply_settings_direct_kills_child_and_flips_state(self):
+        self._bring_tunnel_up()
+        route = self.mgr.apply_settings(self.DIRECT)
+        self.assertEqual(route["state"], "direct")
+        self.assertFalse(route["using_tunnel"])
+        self.assertIsNone(self.mgr.proc)
+        self.assertEqual(self.mgr.http_proxy_url(), "")
+        self._assert_child_dead()
+
+    def test_refresh_with_direct_cfg_kills_child(self):
+        # کمربند دوم: تیک دوره‌ای هم باید با کانفیگ تازه teardown
+        # کند، نه فقط با کپیِ کهنهٔ _settings.
+        self._bring_tunnel_up()
+        route = self.mgr.refresh(tunnel_cfg=self.DIRECT)
+        self.assertEqual(route["state"], "direct")
+        self.assertFalse(route["using_tunnel"])
+        self.assertIsNone(self.mgr.proc)
+        self.assertEqual(self.mgr._settings["mode"], "direct")
+        self._assert_child_dead()
+
+    def test_bare_refresh_honours_stored_direct_settings(self):
+        # وقتی تنظیمات direct ذخیره شده، refresh() بدون آرگومان هم
+        # باید teardown کند (در run2f دقیقاً همین ذخیره هرگز اتفاق
+        # نیفتاد، پس refresh تا ۳۲۰ ثانیه هیچ نکرد).
+        self._bring_tunnel_up()
+        self.mgr._settings = tunnel.normalize_tunnel(self.DIRECT)
+        route = self.mgr.refresh()
+        self.assertEqual(route["state"], "direct")
+        self.assertIsNone(self.mgr.proc)
+        self._assert_child_dead()
+
+    def test_apply_settings_direct_while_ensure_in_flight(self):
+        # نردبان ensure() در ترد دیگری قفل را گرفته: apply_settings
+        # نباید روی ترد UI قفل کند؛ تنظیمات ذخیره می‌شود، توقف
+        # خواسته می‌شود و تیک بعدی refresh teardown را تمام می‌کند.
+        # (قفل RLock است و در همان ترد دوباره گرفته می‌شود، پس
+        # نگه‌داشتنش باید از ترد دیگر باشد.)
+        self._bring_tunnel_up()
+        acquired = threading.Event()
+        release = threading.Event()
+
+        def _hold_lock():
+            self.mgr._lock.acquire()
+            acquired.set()
+            release.wait(timeout=10)
+            self.mgr._lock.release()
+
+        holder = threading.Thread(target=_hold_lock, daemon=True)
+        holder.start()
+        self.assertTrue(acquired.wait(timeout=5))
+        try:
+            route = self.mgr.apply_settings(self.DIRECT)
+        finally:
+            release.set()
+            holder.join(timeout=5)
+        self.assertIsNone(route)
+        self.assertEqual(self.mgr._settings["mode"], "direct")
+        self.assertTrue(self.mgr._stop_event.is_set())
+        # فرزند هنوز زنده است (قفل دست نردبان بود)؛ تیک بعدی
+        # باید بکشدش.
+        self.assertIsNone(self.child.poll())
+        route = self.mgr.refresh()
+        self.assertEqual(route["state"], "direct")
+        self.assertIsNone(self.mgr.proc)
+        self._assert_child_dead()
+
+    def test_apply_settings_non_direct_keeps_tunnel(self):
+        self._bring_tunnel_up()
+        route = self.mgr.apply_settings(self.AUTO)
+        self.assertIsNone(route)
+        self.assertTrue(self.mgr.using_tunnel)
+        self.assertIs(self.mgr.proc, self.child)
+        self.assertIsNone(self.child.poll())
+
+
 class TestProxyValidation(unittest.TestCase):
     def test_valid_proxy_urls(self):
         for url in ("http://127.0.0.1:1835",
