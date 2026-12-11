@@ -27,7 +27,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.4.16"
+APP_VERSION = "3.4.17"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -250,7 +250,8 @@ CONFIG_DEFAULTS = {
     "anthropic_base_mode": "default",      # default | custom — سرور Anthropic یا آدرس دلخواه
     "base_url": "http://localhost:11434/v1",
     "gemini_proxy": "",
-    "tunnel": {"mode": "auto", "psiphon": True, "region": ""},
+    "tunnel": {"mode": "auto", "psiphon": True, "region": "",
+               "local_tunnel": False},
     "gemini_endpoint_version": 1,
     "model": "gemini-3.8-flash",
     "direction": "en2fa",                 # en2fa | fa2en | en2ar | ar2en | fa2ar | ar2fa

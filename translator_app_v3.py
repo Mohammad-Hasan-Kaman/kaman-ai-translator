@@ -62,6 +62,7 @@ from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDe
 import pymupdf  # PyMuPDF (نام جدید؛ بدون هشدار قدیمی fitz)
 
 import kaman_core as core
+import local_router
 import tunnel
 from kaman_core import (
     APP_VERSION, DIRECTIONS, CONFIG_DEFAULTS,
@@ -343,6 +344,11 @@ STRINGS = {
         "tunnel_mode_tunnel": "همیشه امن",
         "tunnel_mode_direct": "همیشه مستقیم (خاموش)",
         "tunnel_psiphon": "استفاده از سایفون برای خروجی خارجی",
+        "tunnel_local": "تونل برای لوکال‌هاست",
+        "tunnel_local_hint": "وقتی روشن است، تونل حتی با موتور لوکال هم بالا می‌ماند و سرویس‌های لوکال (مثل 9Router) از همان تونل می‌گذرند؛ نشان هم «اتصال امن» می‌شود. پیش‌فرض خاموش است.",
+        "tunnel_local_router_missing": "9Router پیدا نشد؛ تونل بالا آمد ولی سرویس لوکال جابه‌جا نشد.",
+        "tunnel_local_router_switched": "سرویس لوکال به تونل وصل شد.",
+        "tunnel_local_router_direct": "سرویس لوکال به اتصال مستقیم برگشت.",
         "tunnel_psiphon_hint": "اگر خروجی معمول تونل برای ارائه‌دهنده مسدود باشد، از سایفون استفاده می‌شود تا آی‌پی یک کشور خارجی بگیرد.",
         "tunnel_region_label": "کشور خروجی سایفون (اختیاری):",
         "tunnel_region_ph": "مثلاً DE — خالی یعنی خودکار",
@@ -572,6 +578,11 @@ STRINGS = {
         "tunnel_mode_tunnel": "Always secure",
         "tunnel_mode_direct": "Always direct (off)",
         "tunnel_psiphon": "Use Psiphon for a foreign exit",
+        "tunnel_local": "Tunnel for localhost",
+        "tunnel_local_hint": "When on, the tunnel stays up even with a local engine, and local services (like 9Router) go through it; the pill shows a secure connection too. Off by default.",
+        "tunnel_local_router_missing": "9Router was not found; the tunnel is up but no local service was switched.",
+        "tunnel_local_router_switched": "Local service switched to the tunnel.",
+        "tunnel_local_router_direct": "Local service is back on a direct connection.",
         "tunnel_psiphon_hint": "If the tunnel's usual exit is blocked for the provider, Psiphon is used to get an exit IP from another country.",
         "tunnel_region_label": "Psiphon exit country (optional):",
         "tunnel_region_ph": "e.g. DE — blank means automatic",
@@ -811,6 +822,47 @@ class _TunnelRefreshWorker(QThread):
                     base_url=tunnel.effective_base_url(self.cfg))
         except Exception:
             pass
+
+
+def _local_router_disabled():
+    """True زیر test-runner (pytest/unittest) یا KAMAN_TEST_MODE=1 —
+    تا تست‌های UI سرویس واقعی 9Router را لمس نکنند (مهاجرت sidecar و
+    همگام‌سازی فقط در اجرای واقعی برنامه انجام می‌شود)."""
+    return (os.environ.get("KAMAN_TEST_MODE") == "1"
+            or "pytest" in sys.modules or "unittest" in sys.modules)
+
+
+class _LocalRouterWorker(QThread):
+    """9Router را در ترد جدا به وضعیت خواسته‌شده می‌رساند (توقف +
+    اجرای دوباره چند ثانیه طول می‌کشد؛ رابط کاربری قفل نشود).
+
+    mode: "sync" (با پروکسی/مستقیمِ داده‌شده همگام شود)، "startup"
+    (مهاجرت sidecar قبلی + شروع مستقیمِ 9Router).
+    """
+
+    done = pyqtSignal(dict)
+
+    def __init__(self, mode, proxy_url=None, current_proxy=None,
+                 parent=None):
+        super().__init__(parent)
+        self.mode = mode
+        self.proxy_url = proxy_url
+        self.current_proxy = current_proxy
+
+    def run(self):
+        try:
+            if self.mode == "startup":
+                res = local_router.migrate_sidecar()
+                if res.get("migrated"):
+                    res["router_started"] = local_router.start_router(None)
+                self.done.emit(res)
+            else:
+                res = local_router.sync_router(
+                    self.proxy_url, current_proxy=self.current_proxy)
+                self.done.emit(res)
+        except Exception as exc:
+            self.done.emit({"ok": False, "action": "error",
+                            "error": str(exc)})
 
 
 class _KeyPageTunnelWorker(QThread):
@@ -1472,6 +1524,18 @@ class SettingsDialog(QDialog):
         self.lbl_tunnel_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
         self._lay_conn.addWidget(self.lbl_tunnel_hint)
 
+        # 3.4.17: «تونل برای لوکال‌هاست» — گزینهٔ عمومی و اختیاری؛
+        # پیش‌فرض خاموش. با حالت direct تناقض دارد، پس با خاموش بودن
+        # تاگل اصلی غیرفعال می‌شود (_apply_tunnel_advanced_enabled).
+        self.chk_tunnel_local = QCheckBox(S("tunnel_local"))
+        self.chk_tunnel_local.setChecked(bool(tunnel_cfg["local_tunnel"]))
+        self._lay_conn.addWidget(self.chk_tunnel_local)
+        self.lbl_tunnel_local_hint = QLabel(S("tunnel_local_hint"))
+        self.lbl_tunnel_local_hint.setWordWrap(True)
+        self.lbl_tunnel_local_hint.setStyleSheet(
+            f"color: {hint_color}; font-size: 9pt;")
+        self._lay_conn.addWidget(self.lbl_tunnel_local_hint)
+
         # پیشرفته: حالت‌ها + سایفون + کشور خروجی + بازگردانی پیش‌فرض
         self.lbl_tunnel_adv = QLabel(S("tunnel_advanced"))
         self.lbl_tunnel_adv.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
@@ -2090,6 +2154,8 @@ class SettingsDialog(QDialog):
         on = self.chk_tunnel.isChecked()
         self.combo_tunnel_mode.setEnabled(on)
         self.chk_tunnel_psiphon.setEnabled(on)
+        self.chk_tunnel_local.setEnabled(on)
+        self.lbl_tunnel_local_hint.setEnabled(on)
         self.lbl_tunnel_psiphon_hint.setEnabled(on)
         self.lbl_tunnel_adv.setEnabled(on)
         self._on_tunnel_psiphon_changed(
@@ -2097,6 +2163,7 @@ class SettingsDialog(QDialog):
 
     def _on_tunnel_reset(self):
         self.chk_tunnel.setChecked(True)
+        self.chk_tunnel_local.setChecked(False)
         for i in range(self.combo_tunnel_mode.count()):
             if self.combo_tunnel_mode.itemData(i) == "auto":
                 self.combo_tunnel_mode.setCurrentIndex(i)
@@ -2166,6 +2233,7 @@ class SettingsDialog(QDialog):
             "mode": mode if self.chk_tunnel.isChecked() else "direct",
             "psiphon": bool(self.chk_tunnel_psiphon.isChecked()),
             "region": self.txt_tunnel_region.text().strip().upper()[:2],
+            "local_tunnel": bool(self.chk_tunnel_local.isChecked()),
         }
         if cfg["provider"] == "gemini":
             cfg["gemini_endpoint_version"] = 1
@@ -2473,6 +2541,32 @@ class ModernTranslatorApp(QMainWindow):
         self._tunnel_timer.timeout.connect(self._on_tunnel_refresh_tick)
         self._tunnel_timer.start()
 
+        # 3.4.17 («تونل برای لوکال‌هاست»): مهاجرت sidecar قبلی (اتر
+        # جدا + تسک) در ترد جدا؛ 9Router بعد از مهاجرت مستقیم شروع
+        # می‌شود و همگام‌سازی با تونل از راه _on_tunnel_status انجام
+        # می‌شود. _router_last_proxy یعنی پروکسی‌ای که ما آخرین بار
+        # 9Router را با آن اجرا کردیم (None = مستقیم، "unknown" =
+        # هنوز نمی‌دانیم).
+        self._router_last_proxy = "unknown"
+        self._local_router_worker = None
+        self._startup_router_worker = None
+        if not _local_router_disabled():
+            self._startup_router_worker = _LocalRouterWorker("startup")
+            self._startup_router_worker.done.connect(
+                self._on_startup_router_done)
+            # 3.4.17 رفع کرش: مرجع کارگر فقط وقتی رها می‌شود که
+            # سیگنال finished رسیده باشد — رها کردن در done (که از
+            # run فرستاده می‌شود) QThread را همان‌جا که هنوز در حال
+            # خروج است نابود می‌کرد و Qt با qFatal کرش می‌کرد
+            # («QThread: Destroyed while thread is still running»؛
+            # دو کرش 18:35 و 18:36 در 2026-12-11، هر دو با همین
+            # امضا در Qt6Core.dll).
+            self._startup_router_worker.finished.connect(
+                self._startup_router_worker.deleteLater)
+            self._startup_router_worker.finished.connect(
+                self._on_startup_router_finished)
+            self._startup_router_worker.start()
+
         # جهت چیدمان سراسری از زبان رابط پیروی می‌کند (فارسی → راست‌چین،
         # انگلیسی → چپ‌چین)؛ همهٔ دیالوگ‌ها، منوها و چیدمان‌های بدون جهتِ
         # صریح از همین‌جا ارث می‌برند.
@@ -2515,6 +2609,19 @@ class ModernTranslatorApp(QMainWindow):
         # مترجم همیشه نمونهٔ اتر خودش را مدیریت می‌کند و تونل برنامهٔ
         # دیگری را adopt نمی‌کند، پس اینجا فقط پروسس خودمان کشته می‌شود.
         self._tunnel_timer.stop()
+        # 3.4.17: اگر 9Router را با پروکسی تونل اجرا کرده‌ایم، پیش از
+        # کشتن تونل آن را مستقیم برگردان — وگرنه بعد از بستن برنامه
+        # روی پروکسیِ مرده می‌ماند و هر درخواستش خطا می‌دهد. بهترین
+        # تلاش، با سقف کوتاه؛ بستن معطل نمی‌ماند.
+        try:
+            last_router_proxy = getattr(self, "_router_last_proxy", None)
+            if last_router_proxy and last_router_proxy != "unknown":
+                local_router.sync_router(
+                    None, current_proxy=last_router_proxy,
+                    timeout_s=8)
+                self._router_last_proxy = None
+        except Exception:
+            pass
         if (self._tunnel_refresh_worker is not None
                 and self._tunnel_refresh_worker.isRunning()):
             # نردبان تا ~۸ ثانیه طول می‌کشد تا پرچم توقف را ببیند
@@ -2579,6 +2686,87 @@ class ModernTranslatorApp(QMainWindow):
         self.lbl_tunnel.setToolTip(tip)
         self.lbl_tunnel_dot.setToolTip(tip)
         self._tunnel_pill.setToolTip(tip)
+        self._maybe_sync_local_router(status)
+
+    def _on_startup_router_done(self, res):
+        # بعد از مهاجرت، 9Router مستقیم است (اگر مهاجرت شده باشد،
+        # مستقیم شروع شده؛ اگر نه، مستقیم فرض می‌شود — sidecar نیست
+        # که پروکسی بدهد).
+        # توجه: مرجع کارگر اینجا رها نمی‌شود — رها کردن در done
+        # (پیش از finished) همان کرش QThread در 3.4.17 بود؛ رها
+        # کردن فقط در _on_startup_router_finished انجام می‌شود.
+        self._router_last_proxy = None
+        if res.get("migrated"):
+            self.lbl_status.setText(S("tunnel_local_router_direct"))
+
+    def _on_startup_router_finished(self):
+        # ترد واقعاً تمام شده — حالا رها کردن مرجع امن است.
+        if self.sender() is self._startup_router_worker:
+            self._startup_router_worker = None
+
+    def _maybe_sync_local_router(self, status):
+        """9Router را با وضعیت تونل همگام کن — فقط وقتی چیزی عوض شده
+        است (مقایسه با _router_last_proxy) تا تیک‌های مانیتور 9Router
+        را بی‌دلیل از نو اجرا نکنند.
+
+        - گزینه خاموش → مستقیم (فقط وقتی ما آن را با پروکسی اجرا
+          کرده‌ایم).
+        - گزینه روشن + تونل بالا → پروکسیِ فعلی تونل.
+        - گزینه روشن + تونل پایین/در حال بررسی/خطا → دست نمی‌زنیم؛
+          9Router روی پروکسیِ مرده خطای واضح می‌دهد، نه اینکه بی‌صدا
+          به مستقیم برگردد.
+        """
+        if _local_router_disabled():
+            return
+        if (self._local_router_worker is not None
+                and self._local_router_worker.isRunning()):
+            return
+        tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
+        if not tunnel_cfg.get("local_tunnel"):
+            if self._router_last_proxy in (None, "unknown"):
+                return
+            desired = None
+        else:
+            if not status.get("using_tunnel") or not status.get("port"):
+                return
+            desired = f"http://127.0.0.1:{status['port']}"
+        if desired == self._router_last_proxy:
+            return
+        worker = _LocalRouterWorker(
+            "sync", proxy_url=desired,
+            current_proxy=self._router_last_proxy)
+        worker.done.connect(
+            lambda res, d=desired: self._on_local_router_done(res, d))
+        # رفع کرش 3.4.17 (مثل کارگر startup): رها کردن مرجع فقط
+        # در finished، نه در done — وگرنه QThread همان‌جا که هنوز
+        # در حال خروج است نابود می‌شود.
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(self._on_local_router_finished)
+        self._local_router_worker = worker
+        worker.start()
+
+    def _on_local_router_done(self, res, desired):
+        # مرجع کارگر اینجا رها نمی‌شود (رفع کرش 3.4.17) — رها کردن
+        # فقط در _on_local_router_finished انجام می‌شود.
+        if not res.get("ok"):
+            if res.get("error") == "router-missing":
+                self.lbl_status.setText(S("tunnel_local_router_missing"))
+            return
+        if res.get("action") in ("relaunched", "started"):
+            # وضعیت تازه را فقط وقتی ثبت می‌کنیم که 9Router واقعاً با
+            # آن اجرا شده باشد؛ skipped یعنی هنوز همان قبلی است.
+            self._router_last_proxy = desired
+            self.lbl_status.setText(
+                S("tunnel_local_router_switched")
+                if desired
+                else S("tunnel_local_router_direct"))
+
+    def _on_local_router_finished(self):
+        # ترد واقعاً تمام شده — حالا رها کردن مرجع امن است. بررسی
+        # هویت لازم است: ممکن است تا رسیدن finished یک کارگر تازه
+        # ساخته شده باشد و نباید مرجع آن را پاک کنیم.
+        if self.sender() is self._local_router_worker:
+            self._local_router_worker = None
 
     def _on_tunnel_refresh_tick(self):
         if (self._tunnel_refresh_worker is not None

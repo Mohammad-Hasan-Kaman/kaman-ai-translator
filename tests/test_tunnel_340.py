@@ -130,15 +130,17 @@ def _install_fake_aether(tmpdir):
 class TestNormalizeTunnel(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(tunnel.normalize_tunnel(None),
-                         {"mode": "auto", "psiphon": True, "region": ""})
+                         {"mode": "auto", "psiphon": True, "region": "",
+                          "local_tunnel": False})
         self.assertEqual(tunnel.normalize_tunnel({}),
-                         {"mode": "auto", "psiphon": True, "region": ""})
+                         {"mode": "auto", "psiphon": True, "region": "",
+                          "local_tunnel": False})
 
     def test_stored_values_kept(self):
         got = tunnel.normalize_tunnel(
             {"mode": "tunnel", "psiphon": False, "region": "de"})
         self.assertEqual(got, {"mode": "tunnel", "psiphon": False,
-                               "region": "DE"})
+                               "region": "DE", "local_tunnel": False})
 
     def test_invalid_mode_falls_back_to_auto(self):
         got = tunnel.normalize_tunnel({"mode": "warp-only"})
@@ -267,7 +269,8 @@ class TestConfigMigration(unittest.TestCase):
         core.save_config(cfg)
         restored = core.load_config()
         self.assertEqual(restored["tunnel"],
-                         {"mode": "tunnel", "psiphon": True, "region": "DE"})
+                         {"mode": "tunnel", "psiphon": True, "region": "DE",
+                          "local_tunnel": False})
 
     def test_invalid_stored_mode_migrates_to_auto(self):
         cfg = dict(core.CONFIG_DEFAULTS)
@@ -2007,6 +2010,203 @@ class TestCleanShutdown3415(unittest.TestCase):
                     child.kill()
         self.assertTrue(ok)
         self.assertIsNotNone(child.poll())
+
+
+class TestLocalTunnel3417(unittest.TestCase):
+    """3.4.17 «تونل برای لوکال‌هاست»: گزینهٔ عمومی و اختیاری برای
+    لوکال‌هاست؛ پیش‌فرض خاموش."""
+    LOCAL_BASE = "http://localhost:20128/v1"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v3417_local_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+        self.cfg_on = {"mode": "auto", "psiphon": True, "region": "",
+                       "local_tunnel": True}
+        self.cfg_off = {"mode": "auto", "psiphon": True, "region": "",
+                        "local_tunnel": False}
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _fake_run_ok(self, port=1844):
+        def fake_run(attempt, timeout_s, sni, targets):
+            self.mgr.using_tunnel = True
+            self.mgr.http_port = port
+            self.mgr.protocol_label = attempt["label"]
+            return {"ok": True}
+        return fake_run
+
+    def _mock_binary(self):
+        return mock.patch.object(
+            tunnel.TunnelManager, "find_binary",
+            return_value=os.path.join(self.tmp, "aether.exe"))
+
+    def test_normalize_local_tunnel_default_off(self):
+        self.assertFalse(
+            tunnel.normalize_tunnel(None)["local_tunnel"])
+        self.assertFalse(
+            tunnel.normalize_tunnel({})["local_tunnel"])
+        self.assertTrue(
+            tunnel.normalize_tunnel({"local_tunnel": True})[
+                "local_tunnel"])
+        # غیربولی نادیده گرفته می‌شود.
+        self.assertFalse(
+            tunnel.normalize_tunnel({"local_tunnel": "yes"})[
+                "local_tunnel"])
+
+    def test_local_engine_off_stays_direct(self):
+        with mock.patch.object(
+                tunnel.TunnelManager, "run_attempt",
+                side_effect=AssertionError("must not spawn")):
+            route = self.mgr.ensure(
+                mode="auto", provider="openai", base_url=self.LOCAL_BASE,
+                tunnel_cfg=self.cfg_off)
+        self.assertFalse(route["using_tunnel"])
+        self.assertEqual(route["state"], "direct")
+        self.assertIsNone(self.mgr.proc)
+
+    def test_local_engine_on_uses_tunnel(self):
+        self.mgr.run_attempt = self._fake_run_ok()
+        with self._mock_binary():
+            route = self.mgr.ensure(
+                mode="auto", provider="openai", base_url=self.LOCAL_BASE,
+                tunnel_cfg=self.cfg_on)
+        self.assertTrue(route["using_tunnel"])
+        self.assertEqual(route["state"], "tunnel")
+        self.assertEqual(self.mgr.http_port, 1844)
+
+    def test_local_engine_on_direct_mode_wins(self):
+        with mock.patch.object(
+                tunnel.TunnelManager, "run_attempt",
+                side_effect=AssertionError("must not spawn")):
+            route = self.mgr.ensure(
+                mode="direct", provider="openai",
+                base_url=self.LOCAL_BASE, tunnel_cfg=self.cfg_on)
+        self.assertFalse(route["using_tunnel"])
+        self.assertEqual(route["state"], "direct")
+
+    def test_local_engine_on_keeps_existing_tunnel(self):
+        self.mgr.using_tunnel = True
+        self.mgr.http_port = 1844
+        self.mgr.is_active = True
+        self.mgr._set_route("gemini", "", "auto")
+        with mock.patch.object(
+                tunnel.TunnelManager, "run_attempt",
+                side_effect=AssertionError("must not rebuild")):
+            route = self.mgr.ensure(
+                mode="auto", provider="openai", base_url=self.LOCAL_BASE,
+                tunnel_cfg=self.cfg_on)
+        self.assertTrue(route["using_tunnel"])
+        self.assertEqual(route["state"], "tunnel")
+
+    def test_local_engine_off_tears_down_existing_tunnel(self):
+        self.mgr.using_tunnel = True
+        self.mgr.http_port = 1844
+        self.mgr.is_active = True
+        self.mgr._set_route("gemini", "", "auto")
+        route = self.mgr.ensure(
+            mode="auto", provider="openai", base_url=self.LOCAL_BASE,
+            tunnel_cfg=self.cfg_off)
+        self.assertFalse(route["using_tunnel"])
+        self.assertEqual(route["state"], "direct")
+
+    def test_pinned_http_port(self):
+        self.mgr._settings = dict(self.cfg_on)
+        self.assertEqual(self.mgr._pinned_http_port(), 1844)
+        self.mgr._settings = dict(self.cfg_off)
+        self.assertEqual(self.mgr._pinned_http_port(), 0)
+        # پورت ثابت گرفته شده باشد → پین نیست.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", 1844))
+        except OSError:
+            # پورت از قبل گرفته شده: پین هم نیست.
+            self.mgr._settings = dict(self.cfg_on)
+            self.assertEqual(self.mgr._pinned_http_port(), 0)
+            return
+        try:
+            sock.listen(1)
+            self.mgr._settings = dict(self.cfg_on)
+            self.assertEqual(self.mgr._pinned_http_port(), 0)
+        finally:
+            sock.close()
+
+    def test_run_attempt_pins_http_port(self):
+        self.mgr._settings = dict(self.cfg_on)
+        self.mgr.bin_path = os.path.join(self.tmp, "aether.exe")
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.stdout = None
+        self.mgr._spawn_attempt = lambda a, s=None: (
+            setattr(self.mgr, "proc", proc),
+            setattr(self.mgr, "_last_aether_pid", 1234),
+            proc)[-1]
+        self.mgr._port_open = lambda port: True
+        self.mgr.verify_proxy = lambda *a, **k: True
+        attempt = {"id": "psiphon",
+                   "args": ["--masque", "--h2", "--psiphon"],
+                   "label": "Psiphon in tunnel", "masque": True}
+        result = self.mgr.run_attempt(attempt, 30, None, ["https://x/"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.mgr.http_port, 1844)
+        self.assertEqual(self.mgr._psiphon_http_port, 1844)
+        self.assertNotEqual(self.mgr.socks_port, 1844)
+        self.assertNotEqual(self.mgr._psiphon_socks_port, 1844)
+
+    def test_resolve_proxy_local_on(self):
+        self.mgr.run_attempt = self._fake_run_ok()
+        cfg = {"provider": "openai", "base_url": self.LOCAL_BASE,
+               "tunnel": dict(self.cfg_on)}
+        with self._mock_binary():
+            proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        # موتورِ خود برنامه مستقیم به localhost وصل می‌شود…
+        self.assertEqual(proxy, "")
+        # …ولی pill «اتصال امن» است چون ترافیک بالادستیِ سرویس لوکال
+        # از تونل می‌رود.
+        self.assertTrue(route["using_tunnel"])
+        self.assertEqual(route["state"], "tunnel")
+
+    def test_resolve_proxy_local_off(self):
+        cfg = {"provider": "openai", "base_url": self.LOCAL_BASE,
+               "tunnel": dict(self.cfg_off)}
+        with mock.patch.object(
+                tunnel.TunnelManager, "run_attempt",
+                side_effect=AssertionError("must not spawn")):
+            proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        self.assertEqual(proxy, "")
+        self.assertFalse(route["using_tunnel"])
+        self.assertEqual(route["state"], "direct")
+
+    def test_refresh_keeps_local_tunnel(self):
+        # کشور US است تا needs_tunnel فقط از شاخهٔ «مسیر لوکال +
+        # گزینه روشن» بیاید، نه از IR بودن.
+        self.mgr.detect_ip = lambda: {"ip": "8.8.8.8", "country": "US"}
+        self.mgr.verify_proxy = lambda *a, **k: True
+        self.mgr._fetch_exit_ip = lambda: None
+        self.mgr.using_tunnel = True
+        self.mgr.http_port = 1844
+        self.mgr.is_active = True
+        self.mgr._set_route("openai", self.LOCAL_BASE, "auto")
+        route = self.mgr.refresh(
+            tunnel_cfg=dict(self.cfg_on), provider="openai",
+            base_url=self.LOCAL_BASE)
+        self.assertTrue(route["using_tunnel"])
+        self.assertEqual(route["state"], "tunnel")
+
+    def test_refresh_tears_down_when_off(self):
+        self.mgr.detect_ip = lambda: {"ip": "8.8.8.8", "country": "US"}
+        self.mgr.using_tunnel = True
+        self.mgr.http_port = 1844
+        self.mgr.is_active = True
+        self.mgr._set_route("openai", self.LOCAL_BASE, "auto")
+        route = self.mgr.refresh(
+            tunnel_cfg=dict(self.cfg_off), provider="openai",
+            base_url=self.LOCAL_BASE)
+        self.assertFalse(route["using_tunnel"])
+        self.assertEqual(route["state"], "direct")
 
 
 if __name__ == "__main__":

@@ -227,6 +227,196 @@ class TunnelUiTestCase(unittest.TestCase):
         self.assertIn("#a39e93" if dark else "#64748b",
                       self.window.lbl_tunnel.styleSheet())
 
+    # ------------------------------------------- 3.4.17 local tunnel
+
+    def test_local_defaults_off(self):
+        # 3.4.17: «تونل برای لوکال‌هاست» گزینهٔ عمومی و اختیاری است؛
+        # پیش‌فرض خاموش.
+        dialog = self._dialog()
+        self.assertFalse(dialog.chk_tunnel_local.isChecked())
+        self.assertEqual(dialog.chk_tunnel_local.text(),
+                         "تونل برای لوکال‌هاست")
+        self.assertFalse(dialog._collect()["tunnel"]["local_tunnel"])
+        self.assertFalse(
+            core.CONFIG_DEFAULTS["tunnel"]["local_tunnel"])
+
+    def test_local_collected_when_checked(self):
+        dialog = self._dialog()
+        dialog.chk_tunnel_local.setChecked(True)
+        self.assertTrue(dialog._collect()["tunnel"]["local_tunnel"])
+
+    def test_local_disabled_when_tunnel_off(self):
+        dialog = self._dialog()
+        dialog.chk_tunnel.setChecked(False)
+        self.app.processEvents()
+        self.assertFalse(dialog.chk_tunnel_local.isEnabled())
+
+    def test_local_reset_clears(self):
+        dialog = self._dialog()
+        dialog.chk_tunnel_local.setChecked(True)
+        dialog.btn_tunnel_reset.click()
+        self.app.processEvents()
+        self.assertFalse(dialog.chk_tunnel_local.isChecked())
+        self.assertFalse(dialog._collect()["tunnel"]["local_tunnel"])
+
+    def test_local_loads_stored(self):
+        cfg = dict(core.CONFIG_DEFAULTS)
+        cfg["tunnel"] = {"mode": "auto", "psiphon": True, "region": "",
+                         "local_tunnel": True}
+        dialog = self._dialog(cfg)
+        self.assertTrue(dialog.chk_tunnel_local.isChecked())
+        self.assertTrue(dialog._collect()["tunnel"]["local_tunnel"])
+
+    def test_local_sync_starts_router_worker(self):
+        # همگام‌سازی 9Router فقط وقتی کارگر ساخته می‌شود که وضعیت
+        # عوض شده باشد؛ زیر test-runner کارگر واقعی ساخته نمی‌شود،
+        # پس _LocalRouterWorker موک می‌شود و گارد دور زده می‌شود.
+        self.window._router_last_proxy = None
+        self.window.cfg["tunnel"] = {"mode": "auto", "psiphon": True,
+                                     "region": "",
+                                     "local_tunnel": True}
+        with mock.patch.object(ui, "_local_router_disabled",
+                               return_value=False), \
+                mock.patch.object(ui, "_LocalRouterWorker") as worker_cls:
+            worker = worker_cls.return_value
+            self.window._on_tunnel_status(
+                {"state": "tunnel", "using_tunnel": True,
+                 "port": 1844})
+            worker_cls.assert_called_once()
+            args, kwargs = worker_cls.call_args
+            self.assertEqual(args[0], "sync")
+            self.assertEqual(kwargs["proxy_url"],
+                             "http://127.0.0.1:1844")
+            self.assertIsNone(kwargs["current_proxy"])
+            worker.start.assert_called_once()
+
+    def test_local_sync_skips_when_tunnel_down(self):
+        self.window._router_last_proxy = None
+        self.window.cfg["tunnel"] = {"mode": "auto", "psiphon": True,
+                                     "region": "",
+                                     "local_tunnel": True}
+        with mock.patch.object(ui, "_local_router_disabled",
+                               return_value=False), \
+                mock.patch.object(ui, "_LocalRouterWorker") as worker_cls:
+            # تونل پایین/خطا → 9Router دست نمی‌خورد (خطای واضح، نه
+            # برگشت بی‌صدا به مستقیم).
+            self.window._on_tunnel_status(
+                {"state": "error", "error": "tunnel-failed"})
+            worker_cls.assert_not_called()
+
+    def test_local_sync_off_returns_router_direct(self):
+        self.window._router_last_proxy = "http://127.0.0.1:1844"
+        self.window.cfg["tunnel"] = {"mode": "auto", "psiphon": True,
+                                     "region": "",
+                                     "local_tunnel": False}
+        with mock.patch.object(ui, "_local_router_disabled",
+                               return_value=False), \
+                mock.patch.object(ui, "_LocalRouterWorker") as worker_cls:
+            self.window._on_tunnel_status({"state": "direct"})
+            worker_cls.assert_called_once()
+            args, kwargs = worker_cls.call_args
+            self.assertIsNone(kwargs["proxy_url"])
+
+
+class LocalRouterWorkerLifecycleTestCase(unittest.TestCase):
+    """رگرسیون کرش 3.4.17: «QThread: Destroyed while thread is still
+    running» — مرجع کارگر _LocalRouterWorker فقط در finished رها
+    می‌شود، نه در done (done از run فرستاده می‌شود و ترد هنوز در
+    حال خروج است)."""
+
+    @classmethod
+    def setUpClass(cls):
+        global _app
+        if _app is None:
+            _app = QApplication(sys.argv)
+        cls.app = _app
+
+    def setUp(self):
+        self.cfg = dict(core.CONFIG_DEFAULTS)
+        self.window = ui.ModernTranslatorApp()
+        self.window.show()
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.window.close()
+        self.app.processEvents()
+
+    def test_done_keeps_startup_worker_reference(self):
+        worker = mock.MagicMock()
+        self.window._startup_router_worker = worker
+        self.window._on_startup_router_done({"ok": True,
+                                             "migrated": True})
+        self.assertIs(self.window._startup_router_worker, worker)
+
+    def test_done_keeps_sync_worker_reference(self):
+        worker = mock.MagicMock()
+        self.window._local_router_worker = worker
+        self.window._on_local_router_done(
+            {"ok": True, "action": "relaunched"},
+            "http://127.0.0.1:1844")
+        self.assertIs(self.window._local_router_worker, worker)
+        self.assertEqual(self.window._router_last_proxy,
+                         "http://127.0.0.1:1844")
+
+    def test_finished_clears_only_its_own_worker(self):
+        worker = mock.MagicMock()
+        other = mock.MagicMock()
+        self.window._local_router_worker = worker
+        with mock.patch.object(self.window, "sender",
+                               return_value=other):
+            self.window._on_local_router_finished()
+        self.assertIs(self.window._local_router_worker, worker)
+        with mock.patch.object(self.window, "sender",
+                               return_value=worker):
+            self.window._on_local_router_finished()
+        self.assertIsNone(self.window._local_router_worker)
+
+    def test_finished_clears_startup_worker(self):
+        worker = mock.MagicMock()
+        self.window._startup_router_worker = worker
+        with mock.patch.object(self.window, "sender",
+                               return_value=worker):
+            self.window._on_startup_router_finished()
+        self.assertIsNone(self.window._startup_router_worker)
+
+    def test_real_worker_lifecycle_no_crash(self):
+        # کارگر واقعی با sync_router موک‌شده (فوری برمی‌گردد)؛
+        # چرخه دقیق برنامه: done → ثبت وضعیت، finished →
+        # deleteLater + رها کردن مرجع. ۲۵ چرخه پیاپی بدون کرش.
+        import time
+
+        holder = {"worker": None, "done": 0}
+
+        def on_done(res):
+            holder["done"] += 1
+
+        def on_finished():
+            if holder["worker"] is not None and \
+                    not holder["worker"].isRunning():
+                holder["worker"] = None
+
+        with mock.patch.object(ui.local_router, "sync_router",
+                               return_value={"ok": True,
+                                             "action":
+                                             "skipped-not-running"}):
+            for _ in range(25):
+                worker = ui._LocalRouterWorker(
+                    "sync", proxy_url=None, current_proxy=None)
+                worker.done.connect(on_done)
+                worker.finished.connect(worker.deleteLater)
+                worker.finished.connect(on_finished)
+                holder["worker"] = worker
+                worker.start()
+                deadline = time.monotonic() + 10
+                while not worker.isFinished() and \
+                        time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.005)
+                self.assertTrue(worker.isFinished())
+                self.app.processEvents()
+        self.assertEqual(holder["done"], 25)
+        self.assertIsNone(holder["worker"])
+
 
 if __name__ == "__main__":
     unittest.main()

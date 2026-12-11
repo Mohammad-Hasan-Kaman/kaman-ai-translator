@@ -62,6 +62,15 @@ APP_DATA_FOLDER = "Kaman AI Translator"
 PORT_BASE = 1832
 PORT_SCAN_COUNT = 13
 
+# پورت ثابت پروکسی HTTP تونل وقتی «تونل برای لوکال‌هاست» روشن است
+# (3.4.17): سرویس لوکال با همین نشانیِ ثابت به تونل وصل می‌شود؛ وقتی
+# تونل از نو ساخته می‌شود (تغییر IP، مانیتور)، همان پورت دوباره گرفته
+# می‌شود تا سرویس لوکال لازم نباشد دوباره راه‌اندازی شود. آخرین پورت
+# بازهٔ مترجم است تا با پورت‌های SOCKS/سایفونِ نردبان که از اول بازه
+# برداشته می‌شوند تداخل نکند. اگر گرفته شده باشد، نردبان با پورت آزاد
+# ادامه می‌دهد و لایهٔ UI سرویس لوکال را به نشانی تازه وصل می‌کند.
+LOCAL_HTTP_PORT = PORT_BASE + PORT_SCAN_COUNT - 1  # 1844
+
 # بودجهٔ هر صحت‌سنجی سرتاسری و تعداد تلاش‌های کند هر مسیر (برگرفته از
 # اندازه‌گیری کمند: مسیر سالم در همان تلاش اول در ~۱–۴ ثانیه verify
 # می‌شود؛ مسیر خراب کل بودجه را می‌سوزاند).
@@ -103,7 +112,12 @@ TUNNEL_FAILURE_COOLDOWN_S = 120
 
 BLOCKED_COUNTRIES = ["IR"]
 
-TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": ""}
+TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": "",
+                     "local_tunnel": False}
+# 3.4.17 («تونل برای لوکال‌هاست»): وقتی روشن است، تونل حتی با موتور
+# لوکال هم بالا می‌ماند تا سرویس‌های لوکال (9Router روی localhost)
+# از آن بگذرند؛ پیش‌فرض خاموش — تونلِ لوکال هرگز خودبه‌خود روشن
+# نمی‌شود. حالت direct همیشه بر این گزینه می‌چربد (تونل کاملاً خاموش).
 # 3.4.16 (ایراد ۶، جایگزین ایراد ۴): بخش «جداسازی» کامل حذف شد —
 # کلید isolation دیگر نه در پیش‌فرض‌هاست، نه در UI؛ مقدار ذخیره‌شدهٔ
 # قدیمی در normalize_tunnel نادیده گرفته می‌شود. پروسس تونل همیشه از
@@ -196,6 +210,8 @@ def normalize_tunnel(stored):
             out["psiphon"] = stored["psiphon"]
         if isinstance(stored.get("region"), str):
             out["region"] = stored["region"].strip().upper()[:2]
+        if isinstance(stored.get("local_tunnel"), bool):
+            out["local_tunnel"] = stored["local_tunnel"]
         # 3.4.16 (ایراد ۶): کلید قدیمیِ isolation نادیده گرفته می‌شود —
         # بخش جداسازی از تنظیمات حذف شد؛ نه خوانده می‌شود، نه برگردانده
         # می‌شود.
@@ -1198,22 +1214,48 @@ class TunnelManager:
         except OSError:
             pass
 
+    def _pinned_http_port(self):
+        """پورت ثابت پروکسی HTTP وقتی «تونل برای لوکال‌هاست» روشن است؛
+        ۰ یعنی پین نیست (پورت از بازه آزاد برداشته می‌شود). اگر پورت
+        ثابت گرفته شده باشد (aether کهنه از اجرای قبلی)، ۰ برمی‌گردد تا
+        نردبان با پورت آزاد ادامه بدهد و لایهٔ UI سرویس لوکال را به
+        نشانی تازه وصل کند."""
+        if not self._settings.get("local_tunnel"):
+            return 0
+        if self._port_in_use(LOCAL_HTTP_PORT):
+            return 0
+        return LOCAL_HTTP_PORT
+
     def run_attempt(self, attempt, timeout_s, sni, targets):
         if not self.bin_path:
             self.bin_path = self.find_binary()
         if not self.bin_path:
             return {"ok": False, "error": "aether-missing"}
-        self.socks_port = self.free_port()
-        self.http_port = self.free_port(exclude={self.socks_port})
+        # 3.4.17: وقتی «تونل برای لوکال‌هاست» روشن است، پروکسی HTTP
+        # روی پورت ثابت می‌نشیند تا سرویس لوکال با یک نشانیِ پایدار به
+        # تونل وصل شود: برای تلاش‌های معمولی همان پورتِ اصلی، برای
+        # سایفون پورتِ HTTP سایفون (که موقع موفقیت http_port می‌شود)؛
+        # بقیهٔ پورت‌ها از بازهٔ آزاد برداشته می‌شوند.
+        pinned = self._pinned_http_port()
+        reserved = {pinned} if pinned else set()
+        self.socks_port = self.free_port(exclude=reserved)
+        if pinned:
+            self.http_port = pinned
+        else:
+            self.http_port = self.free_port(
+                exclude={self.socks_port} | reserved)
         if attempt["id"] == "psiphon":
             # The chained Psiphon egress gets its own ports (see
             # build_args); the verify below waits on the Psiphon HTTP
             # port, not the main WARP port.
             self._psiphon_socks_port = self.free_port(
-                exclude={self.socks_port, self.http_port})
-            self._psiphon_http_port = self.free_port(
-                exclude={self.socks_port, self.http_port,
-                         self._psiphon_socks_port})
+                exclude={self.socks_port, self.http_port} | reserved)
+            if pinned:
+                self._psiphon_http_port = pinned
+            else:
+                self._psiphon_http_port = self.free_port(
+                    exclude={self.socks_port, self.http_port,
+                             self._psiphon_socks_port} | reserved)
         else:
             self._psiphon_socks_port = 0
             self._psiphon_http_port = 0
@@ -1353,6 +1395,15 @@ class TunnelManager:
         targets = [endpoint,
                    "https://www.google.com/generate_204",
                    "https://cloudflare.com/cdn-cgi/trace"]
+        # 3.4.17 («تونل برای لوکال‌هاست»): با موتور لوکال و این گزینهٔ
+        # روشن، تونلِ خود برنامه بالا می‌ماند تا سرویس لوکال از آن
+        # بگذرد. ریشهٔ لوکال از راه پروکسیِ راه‌دور قابل سنجش نیست
+        # (127.0.0.1 از خروجی تونل به خود کاربر برنمی‌گردد)؛ پس
+        # صحت‌سنجی فقط با مقصدهای عمومی انجام می‌شود.
+        local_tunnel = bool(is_local
+                            and self._settings.get("local_tunnel"))
+        if local_tunnel:
+            targets = targets[1:]
 
         # direct یعنی تونل کاملاً خاموش.
         if mode == "direct":
@@ -1381,9 +1432,15 @@ class TunnelManager:
                 self._set_route(provider, base_url, mode)
                 self.last_check = time.strftime("%H:%M:%S")
                 return self._emit()
-            if is_local:
+            if is_local and not local_tunnel:
                 self._set_route(provider, base_url, mode)
                 return self._teardown_locked()
+            if is_local:
+                # «تونل برای لوکال‌هاست»: همان تونلِ بالا برای موتور
+                # لوکال هم می‌ماند.
+                self._set_route(provider, base_url, mode)
+                self.last_check = time.strftime("%H:%M:%S")
+                return self._emit()
             info = self.detect_ip()
             if info is not None and self.verify_direct(endpoint):
                 # ارائه‌دهندهٔ تازه با اینترنت خود کاربر وصل است.
@@ -1395,8 +1452,9 @@ class TunnelManager:
             self.last_check = time.strftime("%H:%M:%S")
             return self._emit()
 
-        # سرور لوکال هرگز به تونل نیاز ندارد.
-        if is_local:
+        # سرور لوکال هرگز به تونل نیاز ندارد — مگر وقتی «تونل برای
+        # لوکال‌هاست» روشن است (3.4.17).
+        if is_local and not local_tunnel:
             self._set_route(provider, base_url, mode)
             if self.proc is not None or self.using_tunnel:
                 return self._teardown_locked()
@@ -1407,7 +1465,7 @@ class TunnelManager:
             return self._emit()
 
         # آیا شبکه اصلاً به کمک نیاز دارد؟
-        needs_tunnel = bool(force) or mode == "tunnel"
+        needs_tunnel = bool(force) or mode == "tunnel" or local_tunnel
         if not needs_tunnel:
             info = self.detect_ip()
             if info is None:
@@ -1596,10 +1654,16 @@ class TunnelManager:
         self.last_country = info.get("country")
         self.is_active = True
         mode = self._settings.get("mode", "auto")
+        # 3.4.17: مسیر لوکال با «تونل برای لوکال‌هاست» هم تونل لازم
+        # دارد — وگرنه مانیتور تونلِ موتور لوکال را تخریب می‌کرد.
+        _route_ep, route_is_local = provider_endpoint(
+            route_provider, route_base_url)
         needs_tunnel = (
             mode != "direct"
             and ((self.last_country or "") in BLOCKED_COUNTRIES
-                 or mode == "tunnel" or self._forced)
+                 or mode == "tunnel" or self._forced
+                 or (route_is_local
+                     and self._settings.get("local_tunnel")))
         )
         if not needs_tunnel:
             if self.proc is not None or self.using_tunnel:
@@ -1687,10 +1751,25 @@ def resolve_proxy(cfg, manager=None):
                                 tunnel_cfg["mode"])
             return manual, {"via": "manual", "state": "direct",
                             "using_tunnel": False, "proxy": manual}
-    # ۲) سرور لوکال: مستقیم، بدون تونل.
+    # ۲) سرور لوکال: مستقیم، بدون تونل — مگر وقتی «تونل برای
+    # لوکال‌هاست» روشن است (3.4.17): آن‌وقت تونلِ خود برنامه بالا
+    # می‌ماند تا سرویس لوکال از آن بگذرد؛ موتورِ خود برنامه همچنان
+    # مستقیم به localhost وصل می‌شود (پروکسی خالی) ولی pill «اتصال
+    # امن» می‌شود چون ترافیک بالادستیِ سرویس لوکال از تونل می‌رود.
     _endpoint, is_local = provider_endpoint(
         provider, effective_base_url(cfg))
     if is_local:
+        if (tunnel_cfg.get("local_tunnel")
+                and tunnel_cfg["mode"] != "direct"):
+            route = manager.ensure(mode=tunnel_cfg["mode"],
+                                   provider=provider,
+                                   base_url=effective_base_url(cfg),
+                                   tunnel_cfg=tunnel_cfg)
+            route = dict(route)
+            route["via"] = ("tunnel" if route.get("using_tunnel")
+                            else "direct")
+            route["proxy"] = ""
+            return "", route
         # 3.4.16: مثل بالا — pill مالِ ارائه‌دهندهٔ فعلی است.
         manager.note_direct(provider, effective_base_url(cfg),
                             tunnel_cfg["mode"])
