@@ -1736,5 +1736,159 @@ class TestCoexistence(_FakeAetherCase):
         self.assertTrue(_wait_port_open(self.kemend_http, timeout=5))
 
 
+class TestCleanShutdown3415(unittest.TestCase):
+    """3.4.15 (هشدار «Failed to remove temporary directory» موقع بستن
+    3.4.14): بعد از مرگ پروسس پایتون، aether یتیم (PID 11812) و
+    فرزند سایفونش (PID 6608) زنده ماندند و چون تصویرشان داخل
+    _MEI000017982 بود، bootloader نتوانست پوشهٔ موقت را پاک کند —
+    با handle64 ثابت شد هیچ هندل فایل دیگری _MEI را نگه نمی‌داشت
+    و با کشتن یتیم‌ها پوشه پاک شد. stop() قدیمی فقط taskkill را
+    شلیک می‌کرد: نه منتظر مرگ می‌ماند، نه سایفون را می‌کشت، نه به
+    نردبان می‌گفت بایستد، و باینری هم از داخل _MEI اجرا می‌شد."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v3415_shutdown_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_find_binary_prefers_installed_copy_when_frozen(self):
+        # نصب‌شده: کپیِ کنار exe بر _MEI می‌چربد. (مسیر مورد انتظار
+        # را مثل خود کد می‌سازیم: abspath روی لینوکس «C:/…» را
+        # نسبی می‌بیند.)
+        exe = os.path.join("C:" + os.sep, "App", "kaman.exe")
+        installed = os.path.join(
+            os.path.dirname(os.path.abspath(exe)),
+            "vendor", "aether", "aether.exe")
+        with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "executable", exe), \
+                mock.patch.object(
+                    tunnel.os.path, "isfile",
+                    side_effect=lambda p: p == installed):
+            self.assertEqual(self.mgr.find_binary(), installed)
+
+    def test_find_binary_falls_back_to_meipass_when_no_installed_copy(self):
+        # portable: کنار exe کپی نیست — _MEI مثل قبل.
+        mei = os.path.join(self.tmp, "_MEI99999")
+        expected = os.path.join(mei, "vendor", "aether", "aether.exe")
+        with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "executable",
+                                  os.path.join(self.tmp, "kaman.exe")), \
+                mock.patch.object(sys, "_MEIPASS", mei, create=True), \
+                mock.patch.object(
+                    tunnel.os.path, "isfile",
+                    side_effect=lambda p: p == expected):
+            self.assertEqual(self.mgr.find_binary(), expected)
+
+    def test_find_binary_dev_uses_vendor_dir(self):
+        # dev (غیرfrozen): vendor ریپو، بدون دخالت sys.executable.
+        target = os.path.join(self.tmp, "vendor", "aether")
+        os.makedirs(target)
+        exe = os.path.join(target, "aether.exe")
+        with open(exe, "w", encoding="utf-8") as fh:
+            fh.write("fake")
+        with mock.patch.object(sys, "frozen", False, create=True):
+            self.assertEqual(self.mgr.find_binary(), exe)
+
+    def test_stop_kills_proc_waits_and_closes_stdout(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return mock.Mock(stdout="", returncode=0)
+
+        proc = mock.Mock()
+        proc.pid = 4242
+        proc.poll.return_value = None
+        proc.stdout = mock.Mock()
+        self.mgr.proc = proc
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=fake_run), \
+                mock.patch("urllib.request.getproxies",
+                           return_value={}):
+            ok = self.mgr.stop()
+        self.assertTrue(ok)
+        self.assertTrue(self.mgr._stop_event.is_set())
+        self.assertTrue(self.mgr._shutting_down)
+        self.assertIsNone(self.mgr.proc)
+        taskkills = [c for c in calls if c[0] == "taskkill"]
+        self.assertTrue(any("4242" in c for c in taskkills),
+                        taskkills)
+        self.assertTrue(any("/T" in c for c in taskkills), taskkills)
+        proc.stdout.close.assert_called()
+
+    def test_kill_our_psiphon_scopes_by_parent_pid(self):
+        # فقط سایفونِ aether خودمان (ppid=11812) کشته می‌شود؛
+        # سایفون Kamand (ppid=11908، والد زنده) و PattN دست نمی‌خورند.
+        rows = [
+            {"pid": 6608, "ppid": 11812,
+             "exe": ("C:\\Users\\Nik\\AppData\\Local\\Temp\\_MEI000017982"
+                     "\\vendor\\aether\\pt\\psiphon-tunnel-core.exe")},
+            {"pid": 7777, "ppid": 11908,
+             "exe": ("E:\\KamanTube\\Kemand\\resources\\vendor\\aether"
+                     "\\pt\\psiphon-tunnel-core.exe")},
+            {"pid": 8888, "ppid": 9999,
+             "exe": "C:\\Tools\\PattN\\psiphon-tunnel-core.exe"},
+        ]
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return mock.Mock(stdout="", returncode=0)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(
+                    tunnel.TunnelManager, "_list_psiphon_processes",
+                    return_value=rows), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=fake_run):
+            killed = self.mgr._kill_our_psiphon(11812)
+        self.assertEqual(killed, 1)
+        taskkills = [c for c in calls if c[0] == "taskkill"]
+        self.assertEqual([c[-1] for c in taskkills], ["6608"])
+
+    def test_run_attempt_cancelled_when_stop_requested(self):
+        self.mgr.bin_path = os.path.abspath(__file__)
+        self.mgr.request_stop()
+        spawned = []
+        self.mgr._spawn_attempt = (
+            lambda a, s=None: spawned.append(1) or mock.Mock())
+        result = self.mgr.run_attempt(
+            tunnel.BASE_ATTEMPTS[0], 5, None, ["https://example.com/"])
+        self.assertEqual(result.get("error"), "cancelled")
+        self.assertEqual(spawned, [])
+
+    def test_ensure_refuses_ladder_when_shutting_down(self):
+        self.mgr._shutting_down = True
+        spawned = []
+        self.mgr._spawn_attempt = (
+            lambda a, s=None: spawned.append(1) or mock.Mock())
+        route = self.mgr.ensure(mode="tunnel", provider="gemini")
+        self.assertEqual(route.get("state"), "error")
+        self.assertEqual(spawned, [])
+
+    def test_stop_kills_real_child(self):
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"])
+        self.mgr.proc = child
+        self.mgr.using_tunnel = True
+        try:
+            ok = self.mgr.stop()
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+        self.assertTrue(ok)
+        self.assertIsNotNone(child.poll())
+
+
 if __name__ == "__main__":
     unittest.main()

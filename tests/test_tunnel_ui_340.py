@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _TEST_HOME = tempfile.mkdtemp(prefix="kaman_v340_ui_")
 os.environ["APPDATA"] = _TEST_HOME
@@ -171,6 +172,22 @@ class TunnelUiTestCase(unittest.TestCase):
         self.window._on_tunnel_status({"state": "checking"})
         self.assertEqual(self.window.lbl_tunnel.text(), "در حال بررسی")
         self.assertTrue(self.window.btn_tunnel_retry.isHidden())
+
+    def test_close_requests_tunnel_stop_before_stopping(self):
+        # 3.4.15: بستن پنجره اول لغو نرم تونل را می‌خواهد (تا نردبانِ
+        # در حال اجرا aether تازه نسازد) و بعد stop() می‌کند — ترتیب
+        # برعکس یعنی aether تازه بعد از کشتن اسپاون می‌شد و
+        # bootloader موقع پاک کردن _MEI هشدار می‌داد.
+        manager = mock.Mock()
+        with mock.patch.object(ui.tunnel.TunnelManager, "get",
+                               return_value=manager):
+            self.window.close()
+            self.app.processEvents()
+        names = [c[0] for c in manager.method_calls]
+        self.assertIn("request_stop", names)
+        self.assertIn("stop", names)
+        self.assertLess(names.index("request_stop"),
+                        names.index("stop"))
 
     def test_status_colors_are_theme_aware(self):
         # The expected variant follows the machine's effective theme

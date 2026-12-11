@@ -2487,6 +2487,17 @@ class ModernTranslatorApp(QMainWindow):
         for worker in workers:
             if worker is not None and worker.isRunning() and hasattr(worker, "cancel"):
                 worker.cancel()
+        # 3.4.15: لغو نرم تونل را اول بخواه — نردبانِ در حال اجرا در
+        # ترد دیگر (تیک مانیتور، تست اتصال، ترجمه) به‌جای اسپاونِ
+        # aether تازه همان‌جا تمام می‌شود؛ وگرنه stop() پروسس را
+        # می‌کشت و نردبان بلافاصله یکی تازه می‌ساخت و bootloader
+        # موقع پاک کردن _MEI هشدار «Failed to remove temporary
+        # directory» می‌داد (3.4.14: aether یتیم + سایفونش بعد از
+        # مرگ پروسس پایتون زنده ماندند).
+        try:
+            tunnel.TunnelManager.get().request_stop()
+        except Exception:
+            pass
         for worker in workers:
             if worker is not None and worker.isRunning():
                 worker.wait(1500)
@@ -2496,7 +2507,11 @@ class ModernTranslatorApp(QMainWindow):
         self._tunnel_timer.stop()
         if (self._tunnel_refresh_worker is not None
                 and self._tunnel_refresh_worker.isRunning()):
-            self._tunnel_refresh_worker.wait(2000)
+            # نردبان تا ~۸ ثانیه طول می‌کشد تا پرچم توقف را ببیند
+            # (یک فراخوانی verify در جریان)؛ بیشتر از این معطل
+            # نمی‌مانیم — stop() پایین به‌هرحال می‌کشد و پرچم
+            # خاموش شدن جلوی اسپاون تازه را می‌گیرد.
+            self._tunnel_refresh_worker.wait(10000)
         try:
             tunnel.TunnelManager.get().stop()
         except Exception:
@@ -3792,7 +3807,16 @@ class ModernTranslatorApp(QMainWindow):
 
 
 if __name__ == "__main__":
+    import atexit
     app = QApplication(sys.argv)
     window = ModernTranslatorApp()
     window.show()
+    # 3.4.15: اگر پروسس پایتون بدون closeEvent تمام شد (استثنای
+    # مهارنشده، خروجی از مسیری دیگر)، فرزندهای تونل یتیم نمانند و
+    # bootloader بتواند _MEI را پاک کند. closeEvent که اجرا شده
+    # باشد، این stop() دوم بی‌اثر است.
+    try:
+        atexit.register(lambda: tunnel.TunnelManager.get().stop())
+    except Exception:
+        pass
     sys.exit(app.exec())

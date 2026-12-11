@@ -391,6 +391,15 @@ class TunnelManager:
         self._stop_event = threading.Event()
         self._output_lines = []
         self._last_failure_at = None
+        # 3.4.15: پرچم خاموش شدن — وقتی stop() صدا زده شد، هیچ نردبان
+        # در حال اجرا حق اسپاونِ aether تازه ندارد (وگرنه stop()
+        # پروسس را می‌کشت و نردبان بلافاصله یکی تازه می‌ساخت و
+        # bootloader موقع پاک کردن _MEI هشدار می‌داد).
+        self._shutting_down = False
+        # pid آخرین aether خودمان — برای اینکه موقع خاموش شدن، فرزند
+        # سایفونِ همان aether را با والدش پیدا کنیم، حتی وقتی aether
+        # مرده و سایفون یتیم شده است.
+        self._last_aether_pid = 0
 
     def request_stop(self):
         """لغو نرم تلاشِ در جریان (از ترد UI): حلقهٔ تلاش بین
@@ -413,6 +422,18 @@ class TunnelManager:
 
     def _candidate_binary_paths(self):
         paths = []
+        # 3.4.15: در اجرای نصب‌شده (frozen)، اول کپیِ کنار exe
+        # ({app}\vendor\aether — همان که Inno Setup می‌گذارد) را
+        # برمی‌داریم، نه کپیِ _MEI را. پس تصویر aether (و فرزند
+        # سایفونش) بیرون از پوشهٔ موقت PyInstaller است و حتی اگر
+        # فرزندی موقع خروج زنده بماند، bootloader می‌تواند _MEI را
+        # پاک کند. در اجرای portable (کنار exe کپی نیست) و dev،
+        # مثل قبل به _MEI / ریپو برمی‌گردیم.
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            paths.append(
+                os.path.join(exe_dir, "vendor", "aether", "aether.exe"))
+            paths.append(os.path.join(exe_dir, "vendor", "aether.exe"))
         if self.vendor_dir:
             paths.append(
                 os.path.join(self.vendor_dir, "aether", "aether.exe"))
@@ -687,7 +708,30 @@ class TunnelManager:
     # ----------------------------------------------------------- چرخهٔ عمر
 
     def stop(self):
-        self._kill_proc()
+        """تونلِ خودمان را کامل خاموش کن و برمی‌گردان True وقتی هیچ
+        فرزندِ خودمان (aether یا سایفونش) زنده نمانده است.
+
+        3.4.15 (هشدار «Failed to remove temporary directory» موقع
+        بستن 3.4.14): stop() قدیمی فقط taskkill را شلیک می‌کرد و
+        همان‌جا برمی‌گشت — نه منتظر مرگ پروسس می‌ماند، نه فرزند
+        سایفون را می‌کشت، نه به نردبانِ در حال اجرا می‌گفت بایستد.
+        در عمل aether یتیم (PID 11812) و سایفونش (PID 6608) بعد از
+        مرگ پروسس پایتون زنده ماندند و چون تصویرشان داخل
+        _MEI000017982 بود، bootloader نتوانست پوشهٔ موقت را پاک
+        کند و دیالوگ Warning باز ماند. حالا: اول لغو نرم (نردبان
+        به‌جای اسپاون تازه همان‌جا تمام می‌شود)، بعد کشتن + انتظار
+        برای مرگ واقعی + کشتنِ جداگانهٔ سایفونِ خودمان + یک دور
+        تسویه برای اسپاونی که وسط خاموش شدن درز کند."""
+        self.request_stop()
+        self._shutting_down = True
+        deadline = time.monotonic() + 8
+        while True:
+            self._kill_proc(wait_s=2, reap_psiphon=True)
+            if self.proc is None and not self._our_psiphon_alive():
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.3)
         self._forced = False
         self.is_active = False
         self.using_tunnel = False
@@ -697,13 +741,14 @@ class TunnelManager:
         self.last_error = None
         self._last_failure_at = None
         self._emit()
+        return self.proc is None and not self._our_psiphon_alive()
 
     def _teardown_locked(self):
         """تونل را بکش و وضعیت را «مستقیم» کن؛ فقط وقتی قفل دست
         ماست صدا زده می‌شود. برخلاف stop()، is_active=True می‌ماند
         تا pill «مستقیم» نشان بدهد نه «در حال اتصال…»."""
         if self.proc is not None:
-            self._kill_proc()
+            self._kill_proc(reap_psiphon=True)
         self.using_tunnel = False
         self.protocol_label = None
         self.exit_ip = None
@@ -768,16 +813,25 @@ class TunnelManager:
         finally:
             self._lock.release()
 
-    def _kill_proc(self):
+    def _kill_proc(self, wait_s=3, reap_psiphon=False):
+        """فرزند aether خودمان را بکش و — برخلاف نسخهٔ قدیمی که فقط
+        taskkill را شلیک می‌کرد — منتظر مرگ واقعی‌اش بمان (proc.wait)
+        و لولهٔ stdout را ببند تا ترد drain هم تمام شود. reap_psiphon
+        یعنی بعدش فرزند سایفونِ همان aether را هم جدا بکش (فقط در
+        خاموش شدن / teardown؛ وسط نردبان، پاک‌سازی یتیم‌ها پیش از
+        تلاش سایفون همان کار را می‌کند)."""
         proc = self.proc
         if proc is None:
             return
         self.proc = None
+        pid = getattr(proc, "pid", 0)
+        if pid:
+            self._last_aether_pid = pid
         try:
             if proc.poll() is None:
                 if sys.platform == "win32":
                     subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=10,
@@ -785,12 +839,79 @@ class TunnelManager:
                     )
                 else:
                     proc.terminate()
+                try:
+                    proc.wait(timeout=max(0, wait_s))
+                except subprocess.TimeoutExpired:
                     try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
+                        if sys.platform == "win32":
+                            subprocess.run(
+                                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                timeout=10,
+                                **_no_window_kwargs(),
+                            )
+                        else:
+                            proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
         except Exception:
             pass
+        finally:
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
+        if reap_psiphon:
+            try:
+                self._kill_our_psiphon(pid)
+            except Exception:
+                pass
+
+    def _kill_our_psiphon(self, aether_pid):
+        """فرزندهای psiphon-tunnel-core اسپاون‌شده توسط aether
+        خودمان (ppid = همان aether) را بکش؛ فقط win32.
+
+        taskkill /T روی aether همیشه نوه را نمی‌گیرد (3.4.11:
+        سایفون ~۲٫۵ ساعت بعد از مرگ aether زنده ماند و قفل
+        datastore را نگه داشت) و تصویر سایفون هم داخل _MEI است، پس
+        زنده ماندنش به‌تنهایی برای هشدار bootloader کافی است.
+        محدودهٔ دقیقاً والد است: سایفونِ کمند (والدش aether کمند)
+        هرگز لمس نمی‌شود — ppid مرده هم هنوز والدِ اصلی را نشان
+        می‌دهد، پس یتیمِ خودمان بعد از مرگ aether هم پیدا می‌شود.
+        برمی‌گرداند تعداد کشته‌شده."""
+        if sys.platform != "win32" or not aether_pid:
+            return 0
+        killed = 0
+        for proc in self._list_psiphon_processes():
+            if proc.get("ppid") != aether_pid:
+                continue
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(proc["pid"])],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=15,
+                    **_no_window_kwargs())
+                killed += 1
+            except Exception:
+                continue
+        return killed
+
+    def _our_psiphon_alive(self):
+        """True وقتی هنوز سایفونی با والدِ aether خودمان زنده است."""
+        pid = getattr(self, "_last_aether_pid", 0)
+        if not pid or sys.platform != "win32":
+            return False
+        try:
+            return any(p.get("ppid") == pid
+                       for p in self._list_psiphon_processes())
+        except Exception:
+            return False
 
     def _list_psiphon_processes(self):
         """همهٔ psiphon-tunnel-core.exeهای زنده را با pid، والد و مسیر
@@ -992,6 +1113,12 @@ class TunnelManager:
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = subprocess.Popen([self.bin_path] + args, **kwargs)
+        # 3.4.15: همان‌جا مالک شو — stop() از روی self.proc می‌فهمد
+        # چه چیزی زنده است؛ اگر set کردن به بعد از return موکول
+        # می‌شد، اسپاونی که وسط خاموش شدن درز کند از چشم stop()
+        # می‌افتاد.
+        self.proc = proc
+        self._last_aether_pid = proc.pid
         self._output_lines = []
         reader = threading.Thread(
             target=self._drain_output, args=(proc,), daemon=True)
@@ -1058,6 +1185,12 @@ class TunnelManager:
             # یتیمِ رانِ قبل قفل datastore را گرفته باشد، این تلاش هم
             # مثل پروب 3.4.10 با tryDatastoreOpenDB timeout می‌میرد.
             self._reap_stale_psiphon()
+        # 3.4.15: وسط خاموش شدن، اصلاً اسپاون نکن — stop() پروسس را
+        # کشته و نردبان نباید یکی تازه بسازد (همان مسابقه‌ای که
+        # aether را بعد از بستن زنده می‌گذاشت و bootloader موقع پاک
+        # کردن _MEI هشدار می‌داد).
+        if self._stop_event.is_set() or self._shutting_down:
+            return {"ok": False, "error": "cancelled"}
         proc = self._spawn_attempt(attempt, sni)
         self.proc = proc
         current = proc
@@ -1167,6 +1300,12 @@ class TunnelManager:
 
     def _ensure_locked(self, mode, provider, base_url, tunnel_cfg, force,
                        budget_s=None, on_attempt=None):
+        # 3.4.15: وسط خاموش شدن، نردبان تازه شروع نکن — وگرنه
+        # _clear_stop پایین پرچم توقفِ stop() را پاک می‌کرد و ensure
+        # یک aether تازه می‌ساخت که بعد از خروج پایتون یتیم می‌ماند.
+        if self._shutting_down:
+            self.last_error = "cancelled"
+            return self._emit({"state": "error"})
         self._clear_stop()
         deadline = None
         if budget_s is not None:
