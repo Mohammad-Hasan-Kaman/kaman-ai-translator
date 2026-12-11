@@ -136,8 +136,10 @@ class TunnelUiTestCase(unittest.TestCase):
 
     # ------------------------------------------------------ status line
 
-    def test_status_label_default_is_direct(self):
-        self.assertEqual(self.window.lbl_tunnel.text(), "مستقیم")
+    def test_status_label_default_is_checking(self):
+        # 3.4.14: قرص در شروع «در حال بررسی» است، نه «مستقیم» —
+        # تا اولین تیک مانیتور تشخیص تمام نشده است.
+        self.assertEqual(self.window.lbl_tunnel.text(), "در حال بررسی")
         self.assertTrue(self.window.btn_tunnel_retry.isHidden())
 
     def test_status_tunnel(self):
@@ -167,7 +169,7 @@ class TunnelUiTestCase(unittest.TestCase):
 
     def test_status_checking(self):
         self.window._on_tunnel_status({"state": "checking"})
-        self.assertEqual(self.window.lbl_tunnel.text(), "در حال اتصال امن…")
+        self.assertEqual(self.window.lbl_tunnel.text(), "در حال بررسی")
         self.assertTrue(self.window.btn_tunnel_retry.isHidden())
 
     def test_status_colors_are_theme_aware(self):

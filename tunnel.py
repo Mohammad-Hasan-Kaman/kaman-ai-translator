@@ -336,6 +336,22 @@ def _parse_trace(text):
     }
 
 
+def _no_window_kwargs():
+    """kwargs برای subprocess.run/Popen در ویندوز تا پنجرهٔ کنسول (CMD)
+    چشمک نزند.
+
+    powershell/tasklist/taskkill برنامه‌های کنسولی‌اند؛ بدون
+    CREATE_NO_WINDOW هر فراخوانی — از جمله دو فراخوانی
+    _system_vpn_active در هر _emit و taskkill موقع کشتن aether —
+    یک پنجرهٔ CMD باز و بسته می‌کند (باگ 3.4.14: چشمک CMD موقع باز
+    شدن برنامه و موقع کار). روی غیرویندوز خالی برمی‌گردد؛
+    getattr است چون CREATE_NO_WINDOW فقط در ویندوز تعریف شده."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
 class TunnelManager:
     """مدیر تونل Aether برای یک پروسس مترجم (بدون Qt)."""
 
@@ -552,7 +568,8 @@ class TunnelManager:
                      "-and $_.InterfaceDescription -match "
                      "'VPN|TAP|TUN|WireGuard|OpenVPN|SoftEther|Cisco|Forti' "
                      "} | Select-Object -First 1 -ExpandProperty Name"],
-                    capture_output=True, text=True, timeout=15)
+                    capture_output=True, text=True, timeout=15,
+                    **_no_window_kwargs())
                 if (out.stdout or "").strip():
                     active = True
             except Exception:
@@ -565,7 +582,8 @@ class TunnelManager:
             try:
                 out = subprocess.run(
                     ["tasklist", "/FO", "TABLE"],
-                    capture_output=True, text=True, timeout=15)
+                    capture_output=True, text=True, timeout=15,
+                    **_no_window_kwargs())
                 lowered = (out.stdout or "").lower()
                 if ("pattn.exe" in lowered
                         or "p-xray-p.exe" in lowered):
@@ -763,6 +781,7 @@ class TunnelManager:
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=10,
+                        **_no_window_kwargs(),
                     )
                 else:
                     proc.terminate()
@@ -786,7 +805,8 @@ class TunnelManager:
                  "-Filter \"Name='psiphon-tunnel-core.exe'\" | "
                  "Select-Object ProcessId,ParentProcessId,"
                  "ExecutablePath | ConvertTo-Csv -NoTypeInformation"],
-                capture_output=True, text=True, timeout=20)
+                capture_output=True, text=True, timeout=20,
+                **_no_window_kwargs())
         except Exception:
             return []
         rows = []
@@ -816,7 +836,8 @@ class TunnelManager:
             res = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {ppid}", "/FO", "CSV",
                  "/NH"],
-                capture_output=True, text=True, timeout=15)
+                capture_output=True, text=True, timeout=15,
+                **_no_window_kwargs())
         except Exception:
             return False
         try:
@@ -857,7 +878,8 @@ class TunnelManager:
                 subprocess.run(
                     ["taskkill", "/F", "/PID", str(proc["pid"])],
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, timeout=15)
+                    stderr=subprocess.DEVNULL, timeout=15,
+                    **_no_window_kwargs())
                 killed += 1
             except Exception:
                 continue

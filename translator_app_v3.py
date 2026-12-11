@@ -365,11 +365,13 @@ STRINGS = {
         "tunnel_status_direct": "مستقیم",
         "tunnel_status_tunnel": "اتصال امن",
         "tunnel_status_connecting": "در حال اتصال امن…",
+        "tunnel_status_checking": "در حال بررسی",
         "tunnel_status_error": "اتصال امن نشد",
         "tunnel_status_offline": "آفلاین",
         "tunnel_status_tip_direct": "ترافیک بدون تونل می‌رود؛ اگر ارائه‌دهنده از شبکهٔ شما در دسترس نباشد، برنامه خودش اتصال امن را روشن می‌کند.",
         "tunnel_status_tip_tunnel": "ترافیک از راه اتصال امن (تونل) می‌رود.",
         "tunnel_status_tip_connecting": "در حال برقراری اتصال امن…",
+        "tunnel_status_tip_checking": "در حال بررسی وضعیت اتصال…",
         "tunnel_status_tip_error": "اتصال امن برقرار نشد؛ با «تلاش دوباره» دوباره امتحان کنید.",
         "tunnel_status_tip_offline": "به اینترنت وصل نیستید.",
         "tunnel_last_check": "آخرین بررسی: {time}",
@@ -588,11 +590,13 @@ STRINGS = {
         "tunnel_status_direct": "Direct",
         "tunnel_status_tunnel": "Secure connection",
         "tunnel_status_connecting": "Establishing a secure connection…",
+        "tunnel_status_checking": "Checking…",
         "tunnel_status_error": "Secure connection failed",
         "tunnel_status_offline": "Offline",
         "tunnel_status_tip_direct": "Traffic goes direct; if the provider is unreachable from your network, the app turns the secure connection on by itself.",
         "tunnel_status_tip_tunnel": "Traffic goes through the secure connection (tunnel).",
         "tunnel_status_tip_connecting": "Establishing the secure connection…",
+        "tunnel_status_tip_checking": "Checking the connection status…",
         "tunnel_status_tip_error": "The secure connection failed; press Retry to try again.",
         "tunnel_status_tip_offline": "You are offline.",
         "tunnel_last_check": "Last check: {time}",
@@ -2510,17 +2514,17 @@ class ModernTranslatorApp(QMainWindow):
         key = {
             "tunnel": "tunnel_status_tunnel",
             "direct": "tunnel_status_direct",
-            "checking": "tunnel_status_connecting",
+            "checking": "tunnel_status_checking",
             "error": "tunnel_status_error",
             "offline": "tunnel_status_offline",
-        }.get(state, "tunnel_status_connecting")
+        }.get(state, "tunnel_status_checking")
         tip_key = {
             "tunnel": "tunnel_status_tip_tunnel",
             "direct": "tunnel_status_tip_direct",
-            "checking": "tunnel_status_tip_connecting",
+            "checking": "tunnel_status_tip_checking",
             "error": "tunnel_status_tip_error",
             "offline": "tunnel_status_tip_offline",
-        }.get(state, "tunnel_status_tip_connecting")
+        }.get(state, "tunnel_status_tip_checking")
         self.lbl_tunnel.setText(S(key))
         # رنگ‌ها به تم وابسته‌اند تا در هر دو تم روشن و تیره کنتراست
         # متن با پس‌زمینه دست‌کم 4.5:1 باشد (WCAG AA) — رنگ ثابت
@@ -2810,11 +2814,18 @@ class ModernTranslatorApp(QMainWindow):
         pill_layout = QHBoxLayout(self._tunnel_pill)
         pill_layout.setContentsMargins(10, 2, 10, 2)
         pill_layout.setSpacing(6)
+        # 3.4.14: حالت اولیه «در حال بررسی» است، نه «مستقیم» — تا
+        # اولین تیک مانیتور (۴۵ ثانیه) تشخیص تمام نشده و قرص نباید
+        # چیزی را که هنوز نمی‌داند ادعا کند؛ رنگ هم کهرباییِ حالت
+        # checking است تا با اولین _on_tunnel_status هم‌خوان باشد.
+        _pill_checking = ("#d97706" if effective_theme(self.cfg) == "dark"
+                          else "#b45309")
         self.lbl_tunnel_dot = QLabel("●")
         self.lbl_tunnel_dot.setStyleSheet(
-            "color: #64748b; font-size: 10pt;")
-        self.lbl_tunnel = QLabel(S("tunnel_status_direct"))
-        self.lbl_tunnel.setStyleSheet("color: #64748b; font-weight: bold;")
+            f"color: {_pill_checking}; font-size: 10pt;")
+        self.lbl_tunnel = QLabel(S("tunnel_status_checking"))
+        self.lbl_tunnel.setStyleSheet(
+            f"color: {_pill_checking}; font-weight: bold;")
         pill_layout.addWidget(self.lbl_tunnel_dot)
         pill_layout.addWidget(self.lbl_tunnel)
         self.btn_tunnel_retry = QPushButton(S("tunnel_retry"))

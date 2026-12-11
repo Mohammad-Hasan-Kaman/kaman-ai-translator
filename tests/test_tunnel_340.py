@@ -1328,6 +1328,123 @@ class TestKeyPageTunnelProvider(unittest.TestCase):
             ("gemini", ""))
 
 
+class TestNoConsoleWindow(unittest.TestCase):
+    """3.4.14: همهٔ هلپرهای کنسولی ویندوز (powershell/tasklist/
+    taskkill) بدون CREATE_NO_WINDOW یک پنجرهٔ CMD باز و بسته
+    می‌کردند — دو فراخوانی _system_vpn_active در هر _emit موقع باز
+    شدن برنامه، و taskkill موقع کشتن aether موقع کار. هر
+    subprocess.run در tunnel.py باید creationflags را بگیرد؛
+    _spawn_attempt و launch_key_page از قبل داشتند."""
+
+    EXPECTED = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v3414_nowin_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _assert_no_window(self, calls):
+        self.assertTrue(calls, "no subprocess.run call was made")
+        for argv, kwargs in calls:
+            self.assertIn("creationflags", kwargs, argv[0])
+            self.assertEqual(kwargs["creationflags"], self.EXPECTED,
+                             argv[0])
+
+    def test_system_vpn_check_spawns_without_window(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return mock.Mock(stdout="", returncode=0)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=fake_run), \
+                mock.patch("urllib.request.getproxies",
+                           return_value={}):
+            self.assertFalse(self.mgr._system_vpn_active())
+        self.assertEqual([c[0][0] for c in calls],
+                         ["powershell", "tasklist"])
+        self._assert_no_window(calls)
+
+    def test_list_psiphon_processes_spawns_without_window(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return mock.Mock(stdout="\"ProcessId\",\"ParentProcessId\","
+                             "\"ExecutablePath\"\r\n", returncode=0)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=fake_run):
+            self.assertEqual(self.mgr._list_psiphon_processes(), [])
+        self._assert_no_window(calls)
+
+    def test_parent_check_spawns_without_window(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return mock.Mock(stdout="INFO: No tasks are running.\r\n",
+                             returncode=0)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=fake_run):
+            self.assertFalse(self.mgr._parent_is_live_aether(4242))
+        self._assert_no_window(calls)
+
+    def test_kill_proc_spawns_without_window(self):
+        calls = []
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.pid = 4242
+        self.mgr.proc = proc
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return mock.Mock(stdout="", returncode=0)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=fake_run):
+            self.mgr._kill_proc()
+        self.assertEqual([c[0][0] for c in calls], ["taskkill"])
+        self._assert_no_window(calls)
+
+    def test_reap_spawns_without_window(self):
+        calls = []
+        tasklist_rows = {"24896": "", "9999": "explorer.exe",
+                         "7777": "", "27504": "aether.exe"}
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            if argv[0] == "powershell":
+                return mock.Mock(
+                    stdout=TestStalePsiphonReap.PS_CSV, returncode=0)
+            if argv[0] == "tasklist":
+                pid = argv[2].split()[-1]
+                image = tasklist_rows.get(pid, "")
+                out = (f'"{image}","{pid}","Console","1","1,000 K"\r\n'
+                       if image else "INFO: No tasks are running.\r\n")
+                return mock.Mock(stdout=out, returncode=0)
+            return mock.Mock(stdout="", returncode=0)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(tunnel.subprocess, "run",
+                                  side_effect=fake_run):
+            killed = self.mgr._reap_stale_psiphon()
+        self.assertEqual(killed, 2)
+        self.assertTrue(any(c[0][0] == "taskkill" for c in calls))
+        self._assert_no_window(calls)
+
+
 class TestProxyValidation(unittest.TestCase):
     def test_valid_proxy_urls(self):
         for url in ("http://127.0.0.1:1835",
