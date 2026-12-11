@@ -103,8 +103,13 @@ TUNNEL_FAILURE_COOLDOWN_S = 120
 
 BLOCKED_COUNTRIES = ["IR"]
 
-TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": "",
-                   "isolation": "auto"}
+TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": ""}
+# 3.4.16 (ایراد ۶، جایگزین ایراد ۴): بخش «جداسازی» کامل حذف شد —
+# کلید isolation دیگر نه در پیش‌فرض‌هاست، نه در UI؛ مقدار ذخیره‌شدهٔ
+# قدیمی در normalize_tunnel نادیده گرفته می‌شود. پروسس تونل همیشه از
+# متغیرهای پروکسی VPN سیستم جدا ساخته می‌شود (_aether_env)، چون تونل
+# فقط وقتی اسپاون می‌شود که واقعاً در حال استفاده است؛ در حالت مستقیم
+# اصلاً تونلی در کار نیست که جداسازی معنایی داشته باشد.
 
 # همتای MASQUE که PattN با آن کار می‌کند (یک لبهٔ عمومی Cloudflare):
 # با peer ثابت، اتر مستقیم به دروازهٔ شناخته‌شده وصل می‌شود و اسکن
@@ -191,8 +196,9 @@ def normalize_tunnel(stored):
             out["psiphon"] = stored["psiphon"]
         if isinstance(stored.get("region"), str):
             out["region"] = stored["region"].strip().upper()[:2]
-        if stored.get("isolation") in ("auto", "on", "off"):
-            out["isolation"] = stored["isolation"]
+        # 3.4.16 (ایراد ۶): کلید قدیمیِ isolation نادیده گرفته می‌شود —
+        # بخش جداسازی از تنظیمات حذف شد؛ نه خوانده می‌شود، نه برگردانده
+        # می‌شود.
     return out
 
 
@@ -379,6 +385,13 @@ class TunnelManager:
         self._rejecting = False
         self._ip_cache = None
         self._settings = dict(TUNNEL_DEFAULTS)
+        # 3.4.16 (pill وابسته به ارائه‌دهنده): ارائه‌دهنده/آدرس/حالتی
+        # که تصمیمِ مسیرِ فعلی برایش گرفته شد. تونلِ بالا مالِ همین
+        # تصمیم است؛ ensure() با ارائه‌دهندهٔ دیگر باید دسترسی مستقیم
+        # او را دوباره بسنجد، نه اینکه همان مسیر را برگرداند.
+        self._route_provider = None
+        self._route_base_url = None
+        self._route_mode = None
         # RLock، نه Lock: refresh() قفل را می‌گیرد و
         # _refresh_locked() وقتی تونل لازم است ensure() را صدا
         # می‌زند که همان قفل را دوباره می‌خواهد. با Lock ساده،
@@ -400,6 +413,12 @@ class TunnelManager:
         # سایفونِ همان aether را با والدش پیدا کنیم، حتی وقتی aether
         # مرده و سایفون یتیم شده است.
         self._last_aether_pid = 0
+
+    def _set_route(self, provider, base_url, mode):
+        """ثبت تصمیمِ مسیر برای ارائه‌دهنده/آدرس/حالتِ داده‌شده."""
+        self._route_provider = provider
+        self._route_base_url = base_url
+        self._route_mode = mode
 
     def request_stop(self):
         """لغو نرم تلاشِ در جریان (از ترد UI): حلقهٔ تلاش بین
@@ -474,7 +493,6 @@ class TunnelManager:
             "exit_country": self.exit_country,
             "using_tunnel": self.using_tunnel,
             "protocol": self.protocol_label,
-            "isolation": self._isolation_active(),
             "system_vpn": self._system_vpn_active(),
             "port": self.http_port,
             "last_check": self.last_check,
@@ -505,7 +523,10 @@ class TunnelManager:
         return info
 
     def _detect_ip_run(self):
-        no_proxy = self._isolation_active()
+        # 3.4.16 (ایراد ۶): پروب‌ها همیشه متغیرهای پروکسی سیستم را
+        # دور می‌زنند — همان رفتاری که جداسازیِ روشن داشت؛ با حذف
+        # بخش جداسازی، رفتارِ پیش‌فرضِ همیشگیِ کاربر حفظ می‌شود.
+        no_proxy = True
         got = _http_get("https://cloudflare.com/cdn-cgi/trace", 5,
                         no_proxy=no_proxy)
         if got:
@@ -564,7 +585,8 @@ class TunnelManager:
 
     # ----------------------------------------------------- صحت‌سنجی مسیر
 
-    # ------------------------------------------- جداسازی از VPN سیستم
+    # ------------------------------------------- تشخیص VPN سیستم
+    # (فقط تشخیص — برای وضعیت؛ بخش «جداسازی» در 3.4.16 حذف شد.)
 
     def _system_vpn_active(self):
         """True وقتی یک VPN سیستمی فعال به‌نظر می‌رسد: یک پروکسی
@@ -614,23 +636,13 @@ class TunnelManager:
         self._vpn_check_cache = (now, active)
         return active
 
-    def _isolation_active(self):
-        """جداسازی فعال است؟ on همیشه، off هرگز، auto (پیش‌فرض) فقط
-        وقتی VPN سیستم فعال است (یا تداخل هست)."""
-        mode = (self._settings.get("isolation") or "auto").strip().lower()
-        if mode == "on":
-            return True
-        if mode == "off":
-            return False
-        return self._system_vpn_active()
-
     def _aether_env(self):
-        """محیط اجرای اتر؛ وقتی جداسازی فعال است، متغیرهای پروکسی و
-        AETHER_* محیط (که VPN سیستم ممکن است گذاشته باشد) حذف می‌شوند
-        تا نمونهٔ اترِ خود برنامه مستقل از VPN سیستم کار کند. وقتی
-        جداسازی خاموش است None برمی‌گردد (ارث‌بری عادی)."""
-        if not self._isolation_active():
-            return None
+        """محیط اجرای اتر؛ متغیرهای پروکسی و AETHER_* محیط (که VPN
+        سیستم ممکن است گذاشته باشد) همیشه حذف می‌شوند تا نمونهٔ اترِ
+        خود برنامه مستقل از VPN سیستم کار کند. این تابع فقط وقتی صدا
+        زده می‌شود که تونل واقعاً اسپاون می‌شود (3.4.16، ایراد ۶:
+        جداسازی به حالت اتصال گره خورد — تونلِ در حال استفاده همیشه
+        جدا است؛ در حالت مستقیم اصلاً پروسس تونلی نیست)."""
         env = dict(os.environ)
         for key in list(env):
             upper = key.upper()
@@ -701,8 +713,9 @@ class TunnelManager:
         return False
 
     def verify_direct(self, url, timeout_s=DIRECT_PROBE_TIMEOUT_S):
-        got = _http_get(url, timeout_s,
-                        no_proxy=self._isolation_active())
+        # 3.4.16 (ایراد ۶): پروب مستقیم هم مثل قبلِ جداسازیِ روشن،
+        # متغیرهای پروکسی سیستم را دور می‌زند (رفتار حفظ‌شده).
+        got = _http_get(url, timeout_s, no_proxy=True)
         return bool(got) and _status_from_response(*got)
 
     # ----------------------------------------------------------- چرخهٔ عمر
@@ -740,8 +753,32 @@ class TunnelManager:
         self.protocol_label = None
         self.last_error = None
         self._last_failure_at = None
+        self._route_provider = None
+        self._route_base_url = None
+        self._route_mode = None
         self._emit()
         return self.proc is None and not self._our_psiphon_alive()
+
+    def note_direct(self, provider, base_url, mode):
+        """مسیرِ بدون تونل برای ارائه‌دهندهٔ فعلی ثبت شود (3.4.16:
+        pill وابسته به ارائه‌دهنده).
+
+        وقتی resolve_proxy بدون ensure به «مستقیم» می‌رسد (سرور
+        لوکال، یا پروکسی دستی کاربر)، مدیر تونل هیچ _emitای نمی‌دید
+        و pill روی «اتصال امن»ِ ارائه‌دهندهٔ قبلی می‌ماند — با اینکه
+        ترافیک ارائه‌دهندهٔ فعلی اصلاً از تونل نمی‌رود. پس اینجا
+        تصمیم به ارائه‌دهندهٔ تازه منتقل می‌شود و اگر تونلی بالاست
+        تخریب می‌شود تا pill همان‌جا «مستقیم» شود. وقتی تونلی بالا
+        نیست فقط وضعیت تازه emit می‌شود (ارزان و بی‌خطر).
+        """
+        with self._lock:
+            self._set_route(provider, base_url, mode)
+            if self.proc is not None or self.using_tunnel:
+                return self._teardown_locked()
+            self.using_tunnel = False
+            self.is_active = True
+            self.last_check = time.strftime("%H:%M:%S")
+            return self._emit()
 
     def _teardown_locked(self):
         """تونل را بکش و وضعیت را «مستقیم» کن؛ فقط وقتی قفل دست
@@ -775,8 +812,8 @@ class TunnelManager:
         فایل می‌نشست و نردبانِ در حال اجرا — که فهرست تلاش را در
         شروعش ساخته بود — آن را نمی‌دید؛ نردبان BASE-تنها تا ۶۰۳
         ثانیه بالا نیامد با اینکه فرزند aether زنده بود. حالا وقتی
-        یکی از کلیدهای مربوط به نردبان (mode، psiphon، region،
-        isolation) عوض شده و نردبان در ترد دیگری در جریان است،
+        یکی از کلیدهای مربوط به نردبان (mode، psiphon، region)
+        عوض شده و نردبان در ترد دیگری در جریان است،
         request_stop() نردبان را لغو می‌کند تا تیک بعدی refresh با
         تنظیمات تازه نردبان تازه بسازد؛ وقتی نردبانی در جریان نیست
         فقط ذخیره می‌شود. وقتی چیزی عوض نشده فقط ذخیره می‌شود تا
@@ -789,8 +826,7 @@ class TunnelManager:
         settings = normalize_tunnel(tunnel_cfg)
         old = self._settings or {}
         changed = any(settings.get(key) != old.get(key)
-                      for key in ("mode", "psiphon", "region",
-                                  "isolation"))
+                      for key in ("mode", "psiphon", "region"))
         self._settings = settings
         # ذخیرهٔ تازهٔ کاربر یعنی قصد تازه — مکثِ پس از شکستِ قبلی
         # دیگر معتبر نیست (3.4.12).
@@ -1321,15 +1357,49 @@ class TunnelManager:
         # direct یعنی تونل کاملاً خاموش.
         if mode == "direct":
             self._log("Tunnel disabled by user (direct mode)")
+            self._set_route(provider, base_url, mode)
             return self._teardown_locked()
 
-        # تونل از قبل بالاست و حالت عوض نشده: همان مسیر.
+        # 3.4.16 (pill وابسته به ارائه‌دهنده): تونلِ بالا مالِ تصمیمِ
+        # ارائه‌دهندهٔ قبلی است، نه «وضعیت کلی». اگر ارائه‌دهنده (یا
+        # آدرس/حالتش) همان قبلی است، همان مسیر می‌ماند و مستقیمِ او
+        # دوباره سنجیده نمی‌شود؛ وگرنه دسترسی مستقیم ارائه‌دهندهٔ
+        # تازه سنجیده می‌شود: اگر مستقیم وصل است تونل تخریب و pill
+        # «مستقیم» می‌شود، وگرنه همان تونلِ بالا می‌ماند (نردبانِ
+        # تازه ساخته نمی‌شود) و pill «اتصال امن». سنجش مستقیم اینجا
+        # بی‌قیدِ کشور است — پروبِ مستقیم خودش واقعیت را می‌گوید.
         if self.using_tunnel and self.http_port and not force:
+            same_route = (
+                provider == self._route_provider
+                and base_url == self._route_base_url
+                and mode == self._route_mode
+            )
+            if same_route:
+                self.last_check = time.strftime("%H:%M:%S")
+                return self._emit()
+            if mode == "tunnel":
+                self._set_route(provider, base_url, mode)
+                self.last_check = time.strftime("%H:%M:%S")
+                return self._emit()
+            if is_local:
+                self._set_route(provider, base_url, mode)
+                return self._teardown_locked()
+            info = self.detect_ip()
+            if info is not None and self.verify_direct(endpoint):
+                # ارائه‌دهندهٔ تازه با اینترنت خود کاربر وصل است.
+                self._set_route(provider, base_url, mode)
+                return self._teardown_locked()
+            # مستقیم نشد (یا IP خوانده نشد): همان تونلِ بالا برای
+            # ارائه‌دهندهٔ تازه هم کار می‌کند؛ تصمیم به او منتقل می‌شود.
+            self._set_route(provider, base_url, mode)
             self.last_check = time.strftime("%H:%M:%S")
             return self._emit()
 
         # سرور لوکال هرگز به تونل نیاز ندارد.
         if is_local:
+            self._set_route(provider, base_url, mode)
+            if self.proc is not None or self.using_tunnel:
+                return self._teardown_locked()
             self.using_tunnel = False
             self.protocol_label = None
             self.is_active = True
@@ -1351,6 +1421,7 @@ class TunnelManager:
                 needs_tunnel = True
             elif self.verify_direct(endpoint):
                 # ارائه‌دهنده با اینترنت خود کاربر وصل است.
+                self._set_route(provider, base_url, mode)
                 self.using_tunnel = False
                 self.protocol_label = None
                 self.last_check = time.strftime("%H:%M:%S")
@@ -1456,6 +1527,7 @@ class TunnelManager:
                     # بعدی با مسیر خروجی دیگر می‌رویم.
                     break
             if connected:
+                self._set_route(provider, base_url, mode)
                 return self._emit()
         if self._stop_event.is_set():
             self.last_error = "cancelled"
@@ -1482,23 +1554,34 @@ class TunnelManager:
             self._forced = False
         return up
 
-    def refresh(self, tunnel_cfg=None):
+    def refresh(self, tunnel_cfg=None, provider=None, base_url=None):
         """ارزیابی دوبارهٔ مسیر (مانیتور دوره‌ای): شبکه عوض شده؟ تونل
         هنوز لازم است؟ مسیر زنده است؟ tunnel_cfg (وقتی داده شود)
         کپیِ تنظیمات مدیر را همگام می‌کند — وگرنه refresh فقط همان
         mode کهنه‌ای را می‌دید که آخرین ensure() گذاشته بود (علت
         ریشه‌ای PILL-TEARDOWN در 3.4.8: ذخیرهٔ direct هرگز به
-        _settings نمی‌رسید)."""
+        _settings نمی‌رسید). provider/base_url (وقتی داده شوند)
+        ارائه‌دهنده‌ای‌اند که ensure() مانیتور برایشان سنجیده می‌شود؛
+        وگرنه ارائه‌دهندهٔ تصمیمِ فعلی (3.4.16: pill وابسته به
+        ارائه‌دهنده) و در نبودِ آن gemini استفاده می‌شود — پیش از این
+        مانیتور همیشه gemini را می‌سنجید، حتی وقتی موتور فعال چیز
+        دیگری بود."""
         if tunnel_cfg is not None:
             self._settings = normalize_tunnel(tunnel_cfg)
         if not self._lock.acquire(blocking=False):
             return None
         try:
-            return self._refresh_locked()
+            return self._refresh_locked(provider=provider,
+                                        base_url=base_url)
         finally:
             self._lock.release()
 
-    def _refresh_locked(self):
+    def _refresh_locked(self, provider=None, base_url=None):
+        route_provider = provider or self._route_provider or "gemini"
+        route_base_url = (
+            base_url if base_url is not None
+            else (self._route_base_url or "")
+        )
         info = self.detect_ip()
         if not info:
             if self.is_active:
@@ -1540,7 +1623,8 @@ class TunnelManager:
                 # (3.4.12، OPS-14 روی 3.4.11).
                 self.last_error = "tunnel-failed"
                 return self._emit({"state": "error"})
-            return self.ensure(mode=mode, provider="gemini")
+            return self.ensure(mode=mode, provider=route_provider,
+                               base_url=route_base_url)
         if changed:
             ok = (self.http_port and self.verify_proxy(
                 self.http_proxy_url(), 12,
@@ -1549,7 +1633,8 @@ class TunnelManager:
             if not ok:
                 self._kill_proc()
                 self.using_tunnel = False
-                return self.ensure(mode=mode, provider="gemini")
+                return self.ensure(mode=mode, provider=route_provider,
+                                   base_url=route_base_url)
             self._fetch_exit_ip()
             self._emit()
         return self._emit()
@@ -1596,12 +1681,19 @@ def resolve_proxy(cfg, manager=None):
     if provider == "gemini":
         manual = ((cfg or {}).get("gemini_proxy") or "").strip()
         if manual:
+            # 3.4.16: ترافیک از تونل نمی‌رود — pill هم باید
+            # «مستقیم» شود، نه اینکه روی «اتصال امن»ِ قبلی بماند.
+            manager.note_direct(provider, effective_base_url(cfg),
+                                tunnel_cfg["mode"])
             return manual, {"via": "manual", "state": "direct",
                             "using_tunnel": False, "proxy": manual}
     # ۲) سرور لوکال: مستقیم، بدون تونل.
     _endpoint, is_local = provider_endpoint(
         provider, effective_base_url(cfg))
     if is_local:
+        # 3.4.16: مثل بالا — pill مالِ ارائه‌دهندهٔ فعلی است.
+        manager.note_direct(provider, effective_base_url(cfg),
+                            tunnel_cfg["mode"])
         return "", {"via": "direct", "state": "direct",
                     "using_tunnel": False, "proxy": ""}
     # ۳) تونل طبق حالت تنظیم‌شده.

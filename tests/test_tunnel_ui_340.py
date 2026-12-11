@@ -13,7 +13,7 @@ _TEST_HOME = tempfile.mkdtemp(prefix="kaman_v340_ui_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 
 import kaman_core as core
 import translator_app_v3 as ui
@@ -117,6 +117,26 @@ class TunnelUiTestCase(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(dialog.combo_tunnel_mode.isEnabled())
         self.assertFalse(dialog.chk_tunnel_psiphon.isEnabled())
+
+    def test_isolation_section_removed(self):
+        # 3.4.16 (ایراد ۶، جایگزین ایراد ۴): بخش جداسازی کامل حذف
+        # شد — نه کمبو، نه برچسب، نه راهنما؛ مقدار ذخیره‌شدهٔ قدیمی
+        # (auto) هم در _collect برنمی‌گردد. حالت اتصال سه گزینه‌اش
+        # (auto/tunnel/direct) را دارد.
+        cfg = dict(core.CONFIG_DEFAULTS)
+        cfg["tunnel"] = {"mode": "auto", "psiphon": True, "region": "",
+                         "isolation": "auto"}
+        dialog = self._dialog(cfg)
+        self.assertFalse(hasattr(dialog, "combo_tunnel_isolation"))
+        self.assertFalse(hasattr(dialog, "lbl_tunnel_isolation_hint"))
+        labels = [w.text() for w in dialog.findChildren(QLabel)]
+        self.assertFalse(any("جداسازی" in t for t in labels))
+        self.assertEqual(dialog.combo_tunnel_mode.count(), 3)
+        self.assertEqual(
+            [dialog.combo_tunnel_mode.itemData(i)
+             for i in range(dialog.combo_tunnel_mode.count())],
+            ["auto", "tunnel", "direct"])
+        self.assertNotIn("isolation", dialog._collect()["tunnel"])
 
     def test_dialog_loads_stored_tunnel_settings(self):
         cfg = dict(core.CONFIG_DEFAULTS)

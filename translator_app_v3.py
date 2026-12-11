@@ -55,7 +55,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QTextEdit, QFileDialog, QProgressBar, QFrame, QMessageBox,
     QScrollArea, QDialog, QComboBox, QLineEdit, QCheckBox, QSpinBox,
-    QRadioButton, QMenu, QTabWidget,
+    QRadioButton, QMenu, QTabWidget, QButtonGroup,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEvent, QObject, QTimer, QUrl
 from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices
@@ -346,11 +346,6 @@ STRINGS = {
         "tunnel_psiphon_hint": "اگر خروجی معمول تونل برای ارائه‌دهنده مسدود باشد، از سایفون استفاده می‌شود تا آی‌پی یک کشور خارجی بگیرد.",
         "tunnel_region_label": "کشور خروجی سایفون (اختیاری):",
         "tunnel_region_ph": "مثلاً DE — خالی یعنی خودکار",
-        "tunnel_isolation_label": "جداسازی اتصال برنامه از VPN سیستم:",
-        "tunnel_isolation_auto": "تشخیص خودکار",
-        "tunnel_isolation_on": "جداسازی از اتصال سیستم",
-        "tunnel_isolation_off": "خاموش",
-        "tunnel_isolation_hint": "خودکار: فقط وقتی لازم است جدا می‌شود (مثلاً وقتی VPN سیستم روشن است).",
         "tunnel_reset": "بازگردانی پیش‌فرض",
         "tunnel_browser_addr_label": "نشانی اتصال امن:",
         "tunnel_browser_addr_copy": "کپی نشانی",
@@ -442,13 +437,13 @@ STRINGS = {
         "save_btn": "ذخیره",
         "batch_title": "ترجمهٔ خودکار کل کتاب",
         "range_section": "۱. محدودهٔ ترجمه",
-        "all_pages": "کل کتاب ({n} صفحه)",
+        "all_pages": "کل کتاب ({n} صفحه) — فقط صفحات ترجمه‌نشده ترجمه می‌شوند ({m} صفحه)",
         "range_radio": "محدودهٔ خاصی از صفحات",
         "from_page": "از صفحهٔ:",
         "to_page": "تا صفحهٔ:",
-        "resume_text": "🔄 {n} صفحه قبلاً ترجمه و ذخیره شده است — انتخاب کنید:",
+        "resume_text": "{n} صفحه قبلاً ترجمه و ذخیره شده است — انتخاب کنید:",
         "keep_radio": "ادامه از اولین صفحهٔ ناتمام (ذخیرهٔ قبلی حفظ می‌شود — سریع‌تر)",
-        "restart_radio": "ترجمه از اول شروع شود (ذخیرهٔ قبلی حذف می‌شود)",
+        "restart_radio": "شروع از اول (ذخیرهٔ قبلی حذف می‌شود و از نو ترجمه می‌شود)",
         "options_section": "۲. گزینه‌ها",
         "structure_chk": "تحلیل ساختار کتاب و Template اختصاصی آن (محلی و رایگان)",
         "qc_chk": "بازبینی و اصلاح خودکار ترجمه (QC loop) — پیشنهادی؛ هزینهٔ API دو برابر",
@@ -580,11 +575,6 @@ STRINGS = {
         "tunnel_psiphon_hint": "If the tunnel's usual exit is blocked for the provider, Psiphon is used to get an exit IP from another country.",
         "tunnel_region_label": "Psiphon exit country (optional):",
         "tunnel_region_ph": "e.g. DE — blank means automatic",
-        "tunnel_isolation_label": "Isolate the app connection from the system VPN:",
-        "tunnel_isolation_auto": "Automatic detection",
-        "tunnel_isolation_on": "Isolate from the system connection",
-        "tunnel_isolation_off": "Off",
-        "tunnel_isolation_hint": "Automatic: isolates only when needed (for example, when a system VPN is on).",
         "tunnel_reset": "Restore defaults",
         "tunnel_retry": "Retry",
         "tunnel_status_direct": "Direct",
@@ -676,13 +666,13 @@ STRINGS = {
         "save_btn": "Save",
         "batch_title": "Whole-book auto translation",
         "range_section": "1. Translation range",
-        "all_pages": "Whole book ({n} pages)",
+        "all_pages": "Whole book ({n} pages) — only untranslated pages will be translated ({m} left)",
         "range_radio": "A specific page range",
         "from_page": "From page:",
         "to_page": "To page:",
-        "resume_text": "🔄 {n} pages are already translated and saved — choose:",
+        "resume_text": "{n} pages are already translated and saved — choose:",
         "keep_radio": "Continue from the first unfinished page (previous progress kept — faster)",
-        "restart_radio": "Restart translation from the beginning (previous progress deleted)",
+        "restart_radio": "Restart from the beginning (saved progress deleted, range translated again)",
         "options_section": "2. Options",
         "structure_chk": "Book structure analysis & its custom Template (local & free)",
         "qc_chk": "Automatic review & correction (QC loop) — recommended; doubles API cost",
@@ -784,10 +774,11 @@ class _TunnelRefreshWorker(QThread):
     وضعیت تازه از طریق callback مدیر تونل → سیگنال به پنجرهٔ اصلی می‌رسد.
     """
 
-    def __init__(self, cfg, force=False):
+    def __init__(self, cfg, force=False, reevaluate=False):
         super().__init__()
         self.cfg = dict(cfg)
         self.force = force
+        self.reevaluate = reevaluate
 
     def run(self):
         try:
@@ -799,11 +790,25 @@ class _TunnelRefreshWorker(QThread):
                     provider=self.cfg.get("provider", "gemini"),
                     base_url=tunnel.effective_base_url(self.cfg),
                     tunnel_cfg=tunnel_cfg, force=True)
+            elif self.reevaluate:
+                # 3.4.16 (pill وابسته به ارائه‌دهنده): ارائه‌دهنده
+                # (یا آدرسش) عوض شده — مسیر را برای ارائه‌دهندهٔ
+                # تازه حل کن تا pill همان‌جا به‌روز شود، نه تا تیک
+                # ۴۵ ثانیه‌ای یا ترجمهٔ بعدی. resolve_proxy همان
+                # ensure() است و وضعیت تازه از راه on_status به pill
+                # می‌رسد؛ وقتی ارائه‌دهنده همان قبلی است، ensure()
+                # بی‌سنجشِ تازه همان مسیر را برمی‌گرداند.
+                tunnel.resolve_proxy(self.cfg)
             else:
                 # تنظیمات جاری را هم به refresh بده تا کپیِ مدیر
                 # همگام بماند (PILL-TEARDOWN 3.4.8: بدون این، تیک
                 # فقط mode کهنهٔ آخرین ensure را می‌دید).
-                manager.refresh(tunnel_cfg=self.cfg.get("tunnel"))
+                # 3.4.16: ارائه‌دهندهٔ فعلی را هم بده تا مانیتور
+                # geminiِ ثابت را نسنجد — pill مالِ موتور فعال است.
+                manager.refresh(
+                    tunnel_cfg=self.cfg.get("tunnel"),
+                    provider=self.cfg.get("provider", "gemini"),
+                    base_url=tunnel.effective_base_url(self.cfg))
         except Exception:
             pass
 
@@ -1483,23 +1488,6 @@ class SettingsDialog(QDialog):
                 break
         mode_row.addWidget(self.combo_tunnel_mode, 1)
         self._lay_conn.addLayout(mode_row)
-        iso_row = QHBoxLayout()
-        iso_row.addWidget(QLabel(S("tunnel_isolation_label")))
-        self.combo_tunnel_isolation = QComboBox()
-        self.combo_tunnel_isolation.addItem(S("tunnel_isolation_auto"), "auto")
-        self.combo_tunnel_isolation.addItem(S("tunnel_isolation_on"), "on")
-        self.combo_tunnel_isolation.addItem(S("tunnel_isolation_off"), "off")
-        for i in range(self.combo_tunnel_isolation.count()):
-            if self.combo_tunnel_isolation.itemData(i) == tunnel_cfg.get("isolation", "auto"):
-                self.combo_tunnel_isolation.setCurrentIndex(i)
-                break
-        iso_row.addWidget(self.combo_tunnel_isolation, 1)
-        self._lay_conn.addLayout(iso_row)
-        self.lbl_tunnel_isolation_hint = QLabel(S("tunnel_isolation_hint"))
-        self.lbl_tunnel_isolation_hint.setWordWrap(True)
-        self.lbl_tunnel_isolation_hint.setStyleSheet(
-            f"color: {hint_color}; font-size: 9pt;")
-        self._lay_conn.addWidget(self.lbl_tunnel_isolation_hint)
         self.chk_tunnel_psiphon = QCheckBox(S("tunnel_psiphon"))
         self.chk_tunnel_psiphon.setChecked(bool(tunnel_cfg["psiphon"]))
         self.chk_tunnel_psiphon.toggled.connect(
@@ -2115,10 +2103,6 @@ class SettingsDialog(QDialog):
                 break
         self.chk_tunnel_psiphon.setChecked(True)
         self.txt_tunnel_region.setText("")
-        for i in range(self.combo_tunnel_isolation.count()):
-            if self.combo_tunnel_isolation.itemData(i) == "auto":
-                self.combo_tunnel_isolation.setCurrentIndex(i)
-                break
 
     def _on_anthropic_base_mode_changed(self, *_args):
         if self.combo_provider.currentData() != "anthropic":
@@ -2182,7 +2166,6 @@ class SettingsDialog(QDialog):
             "mode": mode if self.chk_tunnel.isChecked() else "direct",
             "psiphon": bool(self.chk_tunnel_psiphon.isChecked()),
             "region": self.txt_tunnel_region.text().strip().upper()[:2],
-            "isolation": self.combo_tunnel_isolation.currentData(),
         }
         if cfg["provider"] == "gemini":
             cfg["gemini_endpoint_version"] = 1
@@ -2264,12 +2247,29 @@ class BatchDialog(QDialog):
         layout.setSpacing(12)
 
         # --- بخش ۱: محدوده ---
+        # 3.4.16: محدوده و «ادامه/شروع از اول» دو انتخاب مستقل‌اند، نه
+        # چهار گزینهٔ یک لیست. پیش از این هر چهار رادیو والد یکسان
+        # (دیالوگ) داشتند و Qt آن‌ها را یک گروهِ شبه‌انحصاری می‌کرد:
+        # هم‌زمان «کل کتاب» و «ادامه…» تیک می‌خوردند، کلیک روی
+        # «محدودهٔ خاص» بی‌صدا «ادامه» را برمی‌داشت و «شروع از اول»
+        # محدودهٔ انتخاب‌شده را پاک می‌کرد. حالا دو QButtonGroup جدا
+        # هر بُعد را مستقل نگه می‌دارد.
         layout.addWidget(section_label(
             S("range_section"), dark=(self._theme_mode == "dark")
         ))
-        self.radio_all = QRadioButton(S("all_pages", n=num(total_pages)))
+        self._grp_range = QButtonGroup(self)
+        _missing_all = (
+            len(job.missing_pages(0, total_pages - 1))
+            if job is not None and total_pages > 0 else total_pages
+        )
+        self.radio_all = QRadioButton(S(
+            "all_pages", n=num(total_pages), m=num(_missing_all)))
+        self.radio_all.setAutoExclusive(False)
         self.radio_all.setChecked(True)
+        self._grp_range.addButton(self.radio_all)
         self.radio_range = QRadioButton(S("range_radio"))
+        self.radio_range.setAutoExclusive(False)
+        self._grp_range.addButton(self.radio_range)
         layout.addWidget(self.radio_all)
         layout.addWidget(self.radio_range)
 
@@ -2308,9 +2308,14 @@ class BatchDialog(QDialog):
         completed = job.count() if job else 0
         if completed:
             self.lbl_resume.setText(S("resume_text", n=num(completed)))
+            self._grp_resume = QButtonGroup(self)
             self.radio_keep = QRadioButton(S("keep_radio"))
-            self.radio_restart = QRadioButton(S("restart_radio"))
+            self.radio_keep.setAutoExclusive(False)
             self.radio_keep.setChecked(True)
+            self._grp_resume.addButton(self.radio_keep)
+            self.radio_restart = QRadioButton(S("restart_radio"))
+            self.radio_restart.setAutoExclusive(False)
+            self._grp_resume.addButton(self.radio_restart)
             layout.addWidget(self.radio_keep)
             layout.addWidget(self.radio_restart)
             self.radio_restart.toggled.connect(self._update_estimate)
@@ -2334,11 +2339,16 @@ class BatchDialog(QDialog):
         delay_row.addWidget(QLabel(S("delay_label")))
         self.spin_delay = QSpinBox()
         self.spin_delay.setRange(0, 30)
-        self.spin_delay.setSuffix(S("delay_suffix"))
         self.spin_delay.setValue(int(CONFIG_DEFAULTS["request_delay_sec"]))
         self.spin_delay.setMinimumWidth(110)
         align_spin_value_right(self.spin_delay)
         delay_row.addWidget(self.spin_delay)
+        # 3.4.16: واحد («ثانیه») دیگر suffix اسپین‌باکس نیست — با
+        # suffix، متن زیر استایل برنامه سمت چپ می‌افتاد و زیر فلش‌ها
+        # می‌رفت (تراز راستِ QLineEdit اثر نمی‌کرد؛ پروب پیکسلی
+        # 3.4.16). حالا عدد مثل دو اسپین دیگر راست‌چین است و واحد
+        # برچسبی جدا کنار آن می‌نشیند.
+        delay_row.addWidget(QLabel(S("delay_suffix").strip()))
         delay_row.addStretch()
         layout.addLayout(delay_row)
 
@@ -3005,6 +3015,15 @@ class ModernTranslatorApp(QMainWindow):
         # ۳۲۰ ثانیه زنده ماند. apply_settings فرزند را می‌کشد و pill
         # را همان‌جا به «مستقیم» برمی‌گرداند.
         tunnel.TunnelManager.get().apply_settings(new_cfg.get("tunnel"))
+        # 3.4.16 (pill وابسته به ارائه‌دهنده): ارائه‌دهنده/آدرس ممکن
+        # است عوض شده باشد — مسیر را برای ارائه‌دهندهٔ تازه همان‌جا
+        # بسنج تا pill تا تیک ۴۵ ثانیه‌ای روی حالت ارائه‌دهندهٔ قبلی
+        # نماند. در ترد جدا می‌دود تا ذخیره قفل نشود.
+        if (self._tunnel_refresh_worker is None
+                or not self._tunnel_refresh_worker.isRunning()):
+            self._tunnel_refresh_worker = _TunnelRefreshWorker(
+                self.cfg, reevaluate=True)
+            self._tunnel_refresh_worker.start()
         self.apply_theme()
         self.apply_output_direction()
         if new_cfg.get("ui_lang", "fa") != _UI_LANG:
@@ -3571,7 +3590,19 @@ class ModernTranslatorApp(QMainWindow):
         }
 
         self.txt_output.clear()
-        header = S("batch_header", a=num(start + 1), b=num(end + 1))
+        # 3.4.16: سربرگ محدودهٔ واقعیِ این اجرا را نشان می‌دهد، نه
+        # محدودهٔ انتخاب‌شده را. با «ادامه»، صفحات ذخیره‌شده رد
+        # می‌شوند و اولین صفحهٔ ناتمام اول است: missing_pages
+        # 0-based برمی‌گرداند و نمایش 1-based است — با ۵۶ صفحهٔ
+        # ذخیره‌شدهٔ پیوسته (۱ تا ۵۶) اولین ناتمام ۵۷ است، نه ۵۶.
+        # با «شروع از اول» ذخیره همین بالاتر پاک شده، پس missing
+        # کل محدوده است و سربرگ همان «از اول» می‌شود.
+        _todo_now = (
+            self.job.missing_pages(start, end)
+            if self.job is not None else []
+        )
+        _first_page = (_todo_now[0] + 1) if _todo_now else (start + 1)
+        header = S("batch_header", a=num(_first_page), b=num(end + 1))
         if qc:
             header += S("qc_on")
         self.txt_output.append(header)

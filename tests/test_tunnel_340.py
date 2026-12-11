@@ -130,21 +130,28 @@ def _install_fake_aether(tmpdir):
 class TestNormalizeTunnel(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(tunnel.normalize_tunnel(None),
-                         {"mode": "auto", "psiphon": True, "region": "",
-                          "isolation": "auto"})
+                         {"mode": "auto", "psiphon": True, "region": ""})
         self.assertEqual(tunnel.normalize_tunnel({}),
-                         {"mode": "auto", "psiphon": True, "region": "",
-                          "isolation": "auto"})
+                         {"mode": "auto", "psiphon": True, "region": ""})
 
     def test_stored_values_kept(self):
         got = tunnel.normalize_tunnel(
             {"mode": "tunnel", "psiphon": False, "region": "de"})
         self.assertEqual(got, {"mode": "tunnel", "psiphon": False,
-                               "region": "DE", "isolation": "auto"})
+                               "region": "DE"})
 
     def test_invalid_mode_falls_back_to_auto(self):
         got = tunnel.normalize_tunnel({"mode": "warp-only"})
         self.assertEqual(got["mode"], "auto")
+
+    def test_stored_isolation_is_ignored(self):
+        # 3.4.16 (ایراد ۶، جایگزین ایراد ۴): بخش جداسازی کامل حذف شد؛
+        # مقدار ذخیره‌شدهٔ قدیمی (auto/on/off/نامعتبر) نادیده گرفته
+        # می‌شود و کلید isolation اصلاً برنمی‌گردد.
+        for value in ("auto", "on", "off", "bogus"):
+            got = tunnel.normalize_tunnel({"isolation": value})
+            self.assertNotIn("isolation", got)
+        self.assertNotIn("isolation", tunnel.normalize_tunnel(None))
 
     def test_non_dict_falls_back_to_defaults(self):
         self.assertEqual(tunnel.normalize_tunnel("auto")["mode"], "auto")
@@ -260,8 +267,7 @@ class TestConfigMigration(unittest.TestCase):
         core.save_config(cfg)
         restored = core.load_config()
         self.assertEqual(restored["tunnel"],
-                         {"mode": "tunnel", "psiphon": True, "region": "DE",
-                          "isolation": "auto"})
+                         {"mode": "tunnel", "psiphon": True, "region": "DE"})
 
     def test_invalid_stored_mode_migrates_to_auto(self):
         cfg = dict(core.CONFIG_DEFAULTS)
@@ -767,10 +773,8 @@ class TestDirectTeardown(unittest.TestCase):
     and the pill stayed on 'secure connection'. Saving direct must
     now kill the child and flip the pill to 'direct'."""
 
-    DIRECT = {"mode": "direct", "psiphon": False, "region": "",
-              "isolation": "auto"}
-    AUTO = {"mode": "auto", "psiphon": True, "region": "",
-            "isolation": "auto"}
+    DIRECT = {"mode": "direct", "psiphon": False, "region": ""}
+    AUTO = {"mode": "auto", "psiphon": True, "region": ""}
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kaman_v348_teardown_")
@@ -1238,8 +1242,7 @@ class TestFailureCooldown(unittest.TestCase):
         self.assertIsNotNone(self.mgr._last_failure_at)
 
     def _cfg(self):
-        return {"mode": "auto", "psiphon": True, "region": "",
-                "isolation": "auto"}
+        return {"mode": "auto", "psiphon": True, "region": ""}
 
     def test_refresh_holds_error_state_during_cooldown(self):
         self._fail_once()
@@ -1260,7 +1263,7 @@ class TestFailureCooldown(unittest.TestCase):
     def test_settings_save_clears_cooldown(self):
         self._fail_once()
         self.mgr.apply_settings({"mode": "tunnel", "psiphon": True,
-                                 "region": "", "isolation": "auto"})
+                                 "region": ""})
         self.assertIsNone(self.mgr._last_failure_at)
         before = len(self.calls)
         self.mgr.refresh(tunnel_cfg=self._cfg())
@@ -1371,6 +1374,22 @@ class TestNoConsoleWindow(unittest.TestCase):
         self.assertEqual([c[0][0] for c in calls],
                          ["powershell", "tasklist"])
         self._assert_no_window(calls)
+
+    def test_aether_env_always_strips_system_proxy_vars(self):
+        # 3.4.16 (ایراد ۶): پروسس تونل همیشه از متغیرهای پروکسی VPN
+        # سیستم جدا ساخته می‌شود — دیگر هیچ کلید isolationای نیست که
+        # این را خاموش کند؛ _aether_env همیشه dict برمی‌گرداند، نه None.
+        fake_env = {"PATH": "C:\\Windows", "HTTP_PROXY": "http://1.2.3.4:8080",
+                    "HTTPS_PROXY": "http://1.2.3.4:8080",
+                    "ALL_PROXY": "socks5://1.2.3.4:1080",
+                    "AETHER_FOO": "1"}
+        with mock.patch.dict(tunnel.os.environ, fake_env, clear=True):
+            env = self.mgr._aether_env()
+        self.assertIsInstance(env, dict)
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "AETHER_FOO"):
+            self.assertNotIn(key, env)
+        self.assertEqual(env["NO_PROXY"], "localhost,127.0.0.1")
+        self.assertEqual(env["PATH"], "C:\\Windows")
 
     def test_list_psiphon_processes_spawns_without_window(self):
         calls = []
@@ -1525,11 +1544,111 @@ class TestResolveProxy(unittest.TestCase):
         self.assertEqual(proxy, "http://127.0.0.1:1835")
         self.assertEqual(route["via"], "tunnel")
 
+    def test_local_server_tears_down_stale_tunnel(self):
+        # 3.4.16 (pill وابسته به ارائه‌دهنده): تونلِ بالا مالِ
+        # gemini بود؛ با عوض شدن به سرور لوکال، pill باید همان‌جا
+        # «مستقیم» شود، نه اینکه روی «اتصال امن» بماند.
+        self.mgr.using_tunnel = True
+        self.mgr.http_port = 1835
+        self.mgr._route_provider = "gemini"
+        self.mgr._route_base_url = ""
+        self.mgr._route_mode = "auto"
+        cfg = dict(core.CONFIG_DEFAULTS, provider="openai",
+                   base_url="http://127.0.0.1:11434/v1")
+        proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        self.assertEqual(proxy, "")
+        self.assertEqual(route["via"], "direct")
+        self.assertFalse(self.mgr.using_tunnel)
+        self.assertEqual(self.mgr._route_provider, "openai")
+
+    def test_manual_proxy_tears_down_stale_tunnel(self):
+        self.mgr.using_tunnel = True
+        self.mgr.http_port = 1835
+        self.mgr._route_provider = "gemini"
+        self.mgr._route_base_url = ""
+        self.mgr._route_mode = "auto"
+        cfg = dict(core.CONFIG_DEFAULTS, provider="gemini",
+                   gemini_proxy="http://127.0.0.1:9999")
+        proxy, route = tunnel.resolve_proxy(cfg, manager=self.mgr)
+        self.assertEqual(proxy, "http://127.0.0.1:9999")
+        self.assertFalse(self.mgr.using_tunnel)
+
     def test_ensure_tunnel_forced_direct_returns_empty(self):
         cfg = dict(core.CONFIG_DEFAULTS, provider="gemini",
                    tunnel={"mode": "direct", "psiphon": True, "region": ""})
         self.assertEqual(tunnel.ensure_tunnel_forced(cfg, manager=self.mgr),
                          "")
+
+
+class TestProviderAwarePill(unittest.TestCase):
+    """3.4.16: pill وابسته به ارائه‌دهندهٔ فعلی است، نه فقط به اینکه
+    تونل بالاست یا نه. تونلِ بالا مالِ تصمیمِ ارائه‌دهندهٔ قبلی است؛
+    ensure() با ارائه‌دهندهٔ دیگر باید مستقیمِ او را دوباره بسنجد:
+    مستقیمِ تازه → تخریب + «مستقیم»، مسدود → همان تونل می‌ماند.
+    مانیتور دوره‌ای هم دیگر geminiِ ثابت را نمی‌سنجد."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kaman_v3416_pill_")
+        self.mgr = tunnel.TunnelManager(
+            vendor_dir=os.path.join(self.tmp, "vendor"),
+            data_dir=self.tmp)
+        # تونلِ بالا برای gemini را شبیه‌سازی کن (بدون اسپاون aether).
+        self.mgr.using_tunnel = True
+        self.mgr.http_port = 1835
+        self.mgr.is_active = True
+        self.mgr._route_provider = "gemini"
+        self.mgr._route_base_url = ""
+        self.mgr._route_mode = "auto"
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "DE"}
+
+    def tearDown(self):
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_same_provider_keeps_tunnel_without_reprobe(self):
+        def _boom(url):
+            raise AssertionError("must not probe the same provider")
+        self.mgr.verify_direct = _boom
+        route = self.mgr.ensure(mode="auto", provider="gemini")
+        self.assertTrue(route["using_tunnel"])
+        self.assertEqual(route["state"], "tunnel")
+
+    def test_switch_to_directly_reachable_tears_down(self):
+        self.mgr.verify_direct = lambda url: True
+        route = self.mgr.ensure(mode="auto", provider="openai",
+                                base_url="https://api.example.com")
+        self.assertFalse(self.mgr.using_tunnel)
+        self.assertEqual(route["state"], "direct")
+        self.assertEqual(self.mgr._route_provider, "openai")
+
+    def test_switch_to_blocked_keeps_tunnel(self):
+        self.mgr.verify_direct = lambda url: False
+        route = self.mgr.ensure(mode="auto", provider="anthropic")
+        self.assertTrue(self.mgr.using_tunnel)
+        self.assertEqual(route["state"], "tunnel")
+        self.assertEqual(self.mgr._route_provider, "anthropic")
+
+    def test_switch_to_local_tears_down(self):
+        route = self.mgr.ensure(mode="auto", provider="openai",
+                                base_url="http://127.0.0.1:11434/v1")
+        self.assertFalse(self.mgr.using_tunnel)
+        self.assertEqual(route["state"], "direct")
+
+    def test_refresh_uses_current_provider_not_hardcoded_gemini(self):
+        self.mgr.using_tunnel = False
+        self.mgr._route_provider = None
+        seen = {}
+
+        def fake_ensure(mode, provider, base_url="", **kw):
+            seen.update(mode=mode, provider=provider, base_url=base_url)
+            return {"state": "error"}
+
+        self.mgr.ensure = fake_ensure
+        self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.refresh(provider="openai",
+                         base_url="https://api.example.com")
+        self.assertEqual(seen.get("provider"), "openai")
+        self.assertEqual(seen.get("base_url"), "https://api.example.com")
 
 
 class _FakeAetherCase(unittest.TestCase):
