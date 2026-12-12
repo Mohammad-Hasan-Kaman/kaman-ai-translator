@@ -17,6 +17,7 @@ import base64
 import hashlib
 import threading
 import html as html_mod
+import http.client
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -27,7 +28,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.4.18"
+APP_VERSION = "3.4.19"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -70,6 +71,19 @@ class CancelledError(Exception):
     """عملیات توسط کاربر لغو شده."""
 
 
+class _HTTPStatusError(Exception):
+    """خطای HTTP با کد و بدنه — برای تصمیم fallback/retry در generate."""
+
+    def __init__(self, code, body):
+        super().__init__(f"HTTP {code}: {body}")
+        self.code = code
+        self.body = body or ""
+
+
+class _UpstreamStreamError(Exception):
+    """خطای بالادستی وسط استریم (SSE error chunk) — گذرا و قابل تلاش مجدد."""
+
+
 # --------------------------------------------------------------------------
 # زبان پیام‌های هسته (هماهنگ با زبان رابط کاربری: fa | en)
 # --------------------------------------------------------------------------
@@ -99,6 +113,10 @@ _MSGS = {
         "model_not_set": "نام مدل تنظیم نشده است (تنظیمات → مدل).",
         "empty_response": "پاسخ خالی از سرور دریافت شد.",
         "server_timeout": "زمان اتصال به سرور تمام شد (timeout).",
+        "server_stall": (
+            "سرور {sec} ثانیه هیچ داده‌ای نفرستاد؛ مسیر بالادستی گیر کرده است. "
+            "دوباره تلاش کنید یا مدل/سرور دیگری را امتحان کنید."
+        ),
         "server_error": "خطای سرور: {detail}",
         "parse_error": (
             "خروجی مدل قابل تحلیل نبود (JSON نامعتبر و body_text هم قابل استخراج نشد).\n"
@@ -171,6 +189,10 @@ _MSGS = {
         "model_not_set": "No model name is set (Settings → Model).",
         "empty_response": "The server returned an empty response.",
         "server_timeout": "The connection to the server timed out.",
+        "server_stall": (
+            "The server sent no data for {sec} seconds; the upstream route "
+            "is stuck. Try again or use another model/server."
+        ),
         "server_error": "Server error: {detail}",
         "parse_error": (
             "The model output could not be parsed (invalid JSON and no extractable body_text).\n"
@@ -253,17 +275,17 @@ CONFIG_DEFAULTS = {
     "tunnel": {"mode": "auto", "psiphon": True, "region": "",
                "local_tunnel": False},
     "gemini_endpoint_version": 1,
-    "model": "gemini-3.8-flash",
+    "model": "gemini-4-hydrogen",
     "direction": "en2fa",                 # en2fa | fa2en | en2ar | ar2en | fa2ar | ar2fa
     "ui_lang": "fa",                      # fa | en — زبان رابط کاربری
     "profiles": {},                       # حافظهٔ جدا برای هر موتور (در load_config ساخته می‌شود)
     "theme": "system",                    # system | dark | light
     "temperature": 0.1,
     "chunk_max_chars": 6000,
-    "context_tail_chars": 700,
+    "context_tail_chars": 1200,
     "request_delay_sec": 0,
     "structure_auto": True,      # (الف) تحلیل محلی ساختار هنگام باز کردن فایل
-    "structure_ai": False,       # (ب) پاس عمیق AI (۱ درخواست) — هزینه‌دار
+    "structure_ai": True,        # (ب) پاس عمیق AI (۱ درخواست برای هر کتاب، کش‌شده)
     "structure_editor": True,    # (ج) نمایش ویرایشگر تمپلیت در تنظیمات
 }
 
@@ -388,7 +410,7 @@ def jobs_dir():
 def default_profiles():
     """حافظهٔ پیش‌فرض هر موتور: کلید، آدرس سرور و مدلِ مخصوص خودش."""
     return {
-        "gemini": {"api_key": "", "base_url": "", "proxy": "", "model": "gemini-3.8-flash", "key_url": ""},
+        "gemini": {"api_key": "", "base_url": "", "proxy": "", "model": "gemini-4-hydrogen", "key_url": ""},
         "openai": {
             "api_key": "",
             "base_url": "http://localhost:11434/v1",
@@ -522,12 +544,15 @@ def _ensure_profiles(cfg, stored_profiles=None):
         )
     if cfg.get("provider", "gemini") == "anthropic":
         cfg["anthropic_base_mode"] = anthropic["base_mode"]
-    if gemini.get("model") in (None, "", "gemini-2.5-flash"):
-        gemini["model"] = "gemini-3.8-flash"
+    # 3.4.19: پیش‌فرض جمینای gemini-4-hydrogen شد؛ فقط پروفایل‌هایی که
+    # روی پیش‌فرضِ قبلی مانده‌اند جابه‌جا می‌شوند — انتخاب دستی کاربر
+    # (مثل gemini-3.6-flash) دست‌نخورده می‌ماند.
+    if gemini.get("model") in (None, "", "gemini-2.5-flash", "gemini-3.8-flash"):
+        gemini["model"] = "gemini-4-hydrogen"
     if cfg.get("provider", "gemini") == "gemini" and cfg.get("model") in (
-        None, "", "gemini-2.5-flash"
+        None, "", "gemini-2.5-flash", "gemini-3.8-flash"
     ):
-        cfg["model"] = "gemini-3.8-flash"
+        cfg["model"] = "gemini-4-hydrogen"
     cfg["profiles"] = profiles
     if cfg.get("provider", "gemini") == "gemini":
         cfg["gemini_proxy"] = profiles["gemini"].get("proxy", "")
@@ -672,11 +697,16 @@ def resource_path(name):
 JSON_SCHEMA_PART = (
     "You MUST return the output inside a valid JSON object with these exact keys:\n"
     "{\n"
-    "  \"title_or_headings\": \"Main title or headings (if none, leave empty)\",\n"
-    "  \"subtitles\": \"Subtitles (if none, leave empty)\",\n"
+    "  \"title_or_headings\": \"ONLY a main book/chapter title that stands alone as front "
+    "matter on this page (title page or chapter opening). Section headings INSIDE the text "
+    "flow do NOT belong here — keep them inside body_text in their original position. "
+    "If none, leave empty\",\n"
+    "  \"subtitles\": \"ONLY a front-matter subtitle under a main title; otherwise empty\",\n"
     "  \"authors\": \"Author names translated (if none, leave empty)\",\n"
     "  \"publisher\": \"Publisher name (if none, leave empty)\",\n"
-    "  \"body_text\": \"Main paragraph and content translation (if none, leave empty)\"\n"
+    "  \"body_text\": \"Complete translation in the ORIGINAL order. A heading that appears "
+    "inside the text stays exactly where it is, as its own line starting with '## '. "
+    "Never move headings to the top. (If none, leave empty)\"\n"
     "}\n"
 )
 
@@ -704,6 +734,15 @@ DIRECTIONS = {
             "BOOK STRUCTURE CONTEXT is provided, follow it as the house style.\n"
             "- If the text looks like table cells or figure captions, keep the cell separation and "
             "caption labels intact.\n"
+            "- Headings inside the text flow stay in body_text in their original position as a "
+            "line starting with '## '; title_or_headings is only for front matter.\n"
+            "- Persian orthography: use ZWNJ (نیم‌فاصله) correctly — می‌/نمی‌ + verb, plural "
+            "ها/های, comparative تر/ترین, ezafe ی after ه (خانه‌ی). Write footnote markers as "
+            "Persian digits attached to the preceding punctuation (e.g. .۹۴). Use … for "
+            "ellipsis, never ....\n"
+            "- Book/work titles: use the established Persian title if one exists; otherwise "
+            "keep the original title and add a literal Persian rendering in parentheses — "
+            "never a bare literal translation alone.\n"
             "- Keep the JSON structure perfectly clean."
         ),
         "labels": {
@@ -867,6 +906,15 @@ DIRECTIONS = {
             "(like [12]) unchanged; translate only the words around them.\n"
             "- Use ONE consistent Persian equivalent for each key term throughout the book; when a "
             "BOOK STRUCTURE CONTEXT is provided, follow it as the house style.\n"
+            "- Headings inside the text flow stay in body_text in their original position as a "
+            "line starting with '## '; title_or_headings is only for front matter.\n"
+            "- Persian orthography: use ZWNJ (نیم‌فاصله) correctly — می‌/نمی‌ + verb, plural "
+            "ها/های, comparative تر/ترین, ezafe ی after ه (خانه‌ی). Write footnote markers as "
+            "Persian digits attached to the preceding punctuation (e.g. .۹۴). Use … for "
+            "ellipsis, never ....\n"
+            "- Book/work titles: use the established Persian title if one exists; otherwise "
+            "keep the original title and add a literal Persian rendering in parentheses — "
+            "never a bare literal translation alone.\n"
             "- Keep the JSON structure perfectly clean."
         ),
         "labels": {
@@ -930,6 +978,10 @@ def build_qc_prompt(source, translation, direction):
         "4. Valid, well-formed output.\n"
         "5. Meaning fidelity — flag any sentence whose meaning drifted from the SOURCE, and fix "
         "it in the corrected translation.\n"
+        "6. Order and orthography — headings inside the flow must stay in their original "
+        "position (never hoisted to the top); when the target is Persian, check ZWNJ usage "
+        "(می‌/نمی‌, ها/های, تر/ترین, خانه‌ی), footnote markers as Persian digits attached to "
+        "punctuation, and … instead of ....\n"
         "Return ONLY JSON: {\"ok\": true} if the translation is already high quality, otherwise "
         "{\"ok\": false, \"issues\": [\"...\"], \"corrected_translation\": \"<full corrected "
         "translation>\"}"
@@ -1106,6 +1158,183 @@ def extract_body_text(raw):
     return None
 
 
+def _partial_body_text(raw):
+    """body_text را از JSONِ نیمه‌رسیده (استریم) بیرون می‌کشد — برای نمایش زنده.
+
+    برخلاف extract_body_text به کوتیشن پایانی نیاز ندارد؛ هرچه تا حالا
+    از مقدار body_text رسیده برگردانده می‌شود."""
+    if not raw:
+        return ""
+    match = re.search(r'"body_text"\s*:\s*"', raw)
+    if not match:
+        return ""
+    rest = raw[match.end():]
+    out = []
+    i = 0
+    while i < len(rest):
+        ch = rest[i]
+        if ch == "\\" and i + 1 < len(rest):
+            out.append(rest[i:i + 2])
+            i += 2
+            continue
+        if ch == '"':
+            break
+        out.append(ch)
+        i += 1
+    return _json_unescape("".join(out)).strip()
+
+
+
+# --------------------------------------------------------------------------
+# 3.4.19: پرداخت قطعی نگارش فارسی (نیم‌فاصله و هم‌خانواده‌ها)
+# نقص‌های اندازه‌گرفته‌شده روی خروجی واقعی: میکند/نمیتوانست، کتابها،
+# بزرگترین، خانوادهاش، پانوشت چسبیده (.94)، .... و ي/ك عربی. مدل هرقدر
+# هم خوب باشد این‌ها را گاه‌به‌گاه تولید می‌کند؛ تعمیر قطعی در کد، برای
+# همهٔ موتورها یکسان کار می‌کند و با تست واحد سنجیده می‌شود.
+# --------------------------------------------------------------------------
+
+_ZWNJ = "\u200c"
+_FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+# بن مضارع: فقط با شناسه (م/ی/د/یم/ید/ند) جدا می‌شود تا میدان/میزان سالم بمانند
+_PRESENT_STEMS = (
+    "کن شو رس نویس توان آی رو گو ده گیر زن خور خواب نشین ایست خواه دان بین "
+    "شنو خوان ساز آور گذار نه کش بر فرست رسان مان گرد افت خیز نشان پوش نوش "
+    "فروش خر دوز سوز آموز پرداز انداز گشای نمای فرمای ستای باش چرخ خند گری "
+    "رقص دو جه پر باز ناز تاز گذر نگر شمر سپر فشر گستر پرور آزار سپار گمار "
+    "شمار نگار میر"
+).split()
+# بن ماضی: شناسه اختیاری است (میکرد / میکردم)
+_PAST_STEMS = (
+    "کرد شد رسید نوشت توانست آمد رفت گفت داد گرفت زد خورد خوابید نشست ایستاد "
+    "خواست دانست دید شنید خواند ساخت آورد گذاشت نهاد کشید برد فرستاد رساند "
+    "ماند گشت افتاد خاست پوشید نوشید فروخت خرید دوخت سوخت آموخت پرداخت "
+    "انداخت گشود نمود فرمود ستود بود چرخید خندید گریست رقصید دوید جهید پرید "
+    "باخت نازید تاخت گذشت نگریست شمرد سپرد فشرد گسترد پرورد آزرد گماشت نگاشت "
+    "مرد کشت بست شکست جست رست آراست پیراست ویراست کاست"
+).split()
+_ENDINGS = "(?:یم|ید|ند|م|ی|د)"
+
+
+def _stem_alt(stems):
+    return "|".join(sorted(stems, key=len, reverse=True))
+
+
+_MI_PRESENT_RE = re.compile(
+    r"(?<![\w" + _ZWNJ + r"])(نمی|می)(" + _stem_alt(_PRESENT_STEMS) + r")"
+    + _ENDINGS + r"(?![\w" + _ZWNJ + r"])"
+)
+_MI_PAST_RE = re.compile(
+    r"(?<![\w" + _ZWNJ + r"])(نمی|می)(" + _stem_alt(_PAST_STEMS) + r")(ه)?("
+    + _ENDINGS + r")?(?![\w" + _ZWNJ + r"])"
+)
+_HA_EXCEPTIONS = {"تن", "به", "ره", "من"}
+_HAY_EXCEPTIONS = {"تن", "به", "ره", "من", "ده"}
+_TARIN_EXCEPTIONS = {"بیش"}
+_EZAFE_EXCEPTIONS = {"دهی", "وجهی", "شبهی", "بهی", "مهی", "نهی", "تهی", "شهی"}
+_AND_EXCEPTIONS = {"خواباند", "آموزاند", "پروراند"}
+_TAR_WORDS = (
+    "سختتر آسانتر سریعتر مهمتر قویتر ضعیفتر نزدیکتر دورتر زودتر دیرتر بالاتر "
+    "پایینتر جلوتر عقبتر روشنتر تاریکتر سنگینتر سبکتر گرمتر سردتر نرمتر "
+    "صافتر تیزتر کندتر تندتر سفتتر خشکتر جوانتر پیرتر تازهتر کهنهتر سادهتر "
+    "پیچیدهتر کاملتر دقیقتر کوچکتر بلندتر کوتاهتر پهنتر باریکتر ضخیمتر "
+    "نازکتر چاقتر لاغرتر زشتتر"
+).split()
+_COMPOUNDS = {
+    "زندگینامه": "زندگی" + _ZWNJ + "نامه",
+    "دلآزده": "دل" + _ZWNJ + "آزده",
+    "رواندرمانی": "روان" + _ZWNJ + "درمانی",
+    "روانکاوی": "روان" + _ZWNJ + "کاوی",
+    "روانپزشکی": "روان" + _ZWNJ + "پزشکی",
+    "ماها": "ماه" + _ZWNJ + "ها",
+}
+_DONE_AUX_RE = re.compile(
+    r"(?<![\w" + _ZWNJ + r"])(شده|کرده|گفته|آمده|رفته|داده|گرفته|نشسته|"
+    r"ایستاده|خواسته|دانسته|دیده|شنیده|خوانده|ساخته|آورده|گذاشته|نهاده|"
+    r"کشیده|برده|فرستاده|مانده|افتاده|پوشیده|نوشیده|فروخته|خریده|دوخته|"
+    r"سوخته|آموخته|پرداخته|انداخته|گشوده|نموده|فرموده|ستوده|بوده)"
+    r"(است|بودند|باشند|باشد|بود|شوند|شد)(?![\w" + _ZWNJ + r"])"
+)
+
+
+def polish_persian(text):
+    """تعمیر قطعی نگارش فارسی روی خروجی ترجمه — محافظه‌کار و بی‌خطر برای
+    واژه‌های درستی که شبیه نقص‌اند (میدان، تنها، دفتر، کارشناس، بهترین)."""
+    if not text:
+        return text
+    out = text.translate({0x064A: "ی", 0x0643: "ک", 0x0629: "ه", 0x0649: "ی"})
+    for wrong, right in _COMPOUNDS.items():
+        # پیشوندی هم می‌خورد (زندگینامهنویسان) مگر ماها که ماهانه را خراب می‌کند
+        tail = r"(?![\w" + _ZWNJ + r"])" if wrong == "ماها" else ""
+        out = re.sub(r"(?<![\w" + _ZWNJ + r"])" + wrong + tail, right, out)
+    out = re.sub(
+        r"(\w{2,})(نویسندگان|نویسنده|نویسان|نویسی)(?![\w" + _ZWNJ + r"])",
+        r"\1" + _ZWNJ + r"\2", out)
+    out = re.sub(r"(\w{3,})شناسی(?![\w" + _ZWNJ + r"])",
+                 r"\1" + _ZWNJ + "شناسی", out)
+    out = re.sub(
+        r"(\w{3,})شناس(?![\w" + _ZWNJ + r"])",
+        lambda m: m.group(0) if m.group(0) == "کارشناس"
+        else m.group(1) + _ZWNJ + "شناس", out)
+    out = _MI_PAST_RE.sub(
+        lambda m: m.group(1) + _ZWNJ + m.group(2) + (m.group(3) or "")
+        + (m.group(4) or ""), out)
+    out = _MI_PRESENT_RE.sub(
+        lambda m: m.group(0)[:len(m.group(1))] + _ZWNJ + m.group(0)[len(m.group(1)):],
+        out)
+    out = re.sub(
+        r"(?<![\w" + _ZWNJ + r"])(\w{2,})(هایی)(?![\w" + _ZWNJ + r"])",
+        lambda m: m.group(0) if m.group(1) in _HA_EXCEPTIONS
+        else m.group(1) + _ZWNJ + m.group(2), out)
+    out = re.sub(
+        r"(?<![\w" + _ZWNJ + r"])(\w{2,})(های)(?![\w" + _ZWNJ + r"])",
+        lambda m: m.group(0) if m.group(1) in _HAY_EXCEPTIONS
+        else m.group(1) + _ZWNJ + m.group(2), out)
+    out = re.sub(
+        r"(?<![\w" + _ZWNJ + r"])(\w{2,})(ها)(?![\w" + _ZWNJ + r"])",
+        lambda m: m.group(0) if m.group(1) in _HA_EXCEPTIONS
+        else m.group(1) + _ZWNJ + m.group(2), out)
+    out = re.sub(
+        r"(?<![\w" + _ZWNJ + r"])(\w{3,})(ترین)(?![\w" + _ZWNJ + r"])",
+        lambda m: m.group(0) if m.group(1) in _TARIN_EXCEPTIONS
+        else m.group(1) + _ZWNJ + m.group(2), out)
+    out = re.sub(r"(?<![\w" + _ZWNJ + r"])(\w*[گق])(تر)(?![\w" + _ZWNJ + r"])",
+                 r"\1" + _ZWNJ + r"\2", out)
+    for word in _TAR_WORDS:
+        out = re.sub(r"(?<![\w" + _ZWNJ + r"])" + word + r"(?![\w" + _ZWNJ + r"])",
+                     word[:-2] + _ZWNJ + "تر", out)
+    out = re.sub(
+        r"(?<![\w" + _ZWNJ + r"])(\w{2,}ه)(ی)(?![\w" + _ZWNJ + r"])",
+        lambda m: m.group(0) if m.group(0) in _EZAFE_EXCEPTIONS
+        else m.group(1) + _ZWNJ + m.group(2), out)
+    out = re.sub(
+        r"(?<![\w" + _ZWNJ + r"])(\w{2,}ه)(اش|ام|ات|مان|تان|شان)(?![\w" + _ZWNJ + r"])",
+        r"\1" + _ZWNJ + r"\2", out)
+    out = _DONE_AUX_RE.sub(r"\1 \2", out)
+    out = re.sub(
+        r"(?<![\w" + _ZWNJ + r"])(\w{4,})(اند)(?![\w" + _ZWNJ + r"])",
+        lambda m: m.group(0) if m.group(0) in _AND_EXCEPTIONS
+        else m.group(1) + _ZWNJ + m.group(2), out)
+    # پانوشت چسبیده به نشانهٔ جمله یا واژه: .94 -> .۹۴ ، (1939)100 -> (1939)۱۰۰
+    out = re.sub(
+        r"(?<!\d)([.!؟…])([0-9]{1,3})(?=[\s\n]|$)",
+        lambda m: m.group(1) + m.group(2).translate(_FA_DIGITS), out)
+    out = re.sub(
+        r"([»)])([0-9]{1,3})(?=[\s\n]|$)",
+        lambda m: m.group(1) + m.group(2).translate(_FA_DIGITS), out)
+    out = re.sub(
+        r"([\u0600-\u06FF])([0-9]{2,3})(?=[\s\n]|$)",
+        lambda m: m.group(1) + m.group(2).translate(_FA_DIGITS), out)
+    out = re.sub(r"(?<!\d)\.{2,}(?!\d)", "…", out)
+    out = re.sub(r"[ \t]+([،؛؟])", r"\1", out)
+    out = re.sub(r"«[ \t]+", "«", out)
+    out = re.sub(r"[ \t]+»", "»", out)
+    out = re.sub(r"(نمی|می)" + _ZWNJ + r"[ \t]+", r"\1" + _ZWNJ, out)
+    out = re.sub(r"[ \t]+" + _ZWNJ, _ZWNJ, out)
+    out = re.sub(r"[ ]{2,}", " ", out)
+    return out
+
+
 def response_to_output(raw, direction):
     """تبدیل خروجی خامِ مدل به متن ترجمهٔ تمیز — هرگز JSON خام نمایش داده نمی‌شود.
 
@@ -1113,15 +1342,16 @@ def response_to_output(raw, direction):
     (رایج در مدل‌های کاستوم/لوکال) → خطای صریح فارسی.
     """
     raw = (raw or "").strip()
+    to_persian = direction.endswith("2fa")
     data = parse_json_response(raw)
     if isinstance(data, dict):
         out = assemble_output(data, direction)
         if out.strip():
-            return out
+            return polish_persian(out) if to_persian else out
 
     body = extract_body_text(raw)
     if body:
-        return body
+        return polish_persian(body) if to_persian else body
 
     cleaned = raw
     if cleaned.startswith("```"):
@@ -1129,7 +1359,7 @@ def response_to_output(raw, direction):
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     if cleaned and not cleaned.lstrip().startswith("{") and not cleaned.lstrip().startswith('"'):
         # مدلِ بدون JSON پاسخ داده — همان متن، ترجمه است
-        return cleaned
+        return polish_persian(cleaned) if to_persian else cleaned
 
     raise TranslationError(msg("parse_error"))
 
@@ -1401,7 +1631,8 @@ def _url_opener(proxy_url=""):
 class BaseEngine:
     provider = "?"
 
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         raise NotImplementedError
 
     def test(self):
@@ -1461,7 +1692,7 @@ class GeminiEngine(BaseEngine):
             api_key=api_key,
             http_options=types.HttpOptions(**http_options),
         )
-        self.model = model or "gemini-3.8-flash"
+        self.model = model or "gemini-4-hydrogen"
         self.temperature = float(temperature)
         self.last_used_model = self.model
 
@@ -1486,8 +1717,8 @@ class GeminiEngine(BaseEngine):
         # Google may temporarily return 503 for a hot model. Only when using
         # the shipped default, fall back to another stable structured-output
         # model; custom model choices remain under the user's control.
-        if self.model == "gemini-3.8-flash":
-            models.append("gemini-3.6-flash")
+        if self.model == "gemini-4-hydrogen":
+            models.append("gemini-3.8-flash")
         last_err = None
         for model_index, model in enumerate(models):
             delay = 2
@@ -1561,7 +1792,8 @@ class GeminiEngine(BaseEngine):
             message += "\n" + msg("gemini_fallback", model=self.last_used_model)
         return ok, message
 
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         if image_png:
             from google.genai import types
 
@@ -1731,11 +1963,10 @@ class OpenAICompatEngine(BaseEngine):
                     msg("server_connect_failed", url=self.base_url, detail=exc.reason)
                 ) from exc
             except TimeoutError as exc:
-                last_error = exc
-                if attempt < 3:
-                    time.sleep(delay)
-                    delay *= 2
-                    continue
+                # 3.4.19: تایم‌اوت خواندن یعنی بالادست گیر کرده است؛
+                # ارسال دوبارهٔ همان درخواست سنگین فقط انتظار را چند
+                # برابر می‌کند (600 ثانیه × ۴ تلاش، بی‌صدا). همان‌جا
+                # با خطای واضح تمام شو.
                 raise TranslationError(msg("server_timeout")) from exc
             except json.JSONDecodeError as exc:
                 # بدنهٔ واقعاً خراب/نصفه (نه دادهٔ اضافیِ بعد از
@@ -1769,7 +2000,8 @@ class OpenAICompatEngine(BaseEngine):
             return joined or None
         return None
 
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         self._discover_model()
 
         if image_png:
@@ -1796,6 +2028,72 @@ class OpenAICompatEngine(BaseEngine):
             "messages": messages,
             "temperature": self.temperature,
         }
+        # 3.4.19: اول استریم — توکن‌ها همان‌طور که می‌رسند دیده می‌شوند و
+        # سکوت طولانی (مسیر بالادستیِ مرده) در سقف مشخص با خطای واضح
+        # تمام می‌شود، نه آویزان تا ۶۰۰ ثانیه × ۴ تلاش. سروری که استریم
+        # یا response_format را رد کند، پله‌پله به مسیر قبلی برمی‌گردد.
+        variants = []
+        if json_mode:
+            variants.append({**payload, "stream": True,
+                             "response_format": {"type": "json_object"}})
+        variants.append({**payload, "stream": True})
+        delay = 2
+        last_error = None
+        for attempt in range(4):
+            rejected_all = True
+            for variant in list(variants):
+                try:
+                    text, finish = self._post_stream(variant, on_delta=on_delta)
+                    return self._checked_text(text, finish)
+                except _HTTPStatusError as exc:
+                    last_error = exc
+                    folded = exc.body.casefold()
+                    if exc.code in (400, 422) and (
+                            "response_format" in folded or "stream" in folded):
+                        variants.remove(variant)
+                        continue
+                    rejected_all = False
+                    if exc.code == 429 and attempt == 3:
+                        raise QuotaExhaustedError(
+                            msg("server_quota", detail=exc.body[:300])) from exc
+                    if exc.code in (429, 500, 502, 503) and attempt < 3:
+                        break
+                    raise TranslationError(
+                        msg("server_http_error", code=exc.code,
+                            detail=exc.body[:300])) from exc
+                except TranslationError:
+                    # سکوت/تایم‌اوت (server_stall) — بدون تلاش مجدد
+                    raise
+                except ValueError as exc:
+                    # بدنهٔ خراب/نصفه (سرور استریم را نادیده گرفت و JSON
+                    # خراب داد) — مثل _post قدیمی دوباره تلاش می‌شود.
+                    last_error = exc
+                    rejected_all = False
+                    break
+                except (urllib.error.URLError, ConnectionError, OSError,
+                        http.client.HTTPException,
+                        _UpstreamStreamError) as exc:
+                    # قطع اتصال (سریع و مشخص) مثل قبل دوباره تلاش می‌شود؛
+                    # سکوتِ بدون داده این‌جا نمی‌آید (server_stall است).
+                    last_error = exc
+                    rejected_all = False
+                    break
+            if rejected_all:
+                break
+            if attempt < 3:
+                time.sleep(delay)
+                delay *= 2
+                continue
+            if isinstance(last_error, urllib.error.URLError):
+                raise TranslationError(msg(
+                    "server_connect_failed", url=self.base_url,
+                    detail=last_error.reason)) from last_error
+            if isinstance(last_error, _HTTPStatusError):
+                raise TranslationError(msg(
+                    "server_http_error", code=last_error.code,
+                    detail=last_error.body[:300])) from last_error
+            raise TranslationError(msg("server_error", detail=last_error))
+        # سرور استریم را رد کرد: مسیر غیراستریمی قبلی
         if json_mode:
             # درخواست JSONِ ساختاریافته؛ بعضی سرورها پشتیبانی نمی‌کنند → تلاش مجدد بدون آن
             payload["response_format"] = {"type": "json_object"}
@@ -1810,18 +2108,164 @@ class OpenAICompatEngine(BaseEngine):
                     raise
         else:
             resp = self._post(payload)
+        return self._checked_text(self._extract_content(resp),
+                                  self._finish_of(resp))
+
+    @staticmethod
+    def _checked_text(text, finish):
         # پاسخ نصفه (پر شدن کانتکست) را همین‌جا تشخیص بده؛ وگرنه پایین‌دست
         # به‌صورت خطای گنگ «JSON نامعتبر» دیده می‌شود و کاربر علت را نمی‌فهمد.
-        try:
-            finish = resp["choices"][0].get("finish_reason")
-        except (KeyError, IndexError, TypeError, AttributeError):
-            finish = None
         if finish in ("length", "max_tokens"):
             raise TranslationError(msg("truncated_error"))
-        text = self._extract_content(resp)
         if not text:
             raise TranslationError(msg("empty_response"))
         return text
+
+    @staticmethod
+    def _finish_of(resp):
+        try:
+            return resp["choices"][0].get("finish_reason")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            return None
+
+    # 3.4.19: سقف‌های استریم — تا اولین محتوا مسیر کند مجاز است (پایهٔ ON
+    # در 3.4.17 مجموعاً ۴۵۳ ثانیه طول کشید و در پروب گیت 3.4.19 اولین
+    # بایت از ۲۴۰ ثانیه دیرتر آمد؛ سقف تنگ‌تر ترجمهٔ سالم را می‌کشد)؛
+    # بعد از شروع جریان، سکوت طولانی‌تر از STALL یعنی مسیر مرده است.
+    STREAM_FIRST_CONTENT_SEC = 480
+    STREAM_STALL_SEC = 90
+    STREAM_TOTAL_CAP_SEC = 1500
+
+    def _post_stream(self, payload, on_delta=None):
+        """POST استریمی (SSE)؛ (محتوای انباشته، finish_reason) برمی‌گرداند.
+
+        خطای HTTP با _HTTPStatusError می‌آید تا generate دربارهٔ
+        fallback/retry تصمیم بگیرد؛ سکوت با TranslationError(server_stall)
+        و بدون تلاش مجدد. سروری که استریم را نادیده بگیرد و JSON معمولی
+        بدهد هم خوانده می‌شود.
+        """
+        import queue as _queue
+
+        url = f"{self.base_url}/chat/completions"
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "Accept": "text/event-stream",
+            },
+            method="POST",
+        )
+        try:
+            resp = self._opener.open(req, timeout=self.STREAM_FIRST_CONTENT_SEC)
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read().decode("utf-8", "replace")[:500]
+            except Exception:
+                body = ""
+            raise _HTTPStatusError(exc.code, body) from exc
+        except TimeoutError as exc:
+            raise TranslationError(
+                msg("server_stall", sec=self.STREAM_FIRST_CONTENT_SEC)) from exc
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text/event-stream" not in ctype:
+            try:
+                body = resp.read().decode("utf-8", "replace")
+            finally:
+                resp.close()
+            parsed = _loads_first_json(body)
+            return (self._extract_content(parsed) or "").strip(), self._finish_of(parsed)
+
+        lines = _queue.Queue()
+
+        def _reader():
+            try:
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    lines.put(line)
+            except Exception as exc:  # noqa: BLE001
+                lines.put(exc)
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=_reader, daemon=True).start()
+        parts = []
+        finish = None
+        started = time.time()
+        last_data = started
+        last_emit = 0.0
+        try:
+            while True:
+                now = time.time()
+                if now - started > self.STREAM_TOTAL_CAP_SEC:
+                    raise TranslationError(msg("server_timeout"))
+                budget = (self.STREAM_FIRST_CONTENT_SEC if not parts
+                          else self.STREAM_STALL_SEC)
+                wait = min(5.0, budget - (now - last_data))
+                if wait <= 0:
+                    raise TranslationError(msg("server_stall", sec=budget))
+                try:
+                    item = lines.get(timeout=wait)
+                except _queue.Empty:
+                    continue
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    if isinstance(item, TimeoutError):
+                        raise TranslationError(
+                            msg("server_stall", sec=self.STREAM_STALL_SEC)) from item
+                    raise item
+                last_data = time.time()
+                line = item.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except ValueError:
+                    continue
+                if isinstance(chunk, dict) and chunk.get("error"):
+                    err = chunk["error"]
+                    detail = err.get("message") if isinstance(err, dict) else str(err)
+                    # خطای بالادستی وسط استریم (مثل قطع اتصال upstream در
+                    # 9Router) گذراست — مثل قطع اتصال دوباره تلاش می‌شود،
+                    # نه خطای نهایی. (پروب گیت 3.4.19)
+                    raise _UpstreamStreamError(str(detail))
+                try:
+                    choice = chunk["choices"][0]
+                except (KeyError, IndexError, TypeError):
+                    continue
+                if choice.get("finish_reason"):
+                    finish = choice["finish_reason"]
+                delta = (choice.get("delta") or {}).get("content")
+                texts = []
+                if isinstance(delta, str) and delta:
+                    texts.append(delta)
+                elif isinstance(delta, list):
+                    for part in delta:
+                        if isinstance(part, dict) and part.get("type") in (None, "text"):
+                            if part.get("text"):
+                                texts.append(part["text"])
+                if texts:
+                    parts.extend(texts)
+                    if on_delta and time.time() - last_emit >= 0.8:
+                        last_emit = time.time()
+                        try:
+                            on_delta("".join(parts))
+                        except Exception:
+                            pass
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        return "".join(parts).strip(), finish
 
     def test(self):
         ok, message = super().test()
@@ -1918,11 +2362,10 @@ class AnthropicEngine(BaseEngine):
                     msg("anthropic_network_error", detail=exc.reason)
                 ) from exc
             except TimeoutError as exc:
-                last_error = exc
-                if attempt < 3:
-                    time.sleep(delay)
-                    delay *= 2
-                    continue
+                # 3.4.19: تایم‌اوت خواندن یعنی بالادست گیر کرده است؛
+                # ارسال دوبارهٔ همان درخواست سنگین فقط انتظار را چند
+                # برابر می‌کند (600 ثانیه × ۴ تلاش، بی‌صدا). همان‌جا
+                # با خطای واضح تمام شو.
                 raise TranslationError(msg("server_timeout")) from exc
         raise TranslationError(msg("anthropic_network_error", detail=last_error))
 
@@ -1938,7 +2381,8 @@ class AnthropicEngine(BaseEngine):
                         parts.append(text)
         return "\n".join(parts).strip()
 
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         if json_mode and system:
             system = system + "\nReturn only valid JSON, nothing else."
         user_content = [{"type": "text", "text": prompt}]
@@ -2069,7 +2513,7 @@ def make_engine(cfg, proxy_url=None):
         gemini_endpoint = ""
     return GeminiEngine(
         key,
-        cfg.get("model", "gemini-3.8-flash"),
+        cfg.get("model", "gemini-4-hydrogen"),
         cfg.get("temperature", 0.1),
         base_url=gemini_endpoint,
         proxy_url=(
@@ -2203,6 +2647,9 @@ def extract_page_text(page_obj):
     parent = getattr(page_obj, "parent", None)
     if parent is not None:
         text = clean_page_text(text, detect_repeated_lines(parent))
+    # 3.4.19: شمارهٔ پانوشتِ بالانویس در استخراج به نشانهٔ جمله می‌چسبد
+    # (it.94) و مدل همان را کپی می‌کند؛ جدا کن تا پانوشت شناخته شود.
+    text = re.sub(r"(?<![0-9])([.!?\"”’])([0-9]{1,3})(?=\s|$)", r"\1 \2", text)
     return text
 
 
@@ -2252,7 +2699,8 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
             return "", context_tail, None
         if on_progress:
             on_progress(0, 1)
-        pix = page_obj.get_pixmap(matrix=pymupdf.Matrix(2, 2))
+        # 3.4.19: ۲۱۶ DPI به‌جای ۱۴۴ — خوانایی حروف ریز و پانوشت در OCR مدل
+        pix = page_obj.get_pixmap(matrix=pymupdf.Matrix(3, 3))
         raw = engine.generate(
             build_image_prompt(direction), system=system, image_png=pix.tobytes("png")
         )
@@ -2287,13 +2735,28 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                 time.sleep(step)
                 waited += step
         prompt = build_prompt(chunk, direction, tail)
-        raw = engine.generate(prompt, system=system)
+        # 3.4.19: نمایش زندهٔ استریم — فقط پسوند تازهٔ body فرستاده
+        # می‌شود (نمای تک‌صفحه append می‌کند)؛ ۸ نویسهٔ آخر نگه داشته
+        # می‌شود تا escape نیمه‌رسیده نمایش را خراب نکند.
+        streamed = {"sent": 0, "any": False}
+
+        def _delta(raw_so_far):
+            body = _partial_body_text(raw_so_far)
+            upto = max(0, len(body) - 8)
+            if upto > streamed["sent"]:
+                suffix = body[streamed["sent"]:upto]
+                streamed["sent"] = upto
+                streamed["any"] = True
+                on_partial(suffix)
+
+        raw = engine.generate(prompt, system=system,
+                              on_delta=_delta if on_partial else None)
         out = response_to_output(raw, direction)
         results.append(out)
         tail = rolling_context(out, cfg)
         if on_progress:
             on_progress(index, total)
-        if on_partial:
+        if on_partial and not streamed["any"]:
             on_partial(out)
 
     return "\n\n".join(results), tail, source
@@ -2315,7 +2778,8 @@ def review_translation(engine, source, translation, direction, cfg):
     # اصلاحیه باید دست‌کم نصف ترجمه باشد؛ آستانهٔ شل‌تر یعنی QC می‌تواند
     # بی‌سروصدا تا دو سوم صفحه را حذف کند و صفحه «ترجمه‌شده» ثبت شود
     if isinstance(corrected, str) and len(corrected.strip()) >= max(40, len(translation) // 2):
-        return corrected.strip()
+        fixed = corrected.strip()
+        return polish_persian(fixed) if direction.endswith("2fa") else fixed
     return translation
 
 
@@ -2601,6 +3065,18 @@ def _page_image_data_uri(doc, page):
     return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
+def _html_translation(text):
+    """متن ترجمه برای HTML: سطرهای «## » سرفصل واقعی می‌شوند، بقیه escape."""
+    parts = []
+    for line in (text or "").split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            parts.append(f"<h3>{html_mod.escape(stripped[3:].strip())}</h3>")
+        else:
+            parts.append(html_mod.escape(line))
+    return "\n".join(parts)
+
+
 def export_html(job, doc, source_name, out_dir, direction="en2fa"):
     """کتاب کامل HTML با تصاویر توکار (قابل چاپ / ذخیره به‌صورت PDF).
 
@@ -2625,7 +3101,7 @@ def export_html(job, doc, source_name, out_dir, direction="en2fa"):
         sections.append(
             f'<section id="page-{page + 1}">'
             f'<div class="page-num">{labels["page_rule"].format(n=page + 1)}</div>'
-            f'<div class="translation">{html_mod.escape(text)}</div>'
+            f'<div class="translation">{_html_translation(text)}</div>'
             f"{img_tag}"
             f"</section>"
         )
@@ -2643,6 +3119,7 @@ def export_html(job, doc, source_name, out_dir, direction="en2fa"):
   section {{ margin: 28px 0; page-break-inside: avoid; }}
   .page-num {{ color: #2563eb; font-weight: bold; text-align: center; margin-bottom: 10px; }}
   .translation {{ white-space: pre-wrap; font-size: 15px; text-align: justify; }}
+  .translation h3 {{ font-size: 17px; margin: 18px 0 8px; }}
   .page-img {{ width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; margin-top: 16px; }}
   @media print {{ .page-img {{ max-height: 90vh; object-fit: contain; }} }}
 </style>

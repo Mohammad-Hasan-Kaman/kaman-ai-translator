@@ -182,7 +182,7 @@ class ReportedIssueTests(unittest.TestCase):
         core._ensure_profiles(cfg, {
             "gemini": {"api_key": "", "base_url": "", "model": "gemini-2.5-flash"}
         })
-        self.assertEqual(cfg["model"], "gemini-3.8-flash")
+        self.assertEqual(cfg["model"], "gemini-4-hydrogen")
 
     def test_legacy_openai_default_is_not_migrated_as_gemini_endpoint(self):
         cfg = dict(core.CONFIG_DEFAULTS, provider="gemini")
@@ -353,7 +353,7 @@ class ReportedIssueTests(unittest.TestCase):
     def test_default_gemini_falls_back_after_temporary_model_overload(self):
         from google.genai.errors import APIError
 
-        engine = core.GeminiEngine("test-key", "gemini-3.8-flash")
+        engine = core.GeminiEngine("test-key", "gemini-4-hydrogen")
         overloaded = APIError(503, {"message": "model currently experiencing high demand"})
         expected = object()
         engine.client.models.generate_content = mock.Mock(
@@ -363,8 +363,8 @@ class ReportedIssueTests(unittest.TestCase):
             response = engine._call("prompt", None, False)
         self.assertIs(response, expected)
         called_models = [call.kwargs["model"] for call in engine.client.models.generate_content.call_args_list]
-        self.assertEqual(called_models, ["gemini-3.8-flash"] * 4 + ["gemini-3.6-flash"])
-        self.assertEqual(engine.last_used_model, "gemini-3.6-flash")
+        self.assertEqual(called_models, ["gemini-4-hydrogen"] * 4 + ["gemini-3.8-flash"])
+        self.assertEqual(engine.last_used_model, "gemini-3.8-flash")
 
     # ---- v3.2.1: گزارش‌های تست کاربر روی v3.2.0 ----
 

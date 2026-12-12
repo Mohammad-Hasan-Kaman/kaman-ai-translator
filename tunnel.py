@@ -51,6 +51,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import psiphon_servers
+
 AETHER_VERSION = "2.4.0"
 APP_DATA_FOLDER = "Kaman AI Translator"
 
@@ -536,6 +538,48 @@ class TunnelManager:
                 return cand
         return None
 
+    def bundled_vendor_dir(self):
+        """پوشهٔ vendor باندل‌شده (لیست سایفون آنجاست) — همان ترتیب
+        اولویت باینری اتر: کنار exe نصب‌شده، vendor_dir، _MEI، ریپو."""
+        candidates = []
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "vendor"))
+        if self.vendor_dir:
+            candidates.append(self.vendor_dir)
+        if hasattr(sys, "_MEIPASS"):
+            candidates.append(os.path.join(sys._MEIPASS, "vendor"))
+        here = os.path.dirname(os.path.abspath(__file__))
+        candidates.append(os.path.join(here, "vendor"))
+        for cand in candidates:
+            if os.path.isfile(os.path.join(
+                    cand, psiphon_servers.LIST_FILE)):
+                return cand
+        return candidates[0] if candidates else here
+
+    def updater_vendor_dir(self):
+        """هدف جایگزینی آپدیت‌کننده: vendor کنار exe نصب‌شده (یا ریپو در
+        dev) — هرگز _MEI موقت PyInstaller، وگرنه آپدیت با بستن برنامه
+        گم می‌شود. لیست باندل برای بوت‌استرپ جداگانه از
+        bundled_vendor_dir خوانده می‌شود."""
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            return os.path.join(exe_dir, "vendor")
+        if self.vendor_dir:
+            return self.vendor_dir
+        here = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(here, "vendor")
+
+    def psiphon_entries_path(self):
+        """فایل ورودی‌های بررسی‌شدهٔ لیست سایفون یا None (3.4.19:
+        بوت‌استرپ — اولین اتصال سایفون به دانلود لیست وابسته نیست).
+        باندل تازه‌تر هنگام همین فراخوانی جای لیست فعال را می‌گیرد."""
+        try:
+            return psiphon_servers.ensure_entries(
+                self.bundled_vendor_dir(), self.data_dir())
+        except Exception:
+            return None
+
     def _log(self, text):
         if self.on_log:
             try:
@@ -830,6 +874,53 @@ class TunnelManager:
         self._emit()
         return self.proc is None and not self._our_psiphon_alive()
 
+    def stop_for_core_update(self, timeout_s=15):
+        """تونل را برای تعویض فایل هسته ببند، ولی مدیر را قابل‌راه‌اندازی
+        نگه دار.
+
+        stop() مخصوص بستن برنامه است و _shutting_down را برای همیشه
+        روشن می‌گذارد؛ آپدیت‌کننده اگر همان را صدا بزند، تست سلامتِ
+        هستهٔ تازه در ensure() همان‌جا cancelled می‌شود و اتصال امن تا
+        بستن و باز کردن برنامه مرده می‌ماند (پروب زندهٔ 3.4.19:
+        health-tunnel-not-up). این مسیر نردبان جاری را لغو می‌کند،
+        فرزندها را می‌کشد و پرچم‌ها را پاک می‌کند تا ensure() بعدی
+        با هستهٔ تازه بالا بیاید. اگر برنامه واقعاً در حال بسته‌شدن
+        باشد، چیزی را زنده نمی‌کند و False برمی‌گرداند."""
+        if self._shutting_down:
+            return False
+        self.request_stop()
+        if not self._lock.acquire(timeout=timeout_s):
+            return False
+        try:
+            if self._shutting_down:
+                return False
+            deadline = time.monotonic() + 8
+            while True:
+                self._kill_proc(wait_s=2, reap_psiphon=True)
+                if self.proc is None and not self._our_psiphon_alive():
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.3)
+            self._forced = False
+            self.is_active = False
+            self.using_tunnel = False
+            self.http_port = 0
+            self.socks_port = 0
+            self.protocol_label = None
+            self.exit_ip = None
+            self.exit_country = None
+            self.last_error = None
+            self._last_failure_at = None
+            self._route_provider = None
+            self._route_base_url = None
+            self._route_mode = None
+            self._clear_stop()
+            self._emit()
+            return self.proc is None and not self._our_psiphon_alive()
+        finally:
+            self._lock.release()
+
     def note_direct(self, provider, base_url, mode):
         """مسیرِ بدون تونل برای ارائه‌دهندهٔ فعلی ثبت شود (3.4.16:
         pill وابسته به ارائه‌دهنده).
@@ -842,7 +933,14 @@ class TunnelManager:
         تخریب می‌شود تا pill همان‌جا «مستقیم» شود. وقتی تونلی بالا
         نیست فقط وضعیت تازه emit می‌شود (ارزان و بی‌خطر).
         """
-        with self._lock:
+        # 3.4.19: قفل با سقف گرفته می‌شود — شروع ترجمهٔ موتور لوکال
+        # هرگز نباید پشت یک refresh گیرکرده بایستد (متن خالیِ بی‌پایان).
+        # اگر قفل مشغول بود، کتاب‌داری pill به تیک بعدی می‌رسد؛ مسیر
+        # مستقیم همین حالا برگردانده می‌شود.
+        if not self._lock.acquire(timeout=3.0):
+            self._log("note_direct: tunnel lock busy, skipping pill update")
+            return {"state": "direct", "using_tunnel": False}
+        try:
             self._set_route(provider, base_url, mode)
             if self.proc is not None or self.using_tunnel:
                 return self._teardown_locked()
@@ -850,6 +948,8 @@ class TunnelManager:
             self.is_active = True
             self.last_check = time.strftime("%H:%M:%S")
             return self._emit()
+        finally:
+            self._lock.release()
 
     def _teardown_locked(self):
         """تونل را بکش و وضعیت را «مستقیم» کن؛ فقط وقتی قفل دست
@@ -1190,6 +1290,12 @@ class TunnelManager:
             args += ["--peer", MASQUE_PEER]
         region = (self._settings.get("region") or "").strip().upper()
         if attempt["id"].startswith("psiphon"):
+            # 3.4.19: لیست امضاشدهٔ باندل‌شده به اتر داده می‌شود تا
+            # اولین اتصال سایفون منتظر دانلود لیست نماند؛ بدون لیست
+            # سالم پرچم حذف می‌شود و سایفون خودش لیست می‌گیرد.
+            entries = self.psiphon_entries_path()
+            if entries:
+                args += ["--psiphon-server-entries", entries]
             # PattN's working setup uses a JP Psiphon exit; when the user
             # has not chosen a region, the Psiphon fallback defaults to JP
             # (an explicit user region still wins).
@@ -1301,9 +1407,14 @@ class TunnelManager:
         pinned = self._pinned_http_port()
         reserved = {pinned} if pinned else set()
         self.socks_port = self.free_port(exclude=reserved)
-        if pinned:
+        if pinned and attempt["id"] != "psiphon":
             self.http_port = pinned
         else:
+            # 3.4.19: در تلاش سایفونِ زنجیره‌ای با پورت ثابت، پروکسی
+            # اصلی WARP نباید روی همان پورت ثابت بنشیند — شنوندهٔ HTTP
+            # سایفون همان پورت را می‌خواهد و اتر با «address in use»
+            # می‌میرد (پروب گیت: هر سه تلاش سایفون همین‌طور مردند).
+            # پورت ثابت مال سایفون است و موقع موفقیت http_port می‌شود.
             self.http_port = self.free_port(
                 exclude={self.socks_port} | reserved)
         if attempt["id"] == "psiphon":
@@ -1460,12 +1571,19 @@ class TunnelManager:
         # 3.4.17 («تونل برای لوکال‌هاست»): با موتور لوکال و این گزینهٔ
         # روشن، تونلِ خود برنامه بالا می‌ماند تا سرویس لوکال از آن
         # بگذرد. ریشهٔ لوکال از راه پروکسیِ راه‌دور قابل سنجش نیست
-        # (127.0.0.1 از خروجی تونل به خود کاربر برنمی‌گردد)؛ پس
-        # صحت‌سنجی فقط با مقصدهای عمومی انجام می‌شود.
+        # (127.0.0.1 از خروجی تونل به خود کاربر برنمی‌گردد).
+        # 3.4.19: هدف سنجش ریشهٔ یک API هوش مصنوعی است، نه مقصد عمومی:
+        # خروجی WARP ایرانی (104.28.214.161) از همهٔ APIهای هوش
+        # مصنوعی 403 می‌گیرد ولی google/cloudflare را رد می‌کند، پس با
+        # مقصد عمومی نردبان روی همان خروجی بی‌مصرف می‌ایستاد و بالادست
+        # سرویس لوکال (9Router) وسط استریم می‌مرد («upstream connection
+        # lost» در پروب گیت). ریشهٔ Gemini از خروجی خارجی 404 و از
+        # خروجی ایرانی 403 می‌دهد — مکانیزم strict موجود خروجی مسدود
+        # را رد می‌کند و نردبان به سایفون (خروجی خارجی) می‌رسد.
         local_tunnel = bool(is_local
                             and self._settings.get("local_tunnel"))
         if local_tunnel:
-            targets = targets[1:]
+            targets = [PROVIDER_ENDPOINTS["gemini"]] + targets[1:]
 
         # direct یعنی تونل کاملاً خاموش.
         if mode == "direct":
@@ -1688,6 +1806,10 @@ class TunnelManager:
         دیگری بود."""
         if tunnel_cfg is not None:
             self._settings = normalize_tunnel(tunnel_cfg)
+        # 3.4.19: تشخیص IP بیرون قفل — سه درخواست شبکه (هرکدام تا ۵
+        # ثانیه) نباید قفل مدیر را نگه دارد و note_direct/ensure را
+        # پشت خودش نگه دارد.
+        info = self.detect_ip()
         if not self._lock.acquire(blocking=False):
             # 3.4.18 (مورد ۲): پیش از این بی‌صدا برمی‌گشت و تیک
             # هیچ انتشاری نمی‌داد — مانیتورِ گیرکرده نامرئی بود.
@@ -1695,17 +1817,18 @@ class TunnelManager:
             return None
         try:
             return self._refresh_locked(provider=provider,
-                                        base_url=base_url)
+                                        base_url=base_url, info=info)
         finally:
             self._lock.release()
 
-    def _refresh_locked(self, provider=None, base_url=None):
+    def _refresh_locked(self, provider=None, base_url=None, info=None):
         route_provider = provider or self._route_provider or "gemini"
         route_base_url = (
             base_url if base_url is not None
             else (self._route_base_url or "")
         )
-        info = self.detect_ip()
+        if info is None:
+            info = self.detect_ip()
         if not info:
             if self.is_active:
                 self.is_active = False
@@ -1864,7 +1987,15 @@ def resolve_proxy(cfg, manager=None):
                             tunnel_cfg["mode"])
         return "", {"via": "direct", "state": "direct",
                     "using_tunnel": False, "proxy": ""}
-    # ۳) تونل طبق حالت تنظیم‌شده.
+    # ۳) حالت مستقیم: هرگز پشت نردبان در حال اجرا نایست — کاربر تونل
+    # را خاموش کرده و ترجمهٔ مستقیم نباید تا پایان نردبان (دقایق)
+    # بی‌صدا بماند. note_direct قفل را با سقف می‌گیرد و نردبان را
+    # برای تیک بعدی می‌گذارد.
+    if tunnel_cfg["mode"] == "direct":
+        manager.note_direct(provider, effective_base_url(cfg), "direct")
+        return "", {"via": "direct", "state": "direct",
+                    "using_tunnel": False, "proxy": ""}
+    # ۴) تونل طبق حالت تنظیم‌شده.
     route = manager.ensure(mode=tunnel_cfg["mode"], provider=provider,
                            base_url=effective_base_url(cfg),
                            tunnel_cfg=tunnel_cfg)

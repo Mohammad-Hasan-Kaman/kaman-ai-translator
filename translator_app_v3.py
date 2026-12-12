@@ -65,6 +65,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ بدون هشدار قدیمی fitz
 import kaman_core as core
 import local_router
 import tunnel
+import updater as updater_mod
 from kaman_core import (
     APP_VERSION, DIRECTIONS, CONFIG_DEFAULTS,
     TranslationError, CancelledError, QuotaExhaustedError,
@@ -307,6 +308,7 @@ STRINGS = {
         "wk_page": "در حال ترجمهٔ صفحه…",
         "wk_page_chunk": "صفحهٔ {p} — تکهٔ {i} از {n}",
         "wk_page_working": "صفحهٔ {p} — در حال ترجمه…",
+        "wk_page_streaming": "صفحهٔ {p} — در حال ترجمه… ({n} نویسه رسیده)",
         "wk_qc": "صفحهٔ {p} — بازبینی و اصلاح کیفیت (QC)…",
         "wk_all_done": "همهٔ صفحات این محدوده قبلاً ترجمه شده‌اند.",
         "wk_done": "ترجمهٔ {n} صفحه با موفقیت تمام شد.",
@@ -409,7 +411,7 @@ STRINGS = {
         "key_page_url_ph": "مثلاً https://example.com/keys",
         "key_page_url_hint": "نشانی صفحه‌ای که کلید را از آن می‌گیرید؛ یک بار وارد کنید تا دکمهٔ «دریافت کلید» آن را باز کند.",
         "model_ph_openai": "خالی بگذارید تا برنامه از سرور مدل پیدا کند؛ مثلاً qwen2.5:14b",
-        "model_ph_gemini": "gemini-3.8-flash",
+        "model_ph_gemini": "gemini-4-hydrogen",
         "model_ph_anthropic": "claude-sonnet-5-5",
         "encrypt_note": "کلید شما رمزنگاری‌شده ذخیره می‌شود. تنظیمات و ترجمه‌های شما فقط در این پوشهٔ رایانهٔ شماست:",
         "open_folder": "باز کردن پوشه",
@@ -431,6 +433,23 @@ STRINGS = {
         "anthropic_cost_body": "ترجمهٔ صفحات {a} تا {b} با مدل {model} حدود {tokens} توکن ({in_tokens} ورودی و {out_tokens} خروجی) و حدود ${usd} هزینه دارد.{unknown}\n\nاین برآورد تقریبی است؛ هزینهٔ واقعی به مصرف واقعی بستگی دارد. ادامه می‌دهید؟",
         "anthropic_cost_unknown": "\nمدل در جدول قیمت‌ها نیست؛ برآورد با نرخ Sonnet انجام شد.",
         "structure_section": "ساختار کتاب و تمپلیت",
+        "upd_section": "هسته‌های متصل و آپدیت آن‌ها",
+        "upd_aether": "هستهٔ اتر (Aether)",
+        "upd_psiphon": "لیست سرورهای سایفون",
+        "upd_current": "نسخهٔ فعلی: {v}",
+        "upd_latest": "آخرین نسخه: {v}",
+        "upd_entries": "{n} سرور",
+        "upd_check": "بررسی آپدیت",
+        "upd_update": "آپدیت",
+        "upd_up_to_date": "به‌روز است",
+        "upd_available": "آپدیت موجود است",
+        "upd_checking": "در حال بررسی…",
+        "upd_updating": "در حال آپدیت…",
+        "upd_done": "آپدیت انجام شد",
+        "upd_failed": "آپدیت انجام نشد: {detail}",
+        "upd_disruption_title": "اختلال در آپدیت هسته",
+        "upd_disruption": "آپدیت هسته باعث اختلال در برنامه شد و نسخهٔ قبلی برگردانده شد. لطفاً آخرین نسخهٔ برنامه را دانلود و نصب کنید.",
+        "upd_failure_banner": "آپدیت قبلی هسته با اختلال روبه‌رو شد و نسخهٔ قبلی برگشت. لطفاً آخرین نسخهٔ برنامه را دانلود و نصب کنید.",
         "struct_auto": "تحلیل خودکار ساختار هنگام باز شدن فایل (محلی و رایگان)",
         "struct_ai": "تشخیص عمیق ساختار با هوش مصنوعی (۱ درخواست برای هر فایل)",
         "struct_editor": "نمایش ویرایشگر تمپلیت (ویرایش دستی سرفصل‌ها و برچسب‌ها)",
@@ -542,6 +561,7 @@ STRINGS = {
         "wk_page": "Translating page…",
         "wk_page_chunk": "Page {p} — chunk {i} of {n}",
         "wk_page_working": "Page {p} — translating…",
+        "wk_page_streaming": "Page {p} — translating… ({n} chars received)",
         "wk_qc": "Page {p} — quality review (QC)…",
         "wk_all_done": "All pages in this range are already translated.",
         "wk_done": "Translated {n} pages successfully.",
@@ -644,7 +664,7 @@ STRINGS = {
         "key_page_url_ph": "e.g. https://example.com/keys",
         "key_page_url_hint": "The address of the page where you get your key; enter it once so the “Get key” button can open it.",
         "model_ph_openai": "Leave blank to discover a server model; e.g. qwen2.5:14b",
-        "model_ph_gemini": "gemini-3.8-flash",
+        "model_ph_gemini": "gemini-4-hydrogen",
         "model_ph_anthropic": "claude-sonnet-5-5",
         "encrypt_note": "Your key is stored encrypted. Your settings and translations live only in this folder on your computer:",
         "open_folder": "Open folder",
@@ -666,6 +686,23 @@ STRINGS = {
         "anthropic_cost_body": "Translating pages {a} to {b} with model {model} will use about {tokens} tokens ({in_tokens} in, {out_tokens} out) and cost about ${usd}.{unknown}\n\nThis is a rough estimate; the real cost depends on actual usage. Continue?",
         "anthropic_cost_unknown": "\nThe model is not in the price table; the estimate uses Sonnet rates.",
         "structure_section": "Book structure & template",
+        "upd_section": "Attached cores & updates",
+        "upd_aether": "Aether core",
+        "upd_psiphon": "Psiphon server list",
+        "upd_current": "Current: {v}",
+        "upd_latest": "Latest: {v}",
+        "upd_entries": "{n} servers",
+        "upd_check": "Check for updates",
+        "upd_update": "Update",
+        "upd_up_to_date": "Up to date",
+        "upd_available": "Update available",
+        "upd_checking": "Checking…",
+        "upd_updating": "Updating…",
+        "upd_done": "Update complete",
+        "upd_failed": "Update failed: {detail}",
+        "upd_disruption_title": "Core update disruption",
+        "upd_disruption": "Updating the core disrupted the program and the previous version was restored. Please download and install the latest version of the program.",
+        "upd_failure_banner": "A previous core update was disrupted and the previous version was restored. Please download and install the latest version of the program.",
         "struct_auto": "Automatic structure analysis when a file opens (local & free)",
         "struct_ai": "Deep structure detection with AI (1 request per file)",
         "struct_editor": "Show template editor (manual heading/label editing)",
@@ -1286,6 +1323,40 @@ class ApiTestWorker(QThread):
         self.done.emit(ok, msg)
 
 
+
+class UpdaterWorker(QThread):
+    """بررسی/آپدیت هسته‌های متصل در ترد جدا (3.4.19) — دانلود و تست
+    سلامت تونل نباید رابط کاربری را قفل کند."""
+
+    done = pyqtSignal(object)          # نتیجهٔ check یا update
+    failed = pyqtSignal(str, bool)     # پیام، اختلال؟
+
+    def __init__(self, action, engine_id=None):
+        super().__init__()
+        self.action = action
+        self.engine_id = engine_id
+
+    def run(self):
+        try:
+            manager = tunnel.TunnelManager.get()
+            updater = updater_mod.CoreUpdater(
+                vendor_dir=manager.updater_vendor_dir(),
+                data_dir=core.config_dir(),
+                tunnel_manager=manager,
+                on_log=_log_monitor,
+            )
+            if self.action == "check":
+                self.done.emit({"action": "check", "rows": updater.check()})
+            else:
+                result = updater.update(self.engine_id)
+                self.done.emit({"action": "update", "result": result,
+                                "rows": updater.status()})
+        except updater_mod.UpdateDisruption as exc:
+            self.failed.emit(str(exc), True)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc), False)
+
+
 class AiStructureWorker(QThread):
     """پاس اختیاری AI برای شناسایی عمیق‌تر ساختار کتاب (۱ درخواست)."""
 
@@ -1454,8 +1525,15 @@ class BatchWorker(QThread):
                 def on_prog(i, n, page=page):
                     self.page_status.emit(S("wk_page_chunk", p=page + 1, i=i, n=n))
 
-                def on_partial(_text, page=page):
-                    self.page_status.emit(S("wk_page_working", p=page + 1))
+                streamed_chars = {"n": 0}
+
+                def on_partial(text, page=page):
+                    # 3.4.19: پیشرفت زندهٔ استریم در خط وضعیت — سکوتِ
+                    # طولانی دیگر با «در حال ترجمه» تنها دیده نمی‌شود.
+                    streamed_chars["n"] += len(text or "")
+                    self.page_status.emit(S(
+                        "wk_page_streaming", p=page + 1,
+                        n=num(streamed_chars["n"])))
 
                 (text, context, source), engine = _call_with_location_retry(
                     self.cfg, engine,
@@ -1865,7 +1943,7 @@ class SettingsDialog(QDialog):
         self._lay_general.addWidget(self.chk_struct_auto)
 
         self.chk_struct_ai = QCheckBox(S("struct_ai"))
-        self.chk_struct_ai.setChecked(bool(self.cfg.get("structure_ai", False)))
+        self.chk_struct_ai.setChecked(bool(self.cfg.get("structure_ai", True)))
         self._lay_general.addWidget(self.chk_struct_ai)
 
         self.chk_struct_editor = QCheckBox(S("struct_editor"))
@@ -1908,6 +1986,45 @@ class SettingsDialog(QDialog):
         self.editor_widget.setVisible(self.chk_struct_editor.isChecked())
         self._lay_general.addWidget(self.editor_widget)
 
+        # --- هسته‌های متصل و آپدیت آن‌ها (3.4.19) ---
+        self._lay_general.addWidget(section_label(
+            S("upd_section"), dark=(self._theme_mode == "dark")
+        ))
+        self.lbl_upd_failure = QLabel(S("upd_failure_banner"))
+        self.lbl_upd_failure.setWordWrap(True)
+        self.lbl_upd_failure.setStyleSheet(
+            "color: #b91c1c; font-size: 9pt; font-weight: bold;")
+        self.lbl_upd_failure.setVisible(False)
+        self._lay_general.addWidget(self.lbl_upd_failure)
+        self._upd_rows = {}
+        for engine_id, label_key in (("aether", "upd_aether"),
+                                     ("psiphon_servers", "upd_psiphon")):
+            row = QHBoxLayout()
+            lbl_name = QLabel(S(label_key))
+            lbl_state = QLabel("")
+            lbl_state.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
+            btn_update = QPushButton(S("upd_update"))
+            btn_update.setEnabled(False)
+            btn_update.clicked.connect(
+                lambda _checked=False, eid=engine_id: self._upd_update(eid))
+            row.addWidget(lbl_name)
+            row.addWidget(lbl_state, 1)
+            row.addWidget(btn_update)
+            self._lay_general.addLayout(row)
+            self._upd_rows[engine_id] = (lbl_state, btn_update)
+        upd_btn_row = QHBoxLayout()
+        self.btn_upd_check = QPushButton(S("upd_check"))
+        self.btn_upd_check.clicked.connect(self._upd_check)
+        self.lbl_upd_status = QLabel("")
+        self.lbl_upd_status.setWordWrap(True)
+        self.lbl_upd_status.setStyleSheet(
+            f"color: {hint_color}; font-size: 9pt;")
+        upd_btn_row.addWidget(self.btn_upd_check)
+        upd_btn_row.addWidget(self.lbl_upd_status, 1)
+        self._lay_general.addLayout(upd_btn_row)
+        self._upd_worker = None
+        self._upd_refresh_status()
+
         self._lay_general.addStretch(1)
         self._lay_conn.addStretch(1)
         self._lay_keys.addStretch(1)
@@ -1939,6 +2056,91 @@ class SettingsDialog(QDialog):
 
         self._on_provider_changed()
         self._refresh_browser_address()
+
+
+    # ------------------------------------------------ آپدیت هسته‌های متصل
+
+    def _upd_make(self):
+        manager = tunnel.TunnelManager.get()
+        return updater_mod.CoreUpdater(
+            vendor_dir=manager.updater_vendor_dir(),
+            data_dir=core.config_dir(),
+            tunnel_manager=manager,
+            on_log=_log_monitor,
+        )
+
+    def _upd_refresh_status(self, rows=None):
+        try:
+            updater = self._upd_make()
+            if rows is None:
+                rows = updater.status()
+            self.lbl_upd_failure.setVisible(
+                updater.stored_failure() is not None)
+        except Exception:
+            return
+        for row in rows:
+            widgets = self._upd_rows.get(row["id"])
+            if not widgets:
+                continue
+            lbl_state, btn_update = widgets
+            parts = []
+            if row.get("current"):
+                parts.append(S("upd_current", v=num(row["current"])))
+            if row.get("entries"):
+                parts.append(S("upd_entries", n=num(row["entries"])))
+            if row.get("latest"):
+                parts.append(S("upd_latest", v=num(row["latest"])))
+            if row.get("update_available") is True:
+                parts.append(S("upd_available"))
+            elif row.get("update_available") is False:
+                parts.append(S("upd_up_to_date"))
+            if row.get("error"):
+                parts.append(str(row["error"]))
+            lbl_state.setText(" — ".join(parts))
+            btn_update.setEnabled(row.get("update_available") is True)
+
+    def _upd_set_busy(self, busy, status_text=""):
+        self.btn_upd_check.setEnabled(not busy)
+        for _lbl, btn in self._upd_rows.values():
+            btn.setEnabled(False if busy else btn.isEnabled())
+        if status_text:
+            self.lbl_upd_status.setText(status_text)
+
+    def _upd_start(self, action, engine_id=None):
+        if self._upd_worker is not None and self._upd_worker.isRunning():
+            return
+        self._upd_set_busy(
+            True, S("upd_checking") if action == "check" else S("upd_updating"))
+        worker = UpdaterWorker(action, engine_id)
+        worker.done.connect(self._upd_done)
+        worker.failed.connect(self._upd_failed)
+        worker.finished.connect(
+            lambda w=worker: setattr(self, "_upd_worker", None)
+            if self._upd_worker is w else None)
+        self._upd_worker = worker
+        worker.start()
+
+    def _upd_check(self):
+        self._upd_start("check")
+
+    def _upd_update(self, engine_id):
+        self._upd_start("update", engine_id)
+
+    def _upd_done(self, payload):
+        self._upd_set_busy(False)
+        if payload.get("action") == "update":
+            self.lbl_upd_status.setText(S("upd_done"))
+        else:
+            self.lbl_upd_status.setText("")
+        self._upd_refresh_status(payload.get("rows"))
+
+    def _upd_failed(self, message, disruption):
+        self._upd_set_busy(False)
+        self.lbl_upd_status.setText(S("upd_failed", detail=message))
+        self._upd_refresh_status()
+        if disruption:
+            QMessageBox.critical(
+                self, S("upd_disruption_title"), S("upd_disruption"))
 
     def open_data_folder(self):
         """باز کردن پوشهٔ داده‌ها (%APPDATA%) در اکسپلورر ویندوز."""
@@ -3641,10 +3843,13 @@ class ModernTranslatorApp(QMainWindow):
             self.start_ai_structure_pass()
 
     def start_ai_structure_pass(self):
-        """پاس عمیق AI (۱ درخواست) — غیرهمزمان؛ نتیجه در job ذخیره می‌شود."""
+        """پاس عمیق AI (۱ درخواست برای هر کتاب) — غیرهمزمان؛ نتیجه در job
+        ذخیره می‌شود و با نشان ai دوباره اجرا نمی‌شود (3.4.19)."""
         if (not self.doc or not self.job
                 or self.structure_worker is not None
                 or validate_config(self.cfg)):
+            return
+        if isinstance(self.job.structure, dict) and self.job.structure.get("ai"):
             return
         parts = []
         for i in range(min(5, self.total_pages)):

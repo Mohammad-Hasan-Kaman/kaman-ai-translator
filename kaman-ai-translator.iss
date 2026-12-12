@@ -17,10 +17,10 @@
 ; Output: installer-output\kaman-ai-translator-3.4.3-setup.exe
 
 #define MyAppName "Kaman AI Translator"
-#define MyAppVersion "3.4.18"
+#define MyAppVersion "3.4.19"
 #define MyAppPublisher "Mohammad Hasan Kaman"
 #define MyAppURL "https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator"
-#define MyAppExeName "kaman-ai-translator-3.4.18.exe"
+#define MyAppExeName "kaman-ai-translator-3.4.19.exe"
 
 [Setup]
 ; AppId uniquely identifies this application. Do not change it in later
@@ -64,6 +64,11 @@ Source: "dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "vendor\aether\aether.exe"; DestDir: "{app}\vendor\aether"; Flags: ignoreversion
 Source: "vendor\aether\pt\psiphon-tunnel-core.exe"; DestDir: "{app}\vendor\aether\pt"; Flags: ignoreversion
 Source: "vendor\aether\LICENSES\*"; DestDir: "{app}\vendor\aether\LICENSES"; Flags: ignoreversion recursesubdirs
+; Signed Psiphon server list (bootstrap): the first Psiphon connection
+; does not depend on downloading the list. Verified at runtime
+; (RSA signature + minimum entries) before it is handed to Aether.
+Source: "vendor\psiphon_servers.dat"; DestDir: "{app}\vendor"; Flags: ignoreversion
+Source: "vendor\psiphon_servers.stamp"; DestDir: "{app}\vendor"; Flags: ignoreversion
 Source: "THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

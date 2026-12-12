@@ -58,7 +58,8 @@ class StubEngine:
         self.delay = delay
         self.quota_at = quota_at
 
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         if self.delay:
             time.sleep(self.delay)
         self.calls.append({"prompt": prompt, "system": system or "", "image": bool(image_png)})
@@ -258,7 +259,8 @@ class FixedEngine:
     def __init__(self, payload):
         self.payload = payload
 
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         return self.payload
 
 
@@ -280,7 +282,8 @@ print("== G. بازبینی خودکار (QC loop) ==")
 class QCStub:
     def __init__(self, payload):
         self.payload = payload
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         return self.payload
 
 orig = k.review_translation(QCStub(json.dumps({"ok": True})), "src", "ترجمهٔ خوب", "en2fa", cfg_small)
@@ -293,7 +296,8 @@ check("qc corrected used", fixed.startswith("ترجمهٔ اصلاح‌شده"))
 kept = k.review_translation(QCStub("not json at all"), "src", "ترجمهٔ قبلی", "en2fa", cfg_small)
 check("qc garbage keeps original", kept == "ترجمهٔ قبلی")
 class BoomEngine:
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         raise k.TranslationError("server down")
 
 safe = k.review_translation(BoomEngine(), "src", "ترجمه", "en2fa", cfg_small)
@@ -635,13 +639,13 @@ check("migrate keeps a stored custom anthropic base url",
       _mig3["profiles"]["anthropic"]["base_url"] == "https://gateway.example.com")
 
 # حافظهٔ جدا برای هر موتور: کلید/مدل Anthropic با موتورهای دیگر قاطی نمی‌شود
-cfg_a = {**k.CONFIG_DEFAULTS, "api_key": "g-key", "model": "gemini-3.8-flash"}
+cfg_a = {**k.CONFIG_DEFAULTS, "api_key": "g-key", "model": "gemini-4-hydrogen"}
 cfg_a = k.switch_provider(cfg_a, "anthropic")
 cfg_a["api_key"] = "sk-ant-test"
 cfg_a["model"] = "claude-sonnet-5-5"
 cfg_a = k.switch_provider(cfg_a, "gemini")
 check("switch back to gemini restores its key/model",
-      cfg_a["api_key"] == "g-key" and cfg_a["model"] == "gemini-3.8-flash")
+      cfg_a["api_key"] == "g-key" and cfg_a["model"] == "gemini-4-hydrogen")
 cfg_a = k.switch_provider(cfg_a, "anthropic")
 check("switch back to anthropic restores its key/model",
       cfg_a["api_key"] == "sk-ant-test" and cfg_a["model"] == "claude-sonnet-5-5"
@@ -782,10 +786,10 @@ check("validate custom mode rejects empty base url",
 # دیالوگ‌های قبلی همین فرایند شریک می‌شود.)
 dlg_s = t3.SettingsDialog({**k.CONFIG_DEFAULTS, "profiles": {},
                            "provider": "gemini",
-                           "api_key": "g-key", "model": "gemini-3.8-flash"})
+                           "api_key": "g-key", "model": "gemini-4-hydrogen"})
 check("smoke starts on gemini",
       dlg_s.combo_provider.currentData() == "gemini"
-      and dlg_s.txt_model.placeholderText() == "gemini-3.8-flash"
+      and dlg_s.txt_model.placeholderText() == "gemini-4-hydrogen"
       and dlg_s.combo_anthropic_base.isHidden()
       and not dlg_s.lbl_gemini_hint.isHidden())
 dlg_s.combo_provider.setCurrentIndex(2)  # Anthropic
@@ -808,7 +812,7 @@ dlg_s.combo_provider.setCurrentIndex(0)  # Gemini
 check("smoke back to gemini: key/model restored, hints correct",
       dlg_s.combo_provider.currentData() == "gemini"
       and dlg_s.txt_api.text() == "g-key"
-      and dlg_s.txt_model.text() == "gemini-3.8-flash"
+      and dlg_s.txt_model.text() == "gemini-4-hydrogen"
       and not dlg_s.lbl_gemini_hint.isHidden()
       and dlg_s.lbl_anthropic_hint.isHidden()
       and dlg_s.combo_anthropic_base.isHidden())
@@ -889,7 +893,7 @@ dlg.saved.connect(win.on_settings_saved)
 dlg.combo_provider.setCurrentIndex(1)
 check("openai clears model field", dlg.txt_model.text() == "")
 dlg.combo_provider.setCurrentIndex(0)
-check("gemini restores model default", dlg.txt_model.text() == "gemini-3.8-flash")
+check("gemini restores model default", dlg.txt_model.text() == "gemini-4-hydrogen")
 dlg.txt_api.setText("UI-KEY-999")
 dlg.combo_theme.setCurrentIndex(1)  # light? index1=dark
 dlg.combo_theme.setCurrentIndex(2)  # light
@@ -948,6 +952,12 @@ win.refresh_current_page()
 
 stub_batch = StubEngine(delay=0.06)
 t3.make_engine = lambda cfg, proxy_url=None: stub_batch
+# هرمتیک: صف batch نباید برای موتور stub سراغ شبکه/تونل واقعی برود
+# (در محیطی که جمینای مستقیم مسدود است، نردبان تونل صفحهٔ اول را
+# دقایق عقب می‌انداخت و aether یتیم روی پورت‌های مترجم می‌ماند).
+win.cfg["api_key"] = "stub-key"
+win.cfg["tunnel"] = {"mode": "direct", "psiphon": False,
+                     "region": "", "local_tunnel": False}
 
 win.current_page = 3  # تا دنبال‌کردن زنده قابل رؤیت باشد
 win.update_ui_controls()
@@ -985,7 +995,12 @@ check("pause halts progress (max 1 in-flight)",
       f"{count_at_pause} -> {win.job.count()}")
 check("pause button toggled", "ادامه" in win.btn_pause.text())
 check("settings editable while paused", win.btn_settings.isEnabled())
-win.batch_worker.update_settings({**k.CONFIG_DEFAULTS, "api_key": "new-key-paused"})
+win.batch_worker.update_settings({**k.CONFIG_DEFAULTS,
+                                  "api_key": "new-key-paused",
+                                  "tunnel": {"mode": "direct",
+                                             "psiphon": False,
+                                             "region": "",
+                                             "local_tunnel": False}})
 check("settings pushed to paused worker", win.batch_worker._cfg_dirty)
 win.next_page()
 check("manual navigation stops live-following", not win._following_batch)
@@ -1029,7 +1044,10 @@ job3 = k.JobStore(pdf3)
 stub_c = StubEngine(delay=0.1)
 t3.make_engine = lambda cfg, proxy_url=None: stub_c
 msgs = []
-w = t3.BatchWorker(doc3, {**k.CONFIG_DEFAULTS, "api_key": "x"}, job3, 0, 5,
+_direct_cfg = {**k.CONFIG_DEFAULTS, "api_key": "x",
+               "tunnel": {"mode": "direct", "psiphon": False,
+                          "region": "", "local_tunnel": False}}
+w = t3.BatchWorker(doc3, _direct_cfg, job3, 0, 5,
                     "en2fa", None, False, 0)
 w.page_done.connect(lambda p, tx: None)
 w.finished_batch.connect(msgs.append)
@@ -1045,7 +1063,7 @@ job4 = k.JobStore(pdf3)
 stub_q = StubEngine(delay=0.02, quota_at=2)
 t3.make_engine = lambda cfg, proxy_url=None: stub_q
 qmsgs = []
-w2 = t3.BatchWorker(doc3, {**k.CONFIG_DEFAULTS, "api_key": "x"}, job4, 0, 5,
+w2 = t3.BatchWorker(doc3, _direct_cfg, job4, 0, 5,
                      "en2fa", None, False, 0)
 w2.quota_paused.connect(qmsgs.append)
 w2.start()
@@ -1057,7 +1075,7 @@ check("progress saved before quota", job4.count() >= 1, str(job4.count()))
 stub_ok = StubEngine()
 t3.make_engine = lambda cfg, proxy_url=None: stub_ok
 done_msgs = []
-w3 = t3.BatchWorker(doc3, {**k.CONFIG_DEFAULTS, "api_key": "x"}, job4, 0, 5,
+w3 = t3.BatchWorker(doc3, _direct_cfg, job4, 0, 5,
                      "en2fa", None, False, 0)
 w3.finished_batch.connect(done_msgs.append)
 w3.start()
@@ -1084,7 +1102,7 @@ print("== Q. ساختار کتاب: سه سوییچ تنظیمات + ویرای�
 # (۱) کلیدهای جدید پیکربندی
 check("structure defaults",
       k.CONFIG_DEFAULTS["structure_auto"] is True
-      and k.CONFIG_DEFAULTS["structure_ai"] is False
+      and k.CONFIG_DEFAULTS["structure_ai"] is True
       and k.CONFIG_DEFAULTS["structure_editor"] is True)
 k.save_config({**k.CONFIG_DEFAULTS, "structure_auto": False, "structure_ai": True})
 _loaded = k.load_config()
@@ -1110,7 +1128,8 @@ class AiStub:
         self.payload = payload
         self.last_prompt = ""
 
-    def generate(self, prompt, system=None, image_png=None, json_mode=True):
+    def generate(self, prompt, system=None, image_png=None, json_mode=True,
+                 on_delta=None):
         self.last_prompt = prompt
         return self.payload
 
@@ -1141,7 +1160,7 @@ dlg2 = t3.SettingsDialog(win.cfg, win, job=win.job)
 check("three structure toggles exist",
       all(hasattr(dlg2, n) for n in ("chk_struct_auto", "chk_struct_ai", "chk_struct_editor")))
 check("auto toggle default on", dlg2.chk_struct_auto.isChecked())
-check("ai toggle default off", not dlg2.chk_struct_ai.isChecked())
+check("ai toggle default on", dlg2.chk_struct_ai.isChecked())
 check("editor toggle default on", dlg2.chk_struct_editor.isChecked())
 check("editor visible by default", not dlg2.editor_widget.isHidden())
 dlg2.chk_struct_editor.setChecked(False)
@@ -1254,11 +1273,18 @@ _geom_ok = True
 _align_ok2 = True
 for _sp in (bd_shown.spin_start, bd_shown.spin_end, bd_shown.spin_delay):
     _le_list = _sp.findChildren(_QLineEditCls)
-    if not _le_list or _le_list[0].geometry().x() < 24:
+    # با استایل دکمه‌های فلش، QLineEdit تمام عرض اسپینر را می‌گیرد
+    # (x=0) و عدد راست‌چین با padding چپ از فلش‌ها دور می‌ماند؛
+    # هندسهٔ x معیار درستی نیست، عرض قابل‌استفاده معیار است.
+    if not _le_list or _le_list[0].geometry().width() < 80:
         _geom_ok = False
     if not _le_list or _le_list[0].alignment() != _expected_align:
         _align_ok2 = False
-check("line-edit starts clear of the left arrows (x >= 24)", _geom_ok)
+check("line-edit usable width clear of the left arrows", _geom_ok,
+      str([(_sp.findChildren(_QLineEditCls)[0].geometry().x()
+            if _sp.findChildren(_QLineEditCls) else None)
+           for _sp in (bd_shown.spin_start, bd_shown.spin_end,
+                       bd_shown.spin_delay)]))
 check("alignment re-applied on showEvent", _align_ok2)
 bd_shown.close()
 

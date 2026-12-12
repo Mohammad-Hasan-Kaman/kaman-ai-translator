@@ -549,12 +549,26 @@ class TestTunnelManagerModes(unittest.TestCase):
         self.assertLessEqual(port, RANGE_HI)
 
     def test_free_port_skips_occupied_ports(self):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind(("127.0.0.1", RANGE_LO))
-        sock.listen(1)
+        # اولین پورت آزاد بازه را خودمان اشغال می‌کنیم؛ اگر برنامهٔ
+        # واقعی مترجم روی 1832 تونل داشته باشد، تست نباید روی bind
+        # بمیرد — موضوع تست رد کردن پورت اشغال است، نه خالی بودن بازه.
+        sock = None
+        occupied = None
+        for candidate in range(RANGE_LO, RANGE_HI + 1):
+            trial = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                trial.bind(("127.0.0.1", candidate))
+            except OSError:
+                trial.close()
+                continue
+            trial.listen(1)
+            sock, occupied = trial, candidate
+            break
+        if sock is None:
+            self.skipTest("translator port range fully occupied")
         try:
             port = self.mgr.free_port()
-            self.assertNotEqual(port, RANGE_LO)
+            self.assertNotEqual(port, occupied)
             self.assertGreaterEqual(port, RANGE_LO)
             self.assertLessEqual(port, RANGE_HI)
         finally:

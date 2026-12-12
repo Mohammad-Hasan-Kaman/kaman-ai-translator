@@ -600,6 +600,9 @@ class KeyPageUiTestCase(unittest.TestCase):
     def _dialog(self, cfg=None):
         dialog = ui.SettingsDialog(cfg if cfg is not None else self.cfg,
                                    self.window)
+        # دکمه‌های کلید در تب «کلیدها» هستند؛ isVisible در تب غیرفعال
+        # همیشه False است، پس تست باید همان تب را جلو بیاورد.
+        dialog._tabs.setCurrentWidget(dialog._tab_keys)
         dialog.show()
         self.app.processEvents()
         return dialog
