@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Fetch the Aether tunnel core (v2.4.0) into ./vendor for packaging.
+"""Fetch the Aether tunnel core (v2.5.0) into ./vendor for packaging.
 
 Downloads the official Windows release zip from CluvexStudio/Aether and
 extracts only what the translator ships:
@@ -27,17 +27,17 @@ import tempfile
 import urllib.request
 import zipfile
 
-AETHER_VERSION = "2.4.0"
+AETHER_VERSION = "2.5.0"
 ASSET_NAME = "aether-windows-x86_64.zip"
 BASE_URL = (
     f"https://github.com/CluvexStudio/Aether/releases/download/"
     f"v{AETHER_VERSION}/{ASSET_NAME}"
 )
-ZIP_SHA256 = "21b1444628d37121e873878e2eddd7932215418af1a2a12470caee5809026f1a"
+ZIP_SHA256 = "5e1200abf0c4ad0ed26677d4af8622b08aa4adb8005abd9bd28ed1e03102ed0e"
 AETHER_EXE_SHA256 = (
-    "873c855b5ea9a4463ffc40f0e735c6e78ee3a87047ff5c4b4aa8004a223bf608"
+    "c6d9c4d02a753360213726d200104216079729b46751f512c52559c131cd8cd0"
 )
-PSIPHON_EXE_SIZE = 22641152  # bytes, as shipped in the v2.4.0 zip
+PSIPHON_EXE_SIZE = 22662656  # bytes, as shipped in the v2.5.0 zip
 
 # (path inside the zip, path inside vendor/aether)
 WANTED = (

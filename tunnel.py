@@ -53,7 +53,7 @@ import urllib.request
 
 import psiphon_servers
 
-AETHER_VERSION = "2.4.0"
+AETHER_VERSION = "2.5.0"
 APP_DATA_FOLDER = "Kaman AI Translator"
 
 # بازهٔ پورت مترجم: ۱۸۳۲–۱۸۴۴. کمند بازهٔ ۱۸۱۹–۱۸۳۱ را اسکن و adopt

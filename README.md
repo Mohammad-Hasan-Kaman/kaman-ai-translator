@@ -334,7 +334,7 @@ pyinstaller --noconfirm --clean --onefile --windowed `
   translator_app_v3.py
 ```
 
-> - `python scripts/fetch_aether.py` downloads the Aether core v2.4.0 release, verifies its SHA-256, and places `aether.exe` plus the Psiphon `pt/` folder under `vendor/aether/` (skipped if already verified). The `vendor/` folder is git-ignored; the installer still ships the binaries.
+> - `python scripts/fetch_aether.py` downloads the Aether core v2.5.0 release, verifies its SHA-256, and places `aether.exe` plus the Psiphon `pt/` folder under `vendor/aether/` (skipped if already verified). The `vendor/` folder is git-ignored; the installer still ships the binaries.
 > - `--add-binary "vendor\aether\aether.exe;vendor\aether"` and `--add-data "vendor\aether\pt;vendor\aether\pt"` bundle the tunnel core and Psiphon inside the executable; `--add-data "THIRD_PARTY_NOTICES.md;."` ships the third-party license notices.
 > - `--add-data "icon.png;."` bundles the app icon **inside** the executable — without it the window/taskbar icon is missing in packaged builds.
 > - `--collect-data google.genai` includes the Gemini SDK's data files while avoiding optional local-tokenizer dependencies.

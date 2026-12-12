@@ -12,10 +12,10 @@ code stays under the MIT License (see `LICENSE`).
 ## Aether — CluvexStudio/Aether
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
 - **Repository:** https://github.com/CluvexStudio/Aether
-- **Version used:** v2.4.0 (`aether.exe`, SHA-256 `873c855b5ea9a4463ffc40f0e735c6e78ee3a87047ff5c4b4aa8004a223bf608`)
+- **Version used:** v2.5.0 (`aether.exe`, SHA-256 `c6d9c4d02a753360213726d200104216079729b46751f512c52559c131cd8cd0`)
 - **Used for:** the built-in secure-connection tunnel core (automatic WARP route) that lets the translator reach AI providers which are filtered or sanctioned in the user's country, with no VPN.
 - **Modifications:** none (the official release binary is used unmodified and executed as an external process; it talks to the app only through a localhost socket).
-- **Corresponding source:** the complete corresponding source for this version is available at https://github.com/CluvexStudio/Aether (release v2.4.0). The full license text is reproduced below and also ships in the installer under `LICENSES/aether-LICENSE.txt`.
+- **Corresponding source:** the complete corresponding source for this version is available at https://github.com/CluvexStudio/Aether (release v2.5.0). The full license text is reproduced below and also ships in the installer under `LICENSES/aether-LICENSE.txt`.
 
 ---
 
