@@ -183,7 +183,8 @@ check("chapter heading detected",
 check("recurring label detected", "Activities" in structure["labels"], str(structure["labels"]))
 
 print("== F. translate_page: تکه‌تکه‌سازی + کانتکست + صفحهٔ اسکن‌شده ==")
-cfg_small = {**k.CONFIG_DEFAULTS, "chunk_max_chars": 400, "context_tail_chars": 120}
+cfg_small = {**k.CONFIG_DEFAULTS, "chunk_max_chars": 400, "context_tail_chars": 120,
+             "quality_mode": "fast"}  # 3.5.0: مکانیک تکه‌بندی در حالت سریع؛ دوگذره تست جدا دارد
 stub = StubEngine()
 page1 = doc1.load_page(1)
 progress_log, partial_log = [], []
@@ -195,10 +196,12 @@ text_out, new_tail, source = k.translate_page(
 check("multi-chunk page split", progress_log[-1][1] > 1, str(progress_log))
 check("progress reaches total", progress_log[-1][0] == progress_log[-1][1])
 check("partials equal chunk count", len(partial_log) == progress_log[-1][1])
-check("all chunks in result", "ترجمهٔ آزمایشی 2" in text_out and
-      f"ترجمهٔ آزمایشی {progress_log[-1][1]}" in text_out)
+# 3.5.0: رقم لاتین در خروجی فارسی، فارسی می‌شود (2 -> ۲)
+check("all chunks in result", "ترجمهٔ آزمایشی ۲" in text_out and
+      f"ترجمهٔ آزمایشی {progress_log[-1][1]}".translate(
+          str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")) in text_out)
 check("source text returned", source and "page 2" in source)
-check("context flowed to 2nd chunk", "ترجمهٔ آزمایشی 1" in stub.calls[1]["prompt"])
+check("context flowed to 2nd chunk", "ترجمهٔ آزمایشی ۱" in stub.calls[1]["prompt"])
 # با structure_block
 stub2 = StubEngine()
 k.translate_page(stub2, page1, cfg_small, "en2fa",
@@ -226,7 +229,7 @@ stub4 = StubEngine()
 t_out, _, src = k.translate_page(stub4, doc_scan.load_page(0), cfg_small, "en2fa")
 check("scanned -> single image call", len(stub4.calls) == 1 and stub4.calls[0]["image"])
 check("scanned source is None", src is None)
-check("scanned output text", "ترجمهٔ آزمایشی 1" in t_out)
+check("scanned output text", "ترجمهٔ آزمایشی ۱" in t_out)
 
 print("== 3b. هرگز JSON خام نمایش داده نمی‌شود (باگ موتور کاستوم) ==")
 # JSON نامعتبر: newline خام داخل body_text (شبیه خروجی واقعی مدل کاستوم)
@@ -1093,8 +1096,8 @@ t3.make_engine = lambda cfg, proxy_url=None: stub_single
 win.translate_current_page()
 ok_single = pump_until(lambda: win.single_worker is None, timeout=20, app=app)
 check("single page worker finished", ok_single)
-check("single result stored", win.job.get(2) == "ترجمهٔ آزمایشی 1", str(win.job.get(2)))
-check("output shows result", "ترجمهٔ آزمایشی 1" in win.txt_output.toPlainText())
+check("single result stored", win.job.get(2) == "ترجمهٔ آزمایشی ۱", str(win.job.get(2)))
+check("output shows result", "ترجمهٔ آزمایشی ۱" in win.txt_output.toPlainText())
 check("controls restored", win.btn_translate.isEnabled())
 check("status frame message", "✅" in win.lbl_status.text(), win.lbl_status.text())
 

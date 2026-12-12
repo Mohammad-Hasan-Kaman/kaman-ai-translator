@@ -21,6 +21,9 @@ import http.client
 import urllib.request
 import urllib.error
 import urllib.parse
+import zipfile
+import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from collections import Counter
 
 import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی است و هشدار می‌دهد)
@@ -28,7 +31,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.4.19"
+APP_VERSION = "3.5.0"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -287,6 +290,12 @@ CONFIG_DEFAULTS = {
     "structure_auto": True,      # (الف) تحلیل محلی ساختار هنگام باز کردن فایل
     "structure_ai": True,        # (ب) پاس عمیق AI (۱ درخواست برای هر کتاب، کش‌شده)
     "structure_editor": True,    # (ج) نمایش ویرایشگر تمپلیت در تنظیمات
+    # 3.5.0: حالت کیفیت — max (دوگذره + واژه‌نامه + راستی‌آزمایی) پیش‌فرض
+    # است چون دستور کاربر کیفیت حداکثری است؛ fast همان مسیر تک‌گذر قبلی.
+    # فقط وقتی کلید در کانفیگ ذخیره‌شده نیست اعمال می‌شود؛ انتخاب کاربر
+    # هرگز بازنویسی نمی‌شود.
+    "quality_mode": "max",       # max | fast
+    "gemini_fallback": True,     # fallback مدل جمینای مجاز ولی همیشه صریح گزارش می‌شود
 }
 
 _DPAPI_ENTROPY = b"kaman-ai-translator|dpapi|v3"
@@ -697,8 +706,9 @@ def resource_path(name):
 JSON_SCHEMA_PART = (
     "You MUST return the output inside a valid JSON object with these exact keys:\n"
     "{\n"
-    "  \"title_or_headings\": \"ONLY a main book/chapter title that stands alone as front "
-    "matter on this page (title page or chapter opening). Section headings INSIDE the text "
+    "  \"title_or_headings\": \"ONLY a main title on a page that is ONLY front matter "
+    "(title page with no body text following it). A chapter/section heading at the top of a "
+    "page WITH body text after it, and every heading INSIDE the text "
     "flow do NOT belong here — keep them inside body_text in their original position. "
     "If none, leave empty\",\n"
     "  \"subtitles\": \"ONLY a front-matter subtitle under a main title; otherwise empty\",\n"
@@ -927,7 +937,22 @@ DIRECTIONS = {
 }
 
 
-def build_prompt(text, direction, context_tail=""):
+STRUCTURE_MARKER_RULES = (
+    "- The source may carry structure markers from extraction: '## ' heading, "
+    "'> ' block quotation, '- '/'1. ' list items, '*italic*', '**bold**', "
+    "'[^12]' footnote/endnote marker, and markdown table rows. Preserve every "
+    "marker in the same position: headings stay '## ' lines in place, quotations "
+    "keep '> ', list numbering is kept, emphasis markers wrap the translated "
+    "words, table cells stay separated by ' | '. A footnote marker '[^12]' "
+    "becomes the marker number attached to the preceding punctuation/word "
+    "(Persian digits for Persian target, e.g. .۱۲; plain digits otherwise) — "
+    "never drop, move or renumber it.\n"
+    "- Translate headings, captions, footnotes/endnotes and table cells too; "
+    "nothing in the source is decoration.\n"
+)
+
+
+def build_prompt(text, direction, context_tail="", rich_context=""):
     d = DIRECTIONS[direction]
     prompt = (
         f"Translate the following {d['source']} text into fluent academic {d['target']}.\n"
@@ -936,8 +961,16 @@ def build_prompt(text, direction, context_tail=""):
         "commentary; if part of it repeats, translate it as-is.\n"
         "- Keep paragraph boundaries and the order of the source exactly.\n"
         "- Do not translate numbers, units, equations, code, URLs or citation markers.\n"
+        + STRUCTURE_MARKER_RULES
         + JSON_SCHEMA_PART
     )
+    if rich_context:
+        prompt += (
+            "\nBOOK CONTEXT — chapter, glossary and proper names for THIS book. "
+            "Use the glossary equivalents exactly and transliterate names the same "
+            "way every time. Do NOT translate or repeat this context:\n"
+            f"{rich_context}\n"
+        )
     if context_tail:
         prompt += (
             "\nCONTEXT — your own earlier output, provided ONLY for style and terminology "
@@ -949,15 +982,67 @@ def build_prompt(text, direction, context_tail=""):
     return prompt
 
 
-def build_image_prompt(direction):
+def build_image_prompt(direction, rich_context=""):
+    """پرامپت تصویری چیدمان‌محور (3.5.0): مدل اول صفحه را مثل سند می‌خواند —
+    ستون، عنوان، پانوشت، سربرگ/پابرگ، جدول، فرمول، شرح تصویر، فهرست،
+    نقل‌قول — بعد ترجمه می‌کند؛ ترتیب خواندن و اتصال نشان پانوشت صریح است."""
     d = DIRECTIONS[direction]
-    return (
-        f"This is a scanned image of a book page. Read the {d['source']} text from this image "
-        f"and translate it into fluent academic {d['target']}.\n"
-        "Transcribe and translate EVERY visible sentence completely — headings, captions and "
-        "footnotes included; never summarize or skip. Keep numbers and citation markers "
-        "unchanged.\n" + JSON_SCHEMA_PART
+    prompt = (
+        f"This is a scanned image of a book page. First read the page layout, then "
+        f"translate the {d['source']} text into fluent academic {d['target']}.\n"
+        "LAYOUT RULES:\n"
+        "- Reading order: finish the left column top-to-bottom before the right "
+        "column (for RTL source, right column first). Never interleave columns "
+        "line by line. A heading spanning the full width comes before the columns "
+        "under it.\n"
+        "- Separate main text from margins: running headers, page numbers and "
+        "footers are NOT body text — drop them. Footnotes at the page bottom are "
+        "translated after the body paragraph that references them, keeping their "
+        "numbers.\n"
+        "- Headings (larger/bold type) stay in place as their own '## ' line. "
+        "Indented/smaller-type passages are block quotations: prefix each "
+        "paragraph with '> '. Lists keep their bullets/numbering. Figure/table "
+        "captions stay attached to their figure/table. Tables keep rows and "
+        "' | ' cell separation. Formulas/equations are copied unchanged, with "
+        "only surrounding words translated.\n"
+        "- Join words hyphenated or split at line/page ends into whole words. "
+        "Attach each superscript footnote marker to the word/punctuation it "
+        "follows (Persian digits for Persian target). Italic/bold emphasis is "
+        "kept with *...* / **...** around the translated words.\n"
+        "- Transcribe and translate EVERY visible sentence completely — headings, "
+        "captions and footnotes included; never summarize, skip or invent text "
+        "that is not on the page. Keep numbers, dates and citation markers "
+        "unchanged.\n"
+        + STRUCTURE_MARKER_RULES + JSON_SCHEMA_PART
     )
+    if rich_context:
+        prompt += (
+            "\nBOOK CONTEXT — glossary and proper names; use equivalents exactly, "
+            f"do not repeat this context:\n{rich_context}\n"
+        )
+    return prompt
+
+
+def build_hybrid_prompt(source_text, direction, rich_context=""):
+    """حالت ترکیبی: لایهٔ متن هست ولی سالم نیست — تصویر مرجع نهایی است و
+    متن استخراج‌شده فقط کمک خواندن؛ اختلاف‌ها به نفع تصویر آشتی داده می‌شود."""
+    d = DIRECTIONS[direction]
+    prompt = (
+        f"This page image is the ground truth. Below it is machine-extracted "
+        f"{d['source']} text from the same page, which may contain encoding "
+        f"errors, missing characters, wrong reading order or lost structure. "
+        f"Translate the page into fluent academic {d['target']} using the image "
+        "to correct the extracted text: where they disagree, trust the image. "
+        "Restore headings ('## '), block quotations ('> '), lists, tables, "
+        "captions, footnote markers and emphasis as they appear on the page; "
+        "drop running headers/page numbers; join hyphenated line-end words. "
+        "Translate EVERYTHING on the page, invent nothing.\n"
+        + STRUCTURE_MARKER_RULES + JSON_SCHEMA_PART
+    )
+    if rich_context:
+        prompt += f"\nBOOK CONTEXT (glossary/names, do not repeat):\n{rich_context}\n"
+    prompt += f"\nEXTRACTED TEXT (may be flawed):\n{source_text}"
+    return prompt
 
 
 QC_SYSTEM = (
@@ -966,26 +1051,49 @@ QC_SYSTEM = (
 )
 
 
-def build_qc_prompt(source, translation, direction):
+def build_qc_prompt(source, translation, direction, issues=None, rich_context=""):
     d = DIRECTIONS[direction]
-    return (
+    prompt = (
         f"SOURCE TEXT ({d['source']}):\n\"\"\"{source}\"\"\"\n\n"
         f"TRANSLATION ({d['target']}):\n\"\"\"{translation}\"\"\"\n\n"
-        "Check carefully:\n"
-        "1. Completeness — every sentence and caption must be present, nothing skipped.\n"
-        "2. Terminology consistency across the passage.\n"
-        "3. Natural, fluent academic output (no machine-translation smell).\n"
-        "4. Valid, well-formed output.\n"
-        "5. Meaning fidelity — flag any sentence whose meaning drifted from the SOURCE, and fix "
-        "it in the corrected translation.\n"
-        "6. Order and orthography — headings inside the flow must stay in their original "
-        "position (never hoisted to the top); when the target is Persian, check ZWNJ usage "
-        "(می‌/نمی‌, ها/های, تر/ترین, خانه‌ی), footnote markers as Persian digits attached to "
-        "punctuation, and … instead of ....\n"
+        "You are the second pass of a maximum-quality translation. Compare "
+        "sentence by sentence and fix the draft; keep every correct sentence "
+        "unchanged in meaning. Check carefully:\n"
+        "1. OMISSIONS — every source sentence, heading, caption, list item, "
+        "footnote/endnote and table cell must be present. Restore anything missing.\n"
+        "2. ADDITIONS — delete anything with no source basis.\n"
+        "3. Meaning fidelity / MISTRANSLATION — wrong equivalents, literal idioms, wrong pronoun/"
+        "reference, negation or modality flips, tense drift. Fix meaning, not style alone.\n"
+        "4. TERMINOLOGY & NAMES — one equivalent per key term and one "
+        "transliteration per proper name, following the book glossary when given.\n"
+        "5. NUMBERS/DATES/UNITS — identical values, none missing or invented; "
+        "footnote markers present, correctly numbered and attached.\n"
+        "6. STRUCTURE — paragraph breaks, '## ' headings in place (never hoisted), "
+        "'> ' quotations, list numbering, emphasis markers, table cells.\n"
+        "7. Natural, fluent academic output (no machine-translation smell). "
+        "When the target is Persian, check ZWNJ usage (می‌/نمی‌, ها/های, تر/ترین, "
+        "خانه‌ی, بی‌/خدا‌ناباور compounds), never soft hyphen or ZWJ instead of "
+        "ZWNJ, footnote markers as Persian digits attached to punctuation, "
+        "guillemets «» and … instead of ....\n"
+    )
+    if rich_context:
+        prompt += f"BOOK GLOSSARY/CONTEXT:\n{rich_context}\n"
+    if issues:
+        prompt += (
+            "AUTOMATIC CHECKS flagged these possible defects — verify each one "
+            "against the source and fix if real:\n- "
+            + "\n- ".join(str(i) for i in issues) + "\n"
+        )
+    prompt += (
         "Return ONLY JSON: {\"ok\": true} if the translation is already high quality, otherwise "
         "{\"ok\": false, \"issues\": [\"...\"], \"corrected_translation\": \"<full corrected "
         "translation>\"}"
     )
+    return prompt
+
+
+# نام صریح پاس دوم حالت حداکثری (همان QC تقویت‌شده)
+build_review_prompt = build_qc_prompt
 
 
 # --------------------------------------------------------------------------
@@ -1231,11 +1339,12 @@ _MI_PAST_RE = re.compile(
 _HA_EXCEPTIONS = {"تن", "به", "ره", "من"}
 _HAY_EXCEPTIONS = {"تن", "به", "ره", "من", "ده"}
 _TARIN_EXCEPTIONS = {"بیش"}
-_EZAFE_EXCEPTIONS = {"دهی", "وجهی", "شبهی", "بهی", "مهی", "نهی", "تهی", "شهی"}
+_EZAFE_EXCEPTIONS = {"دهی", "وجهی", "شبهی", "بهی", "مهی", "نهی", "تهی", "شهی",
+                     "بدیهی", "مشابهی"}
 _AND_EXCEPTIONS = {"خواباند", "آموزاند", "پروراند"}
 _TAR_WORDS = (
-    "سختتر آسانتر سریعتر مهمتر قویتر ضعیفتر نزدیکتر دورتر زودتر دیرتر بالاتر "
-    "پایینتر جلوتر عقبتر روشنتر تاریکتر سنگینتر سبکتر گرمتر سردتر نرمتر "
+    "سختتر آسانتر سریعتر مهمتر قویتر ضعیفتر نزدیکتر دورتر دیرتر "
+    "جلوتر عقبتر روشنتر تاریکتر سنگینتر سبکتر گرمتر سردتر نرمتر "
     "صافتر تیزتر کندتر تندتر سفتتر خشکتر جوانتر پیرتر تازهتر کهنهتر سادهتر "
     "پیچیدهتر کاملتر دقیقتر کوچکتر بلندتر کوتاهتر پهنتر باریکتر ضخیمتر "
     "نازکتر چاقتر لاغرتر زشتتر"
@@ -1247,6 +1356,35 @@ _COMPOUNDS = {
     "روانکاوی": "روان" + _ZWNJ + "کاوی",
     "روانپزشکی": "روان" + _ZWNJ + "پزشکی",
     "ماها": "ماه" + _ZWNJ + "ها",
+    # 3.5.0: ترکیب‌های چسبیدهٔ اندازه‌گرفته‌شده در مبنای 3.4.19
+    "بیپناه": "بی" + _ZWNJ + "پناه",
+    "بیخدایی": "بی" + _ZWNJ + "خدایی",
+    "بیخدا": "بی" + _ZWNJ + "خدا",
+    "خداناباور": "خدا" + _ZWNJ + "ناباور",
+    "خداباور": "خدا" + _ZWNJ + "باور",
+    "همجنسگرا": "همجنس" + _ZWNJ + "گرا",
+    "همجنسگرایی": "همجنس" + _ZWNJ + "گرایی",
+    "بهسرعت": "به" + _ZWNJ + "سرعت",
+    "مادهگرایان": "ماده" + _ZWNJ + "گرایان",
+    "مادهگرا": "ماده" + _ZWNJ + "گرا",
+    "بیاهمیتی": "بی" + _ZWNJ + "اهمیتی",
+    "رواقیگری": "رواقی" + _ZWNJ + "گری",
+    "بدیه" + _ZWNJ + "ی": "بدیهی",
+    "مشابه" + _ZWNJ + "ی": "مشابهی",
+    "زود" + _ZWNJ + "تر": "زودتر",
+    "بالا" + _ZWNJ + "تر": "بالاتر",
+    "بهشدت": "به" + _ZWNJ + "شدت",
+    "بهتدریج": "به" + _ZWNJ + "تدریج",
+    "بهمرور": "به" + _ZWNJ + "مرور",
+    "بهوضوح": "به" + _ZWNJ + "وضوح",
+    "بهطور": "به" + _ZWNJ + "طور",
+    "هفتسالگی": "هفت" + _ZWNJ + "سالگی",
+    "پنجسالگی": "پنج" + _ZWNJ + "سالگی",
+    "ششسالگی": "شش" + _ZWNJ + "سالگی",
+    "دهسالگی": "ده" + _ZWNJ + "سالگی",
+    "بیایمان": "بی" + _ZWNJ + "ایمان",
+    "بیدین": "بی" + _ZWNJ + "دین",
+    "ناخودآگاه": "ناخودآگاه",
 }
 _DONE_AUX_RE = re.compile(
     r"(?<![\w" + _ZWNJ + r"])(شده|کرده|گفته|آمده|رفته|داده|گرفته|نشسته|"
@@ -1263,6 +1401,14 @@ def polish_persian(text):
     if not text:
         return text
     out = text.translate({0x064A: "ی", 0x0643: "ک", 0x0629: "ه", 0x0649: "ی"})
+    # 3.5.0: نیم‌خط نرم (U+00AD) و ZWJ (U+200D) به‌جای نیم‌فاصله — ۴۷+۴۵
+    # مورد در مبنای opeeen. بین دو حرف فارسی نیم‌فاصله می‌شود، جای دیگر حذف.
+    out = re.sub(r"(?<=[\u0600-\u06FF])[\u00ad\u200d\u200b](?=[\u0600-\u06FF])",
+                 _ZWNJ, out)
+    out = out.replace("\u00ad", "").replace("\u200b", "")
+    out = re.sub(r"(?<=[\u0600-\u06FF])\u200d(?![\u0600-\u06FF])", "", out)
+    out = out.replace("\u0640", "")  # کشیدگی تزئینی (تطویل)
+    out = re.sub(r"\u200c{2,}", _ZWNJ, out)
     for wrong, right in _COMPOUNDS.items():
         # پیشوندی هم می‌خورد (زندگینامهنویسان) مگر ماها که ماهانه را خراب می‌کند
         tail = r"(?![\w" + _ZWNJ + r"])" if wrong == "ماها" else ""
@@ -1332,6 +1478,43 @@ def polish_persian(text):
     out = re.sub(r"(نمی|می)" + _ZWNJ + r"[ \t]+", r"\1" + _ZWNJ, out)
     out = re.sub(r"[ \t]+" + _ZWNJ, _ZWNJ, out)
     out = re.sub(r"[ ]{2,}", " ", out)
+    # بیضی فاصله‌دار و فاصله دور نشانه‌ها
+    out = re.sub(r"\.\s\.\s\.", "…", out)
+    # 3.5.0 مرحلهٔ ۳ (اندازه‌گیری نمونه): anti- Semitism، بیضی+نقطهٔ
+    # فاصله‌دار، ستارهٔ بالانویس عنوان «Camus* (1913» و NBSP.
+    out = out.replace("\u00a0", " ")
+    out = re.sub(r"\b(anti|non|pro|pre|post|counter|inter|intra|multi|"
+                 r"pseudo|quasi)- ([A-Z])", r"\1-\2", out)
+    out = re.sub(r"…\s+\.", "….", out)
+    out = re.sub(r"([.!?…’]) ([”’])", r"\1\2", out)
+    out = re.sub(r"([A-Za-z])\* \((\d{4})", r"\1 (\2", out)
+    out = re.sub(r"…\s+\.", "….", out)
+    out = re.sub(r"[ \t]+([.!؟])", r"\1", out)
+    out = re.sub(r"([،؛])(?=[^\s\d»\u200c])", r"\1 ", out)
+    # نشان پانوشت صریح [^n] در خروجی فارسی به رقم فارسی چسبیده به نشانه
+    out = re.sub(r"\[\^(\d{1,3})\]",
+                 lambda m: m.group(1).translate(_FA_DIGITS), out)
+    # مرحلهٔ ۳ (نمونهٔ ۸ صفحه‌ای): گیومهٔ انگلیسی در متن فارسی، کامای
+    # لاتین میان فارسی و رقم‌های لاتین سال/صفحه به قالب فارسی می‌روند؛
+    # رقم داخل عنوان لاتین ایتالیک دست نمی‌خورد.
+    if re.search(r"[\u0600-\u06FF]", out):
+        out = out.replace("“", "«").replace("”", "»")
+        out = re.sub(r"(?<=[\u0600-\u06FF»]),(?=\s|[\u0600-\u06FF])",
+                     "،", out)
+        parts = re.split(r"(\*[^*\n]*[A-Za-z][^*\n]*\*|\([^()]*\d[^()]*\))",
+                         out)
+        for i, part in enumerate(parts):
+            if i % 2 == 0:
+                # عدد اعشاری/نسخه (3.14، 3.4.19) و بازهٔ سال داخل پرانتز
+                # دست نمی‌خورد (قرارداد تست 3.4.19)؛ بقیه فارسی می‌شود.
+                parts[i] = re.sub(
+                    r"(?<![A-Za-z0-9.])[0-9]+(?![A-Za-z0-9.])",
+                    lambda m: m.group(0).translate(_FA_DIGITS), part)
+        out = "".join(parts)
+    # برچسب مصنوعی عنوان وسط متن (🔖) اگر مدل ساخته باشد حذف می‌شود؛
+    # برچسب front-matter در ابتدای خروجی assemble_output ساخته می‌شود و
+    # این‌جا دست نمی‌خورد چون polish روی body هم صدا زده می‌شود — فقط
+    # وقتی بعد از شروع متن آمده باشد.
     return out
 
 
@@ -1474,26 +1657,38 @@ def analyze_structure(doc, sample_pages=15):
 
     body_size = size_counter.most_common(1)[0][0]
     labels = [text for text, count in label_counter.most_common(12) if count >= 2]
-
+    # 3.5.0: بوکمارک/TOC منبع معتبر عنوان‌هاست؛ تکه‌های یادداشت پایانی و
+    # غلط‌ها از بلوک ساختار پاک می‌شوند تا به پرامپت هر صفحه نروند.
+    toc_titles = []
+    try:
+        toc_titles = [str(t[1]).strip() for t in (doc.get_toc() or [])
+                      if len(t) >= 2 and str(t[1]).strip()]
+    except Exception:  # noqa: BLE001
+        toc_titles = []
+    merged_headings = clean_structure_items(
+        toc_titles + headings, 20, known=toc_titles)
     return {
         "body_size": body_size,
-        "headings": headings[:20],
-        "labels": labels[:12],
+        "headings": merged_headings,
+        "labels": clean_structure_items(labels, 12),
+        "toc": toc_titles[:40],
         "sampled_pages": len(indices),
     }
 
 
 def structure_prompt_block(structure):
-    """بخشی از system instruction که Template اختصاصی همان کتاب را می‌سازد."""
+    """بخشی از system instruction که Template اختصاصی همان کتاب را می‌سازد.
+    ساختار پیش از تزریق پاک‌سازی می‌شود (تکهٔ یادداشت/غلط وارد پرامپت نشود)."""
     if not structure:
         return ""
+    structure = clean_structure(structure)
     parts = [
         "BOOK STRUCTURE CONTEXT (extracted automatically from THIS book — use it to keep the "
         "translation book-specific and consistent):"
     ]
     if structure.get("headings"):
         parts.append(
-            "- Recurring headings/chapters detected: "
+            "- Chapter/section headings in this book: "
             + "; ".join(structure["headings"][:20])
         )
     if structure.get("labels"):
@@ -1503,6 +1698,11 @@ def structure_prompt_block(structure):
         )
     if structure.get("ai_summary"):
         parts.append(f"- Book structure summary: {structure['ai_summary']}")
+    glossary_block = glossary_prompt_block(
+        structure.get("glossary"), structure.get("glossary_candidates"),
+        structure.get("names"))
+    if glossary_block:
+        parts.append(glossary_block)
     parts.append(
         "- When these strings appear in the source, render them with ONE consistent "
         "translation every time."
@@ -1510,7 +1710,8 @@ def structure_prompt_block(structure):
     return "\n".join(parts)
 
 
-def ai_structure_pass(engine, sample_text, local=None, max_chars=12000):
+def ai_structure_pass(engine, sample_text, local=None, max_chars=12000,
+                      direction="en2fa"):
     """پاس عمیقِ AI برای شناسایی ساختار (۱ درخواست) — با ساختار محلی ادغام می‌شود.
 
     خروجی: dict ساختار با آیتم‌های محلی + موارد جدید AI، یا None اگر چیزی برنگشت.
@@ -1524,9 +1725,13 @@ def ai_structure_pass(engine, sample_text, local=None, max_chars=12000):
         "1) headings: chapter and section titles (as written in the source)\n"
         "2) labels: recurring short section labels (like \"Activities\", \"Did you know\", "
         "\"Key terms\") that appear multiple times\n"
+        f"3) glossary: key technical terms with ONE fixed {DIRECTIONS[direction]['target']} "
+        "equivalent each (correct ZWNJ for Persian); "
+        "names: proper names to transliterate consistently\n"
         "Return ONLY a JSON object:\n"
         '{"headings": ["..."], "labels": ["..."], "summary": "one short line describing '
-        'this book\'s structure"}\n\n'
+        'this book\'s structure", "glossary": [{"source": "...", "target": "..."}], '
+        '"names": ["..."]}\n\n'
         f"TEXT:\n{sample[:max_chars]}"
     )
     try:
@@ -1544,14 +1749,26 @@ def ai_structure_pass(engine, sample_text, local=None, max_chars=12000):
 
     new_headings = as_list(data.get("headings"))[:30]
     new_labels = as_list(data.get("labels"))[:20]
-    if not new_headings and not new_labels:
+    if not new_headings and not new_labels and not data.get("glossary"):
         return None
 
-    merged = dict(local or {})
+    merged = clean_structure(dict(local or {}))
     old_h = [str(h) for h in merged.get("headings", [])]
     old_l = [str(x) for x in merged.get("labels", [])]
-    merged["headings"] = old_h + [h for h in new_headings if h not in old_h]
-    merged["labels"] = old_l + [x for x in new_labels if x not in old_l]
+    merged["headings"] = clean_structure_items(
+        old_h + [h for h in new_headings if h not in old_h], 20)
+    merged["labels"] = clean_structure_items(
+        old_l + [x for x in new_labels if x not in old_l], 12)
+    glossary = []
+    for item in data.get("glossary") or []:
+        if isinstance(item, dict) and item.get("source") and item.get("target"):
+            glossary.append({"source": str(item["source"]).strip(),
+                             "target": str(item["target"]).strip()})
+    if glossary:
+        merged["glossary"] = glossary[:60]
+    names = [str(n).strip() for n in (data.get("names") or []) if str(n).strip()]
+    if names:
+        merged["names"] = names[:40]
     summary = data.get("summary")
     if isinstance(summary, str) and summary.strip():
         merged["ai_summary"] = summary.strip()
@@ -1659,7 +1876,8 @@ def _is_loopback_url(url):
 class GeminiEngine(BaseEngine):
     provider = "gemini"
 
-    def __init__(self, api_key, model, temperature=0.1, base_url="", proxy_url=""):
+    def __init__(self, api_key, model, temperature=0.1, base_url="", proxy_url="",
+                 allow_fallback=True):
         try:
             from google import genai  # ایمپورت تنبل برای حالت بدون gemini
         except ModuleNotFoundError as exc:
@@ -1695,6 +1913,10 @@ class GeminiEngine(BaseEngine):
         self.model = model or "gemini-4-hydrogen"
         self.temperature = float(temperature)
         self.last_used_model = self.model
+        # 3.5.0: fallback هرگز بی‌صدا نیست — وقتی مدل جایگزین استفاده شد
+        # fallback_notice پر می‌شود و رابط کاربری همان‌جا نشانش می‌دهد.
+        self.allow_fallback = bool(allow_fallback)
+        self.fallback_notice = ""
 
     def _generation_config(self, system, json_mode):
         from google.genai import types
@@ -1717,7 +1939,7 @@ class GeminiEngine(BaseEngine):
         # Google may temporarily return 503 for a hot model. Only when using
         # the shipped default, fall back to another stable structured-output
         # model; custom model choices remain under the user's control.
-        if self.model == "gemini-4-hydrogen":
+        if self.model == "gemini-4-hydrogen" and self.allow_fallback:
             models.append("gemini-3.8-flash")
         last_err = None
         for model_index, model in enumerate(models):
@@ -1729,6 +1951,9 @@ class GeminiEngine(BaseEngine):
                         model=model, contents=contents, config=config
                     )
                     self.last_used_model = model
+                    if model != self.model:
+                        self.fallback_notice = msg(
+                            "gemini_fallback", model=model)
                     return response
                 except APIError as err:
                     last_err = err
@@ -2519,6 +2744,7 @@ def make_engine(cfg, proxy_url=None):
         proxy_url=(
             cfg.get("gemini_proxy", "") if proxy_url is None else proxy_url
         ),
+        allow_fallback=bool(cfg.get("gemini_fallback", True)),
     )
 
 
@@ -2638,8 +2864,17 @@ def clean_page_text(text, boiler=None):
     return "\n".join(kept).strip()
 
 
-def extract_page_text(page_obj):
-    """متن صفحه با دقت بالا: تصحیح خط‌تجزیه + حذف هدر/پاصفحهٔ تکرارشونده."""
+def extract_page_text(page_obj, source_path=None):
+    """متن ساخت‌یافتهٔ صفحه (3.5.0): پاراگراف/عنوان/نقل‌قول/ایتالیک/نشان
+    پانوشت صریح، بدون ناوبری و سربرگ تکرارشونده. برای صفحهٔ سادهٔ بدون
+    اسپن (تست‌ها) به متن سادهٔ پاک‌شده برمی‌گردد."""
+    try:
+        result = extract_page_structured(page_obj, source_path=source_path)
+        if result["text"].strip():
+            return result["text"]
+        return result["plain"]
+    except Exception:  # noqa: BLE001
+        pass
     try:
         text = page_obj.get_text("text", flags=_page_text_flags())
     except TypeError:
@@ -2647,10 +2882,7 @@ def extract_page_text(page_obj):
     parent = getattr(page_obj, "parent", None)
     if parent is not None:
         text = clean_page_text(text, detect_repeated_lines(parent))
-    # 3.4.19: شمارهٔ پانوشتِ بالانویس در استخراج به نشانهٔ جمله می‌چسبد
-    # (it.94) و مدل همان را کپی می‌کند؛ جدا کن تا پانوشت شناخته شود.
-    text = re.sub(r"(?<![0-9])([.!?\"”’])([0-9]{1,3})(?=\s|$)", r"\1 \2", text)
-    return text
+    return clean_extracted_text(text)
 
 
 # --------------------------------------------------------------------------
@@ -2676,41 +2908,71 @@ def _page_has_embedded_images(page_obj):
 
 def translate_page(engine, page_obj, cfg, direction, context_tail="",
                    structure_block=None, on_progress=None, on_partial=None,
-                   should_continue=None):
+                   should_continue=None, source_path=None, rich_context=""):
     """
-    ترجمهٔ یک صفحه: تکه‌تکه‌سازی خودکار + کانتکست هوشمند.
+    ترجمهٔ یک صفحه (3.5.0):
+    - استخراج ساخت‌یافته / EPUB بومی؛ سلامت لایهٔ متن مسیر را تعیین می‌کند
+      (متن سالم / ترکیبی متن+تصویر / تصویر اسکن).
+    - حالت حداکثری (پیش‌فرض): پیش‌نویس + پاس بازبینی با منبع برای هر تکه،
+      راستی‌آزمایی قطعی حذف/اضافه و نگه‌داشتن نسخهٔ بهتر.
+    - حالت سریع: همان تک‌گذر قبلی.
     برمی‌گرداند: (متن ترجمه، دنبالهٔ کانتکست جدید، متن مبدأ یا None)
+    آمار اجرا در engine.last_run_stats ثبت می‌شود (درخواست/زمان/حالت/مسیر).
     """
+    started = time.time()
+    stats = {"requests": 0, "mode": quality_mode_of(cfg), "route": "text",
+             "health": None, "issues_before": [], "issues_after": []}
+    engine.last_run_stats = stats
+
+    def generate(*args, **kwargs):
+        stats["requests"] += 1
+        return engine.generate(*args, **kwargs)
+
     d = DIRECTIONS[direction]
     system = d["system"]
     if structure_block:
         system = system + "\n\n" + structure_block
+    mode = stats["mode"]
 
-    source = extract_page_text(page_obj).strip()
+    extraction = extract_page_structured(page_obj, source_path=source_path)
+    source = extraction["text"].strip()
+    stats["health"] = extraction["health"]
+    route = page_route(extraction["health"], extraction["has_image"], mode)
+    if extraction["source"] == "epub-native":
+        route = "text"
+    stats["route"] = route
 
-    # صفحهٔ اسکن‌شده: یک درخواست تصویری
-    if not source:
-        # صفحه‌ای که فقط هدر/شماره داشته و بعد از پاک‌سازی خالی شده اسکن‌شده
-        # نیست: درخواست تصویری نفرست (هزینه + خروجی توهمی روی صفحهٔ خالی)
-        has_image = _page_has_embedded_images(page_obj)
-        if not has_image:
+    def finish(out, tail, src):
+        stats["seconds"] = round(time.time() - started, 2)
+        stats["issues_after"] = verify_translation(src or "", out, direction) \
+            if src else []
+        return out, tail, src
+
+    # صفحهٔ خالی واقعی / اسکن / ترکیبی
+    if route in ("empty", "image", "hybrid") or not source:
+        if route == "empty" or (not source and not extraction["has_image"]):
             if on_progress:
                 on_progress(1, 1)
-            return "", context_tail, None
+            return finish("", context_tail, None)
         if on_progress:
             on_progress(0, 1)
-        # 3.4.19: ۲۱۶ DPI به‌جای ۱۴۴ — خوانایی حروف ریز و پانوشت در OCR مدل
+        # ۲۱۶ DPI — خوانایی حروف ریز و پانوشت در OCR مدل
         pix = page_obj.get_pixmap(matrix=pymupdf.Matrix(3, 3))
-        raw = engine.generate(
-            build_image_prompt(direction), system=system, image_png=pix.tobytes("png")
-        )
+        if route == "hybrid" and source:
+            prompt = build_hybrid_prompt(source, direction, rich_context)
+        else:
+            prompt = build_image_prompt(direction, rich_context)
+            stats["route"] = "image"
+        raw = generate(prompt, system=system, image_png=pix.tobytes("png"))
         out = response_to_output(raw, direction)
+        if mode == "max" and source:
+            out = _review_pass(generate, source, out, direction, cfg,
+                               rich_context, stats)
         if on_progress:
             on_progress(1, 1)
         if on_partial:
             on_partial(out)
-        # دم کانتکست مثل مسیر عادی محدود است، نه کل صفحه
-        return out, rolling_context(out, cfg), None
+        return finish(out, rolling_context(out, cfg), source or None)
 
     max_chars = int(cfg.get("chunk_max_chars", CONFIG_DEFAULTS["chunk_max_chars"]))
     chunks = split_into_chunks(source, max_chars)
@@ -2725,8 +2987,6 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
         if should_continue and not should_continue():
             raise CancelledError()
         if index > 1 and delay > 0:
-            # «تاخیر بین درخواست‌ها» بین تکه‌های یک صفحه هم اعمال می‌شود،
-            # نه فقط بین صفحه‌ها — وگرنه صفحهٔ چندتکه‌ای 429 می‌سازد
             waited = 0.0
             while waited < delay:
                 if should_continue and not should_continue():
@@ -2734,10 +2994,7 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                 step = min(0.2, delay - waited)
                 time.sleep(step)
                 waited += step
-        prompt = build_prompt(chunk, direction, tail)
-        # 3.4.19: نمایش زندهٔ استریم — فقط پسوند تازهٔ body فرستاده
-        # می‌شود (نمای تک‌صفحه append می‌کند)؛ ۸ نویسهٔ آخر نگه داشته
-        # می‌شود تا escape نیمه‌رسیده نمایش را خراب نکند.
+        prompt = build_prompt(chunk, direction, tail, rich_context)
         streamed = {"sent": 0, "any": False}
 
         def _delta(raw_so_far):
@@ -2749,9 +3006,13 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                 streamed["any"] = True
                 on_partial(suffix)
 
-        raw = engine.generate(prompt, system=system,
-                              on_delta=_delta if on_partial else None)
+        raw = generate(prompt, system=system,
+                       on_delta=_delta if on_partial else None)
         out = response_to_output(raw, direction)
+        if mode == "max":
+            # پاس دوم: بازبینی با منبع — حذف/اضافه/غلط معنایی/اصطلاح
+            out = _review_pass(generate, chunk, out, direction, cfg,
+                               rich_context, stats)
         results.append(out)
         tail = rolling_context(out, cfg)
         if on_progress:
@@ -2759,28 +3020,1281 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
         if on_partial and not streamed["any"]:
             on_partial(out)
 
-    return "\n\n".join(results), tail, source
+    return finish("\n\n".join(results), tail, source)
+
+
+def _glossary_pairs_from_context(rich_context):
+    pairs = []
+    for match in re.finditer(r"([A-Za-z][\w'’\- ]{1,50}?)\s*=\s*([^;\n]+)",
+                             rich_context or ""):
+        pairs.append((match.group(1).strip(), match.group(2).strip()))
+    return pairs
+
+
+_NEGATION_SRC = re.compile(
+    r"\b(not|no|never|without|neither|nor|cannot|can't|won't|doesn't|"
+    r"didn't|isn't|aren't|wasn't|weren't)\b", re.IGNORECASE)
+_NEGATION_FA = re.compile(r"نمی|نیست|نبود|نه\b|بدون|هرگز|هیچ|نخواهد|نکرد|نشد")
+
+
+def suspicious_paragraphs(source, translation, direction="en2fa",
+                          rich_context=""):
+    """راستی‌آزمایی قطعی/ارزان پاراگراف‌به‌پاراگراف (بدون درخواست مدل).
+
+    برمی‌گرداند (فهرست (index, reasons)، هم‌ترازی ممکن است یا نه).
+    فقط پاراگراف مشکوک به بازبینی مدل می‌رود تا هزینهٔ حالت حداکثری
+    با همان مدل فعلی معقول بماند: صفحهٔ تمیز درخواست دوم ندارد.
+    """
+    src_paras = [p.strip() for p in re.split(r"\n\s*\n", source or "")
+                 if p.strip()]
+    out_paras = [p.strip() for p in re.split(r"\n\s*\n", translation or "")
+                 if p.strip()]
+    if not src_paras or len(src_paras) != len(out_paras):
+        return [(i, ["paragraph-alignment"]) for i in range(len(src_paras))], False
+    pairs = _glossary_pairs_from_context(rich_context)
+    suspicious = []
+    for index, (src, out) in enumerate(zip(src_paras, out_paras)):
+        reasons = []
+        if _numbers_multiset(src) != _numbers_multiset(out):
+            reasons.append("numbers")
+        if _footnote_markers(src) != _footnote_markers(out):
+            reasons.append("footnote-markers")
+        if src.startswith("## ") != out.startswith("## "):
+            reasons.append("heading")
+        if src.startswith("> ") != out.startswith("> "):
+            reasons.append("blockquote")
+        ratio = len(out) / max(1, len(src))
+        if ratio < 0.5 or ratio > 1.65:
+            reasons.append(f"length-ratio:{ratio:.2f}")
+        if direction.endswith("2fa"):
+            latin = re.findall(r"[A-Za-z]{3,}", out)
+            if len(latin) >= 5:
+                reasons.append(f"latin-left:{len(latin)}")
+            if _NEGATION_SRC.search(src) and not _NEGATION_FA.search(out):
+                reasons.append("negation-maybe-lost")
+            if out.count("«") != out.count("»"):
+                reasons.append("guillemets")
+        if src.count("?") != out.count("؟") + out.count("?"):
+            reasons.append("question-marks")
+        # مرحلهٔ ۳: صفحهٔ «تمیز» از نظر قطعی هنوز غلط معنایی داشت
+        # (straight jacket -> پیراهن تنگ در p56 بدون بازبینی ماند).
+        # پاراگراف نقل‌قول/ایتالیک/بلوکی پرخطر معنایی است و بازبینی
+        # هدفمند می‌گیرد؛ هزینه همچنان حداکثر یک درخواست دوم فشرده است.
+        if ("“" in src or '"' in src or src.startswith("> ")
+                or re.search(r"\*[^*]+\*", src)):
+            reasons.append("semantic-risk")
+        for term, equivalent in pairs:
+            if term.casefold() in src.casefold() and equivalent not in out:
+                reasons.append(f"glossary:{term}")
+        if reasons:
+            suspicious.append((index, reasons))
+    return suspicious, True
+
+
+def build_targeted_review_prompt(source, translation, direction,
+                                 suspicious, rich_context=""):
+    """پرامپت فشردهٔ بازبینی فقط پاراگراف‌های مشکوک — نه کل صفحه."""
+    d = DIRECTIONS[direction]
+    src_paras = [p.strip() for p in re.split(r"\n\s*\n", source or "")
+                 if p.strip()]
+    out_paras = [p.strip() for p in re.split(r"\n\s*\n", translation or "")
+                 if p.strip()]
+    blocks = []
+    for index, reasons in suspicious:
+        blocks.append(
+            f"PARAGRAPH {index} (flagged: {', '.join(reasons)})\n"
+            f"SOURCE: {src_paras[index]}\nDRAFT: {out_paras[index]}")
+    # فقط معادل‌های واژه‌نامه‌ای که در همین پاراگراف‌ها آمده‌اند
+    joined_src = "\n".join(src_paras[i] for i, _r in suspicious)
+    relevant = [f"{term} = {eq}" for term, eq
+                in _glossary_pairs_from_context(rich_context)
+                if term.casefold() in joined_src.casefold()]
+    prompt = (
+        f"Targeted second pass ({d['source']} -> {d['target']}). Only the "
+        "flagged paragraphs below are shown. For each, compare meaning "
+        "sentence by sentence: fix omissions, additions, mistranslation, "
+        "lost negation, wrong numbers/footnote markers and terminology. "
+        "Check idioms, metaphors and set phrases are NOT rendered "
+        "literally (e.g. a straitjacket is a restraint garment, not a "
+        "tight shirt; shibboleths are sacred slogans/customs). "
+        "Keep correct sentences unchanged. Preserve '## '/'> ' markers, "
+        "emphasis and footnote numbers (Persian digits for Persian target, "
+        "correct ZWNJ, never soft hyphen/ZWJ).\n"
+    )
+    if relevant:
+        prompt += "Glossary: " + "; ".join(relevant) + "\n"
+    prompt += (
+        "\n".join(blocks)
+        + "\nReturn ONLY JSON: {\"corrected\": [{\"index\": <paragraph index>, "
+          "\"text\": \"<full corrected paragraph>\"}]} — include only "
+          "paragraphs you actually changed; {\"corrected\": []} if all are "
+          "already correct."
+    )
+    return prompt
+
+
+def _review_pass(generate, source, translation, direction, cfg,
+                 rich_context="", stats=None):
+    """گذر دوم اقتصادی حالت حداکثری (دستور کاربر: بدون مدل گران‌تر و با
+    سهمیهٔ معقول روی همان مدل فعلی):
+
+    ۱) راستی‌آزمایی قطعی/ارزان اول؛ صفحهٔ تمیز درخواست دوم ندارد.
+    ۲) فقط پاراگراف‌های مشکوک با پرامپت فشرده بازبینی می‌شوند.
+    ۳) هم‌ترازی ناممکن یا مشکوک بودن بیشتر صفحه -> بازبینی کامل همان تکه.
+    نسخهٔ بهتر نگه داشته می‌شود و شکست بازبینی پیش‌نویس را از بین نمی‌برد.
+    """
+    issues = verify_translation(source, translation, direction)
+    suspicious, aligned = suspicious_paragraphs(
+        source, translation, direction, rich_context)
+    if stats is not None:
+        stats.setdefault("issues_before", []).extend(issues)
+        stats["review_paragraphs"] = len(suspicious)
+    src_paras = [p.strip() for p in re.split(r"\n\s*\n", source or "")
+                 if p.strip()]
+    if aligned and not suspicious and not issues:
+        if stats is not None:
+            stats["review_skipped_clean"] = stats.get(
+                "review_skipped_clean", 0) + 1
+        return translation
+
+    suspicious_chars = sum(len(src_paras[i]) for i, _r in suspicious
+                           if i < len(src_paras))
+    targeted = aligned and suspicious and \
+        suspicious_chars <= max(400, len(source) * 0.6)
+    if targeted:
+        prompt = build_targeted_review_prompt(
+            source, translation, direction, suspicious, rich_context)
+    else:
+        prompt = build_qc_prompt(source, translation, direction,
+                                 issues=issues, rich_context=rich_context)
+    if stats is not None:
+        stats["review_prompt_chars"] = stats.get("review_prompt_chars", 0) \
+            + len(prompt)
+        stats["review_targeted"] = bool(targeted)
+    try:
+        raw = generate(prompt, system=QC_SYSTEM)
+    except TranslationError:
+        return translation
+    data = parse_json_response(raw)
+    if not isinstance(data, dict) or data.get("ok") is True:
+        return translation
+
+    if targeted and isinstance(data.get("corrected"), list):
+        out_paras = [p.strip() for p in re.split(r"\n\s*\n", translation)
+                     if p.strip()]
+        changed = False
+        for item in data["corrected"]:
+            if not isinstance(item, dict):
+                continue
+            index, text = item.get("index"), item.get("text")
+            if not isinstance(index, int) or not isinstance(text, str):
+                continue
+            if not (0 <= index < len(out_paras)) or not text.strip():
+                continue
+            fixed_para = text.strip()
+            if len(fixed_para) < max(20, len(out_paras[index]) // 3):
+                continue
+            if direction.endswith("2fa"):
+                fixed_para = polish_persian(fixed_para)
+            out_paras[index] = fixed_para
+            changed = True
+        if not changed:
+            return translation
+        fixed = "\n\n".join(out_paras)
+    else:
+        corrected = data.get("corrected_translation")
+        if not isinstance(corrected, str):
+            return translation
+        fixed = corrected.strip()
+        # اصلاحیه باید دست‌کم نصف ترجمه باشد؛ وگرنه حذف بی‌صدا محتمل است
+        if len(fixed) < max(40, len(translation) // 2):
+            return translation
+        if direction.endswith("2fa"):
+            fixed = polish_persian(fixed)
+    # نگه‌داشتن نسخهٔ بهتر بر اساس راستی‌آزمایی قطعی
+    if _correction_score(source, fixed, direction) > \
+            _correction_score(source, translation, direction):
+        return translation
+    return fixed
 
 
 def review_translation(engine, source, translation, direction, cfg):
-    """حلقهٔ بازبینی خودکار (QC): بررسی و در صورت نیاز اصلاح ترجمه."""
-    prompt = build_qc_prompt(source, translation, direction)
+    """حلقهٔ بازبینی خودکار (QC) — در حالت سریع از دیالوگ صدا زده می‌شود؛
+    در حالت حداکثری داخل translate_page انجام شده است."""
+    return _review_pass(engine.generate, source, translation, direction, cfg)
+
+
+# --------------------------------------------------------------------------
+# 3.5.0: استخراج ساخت‌یافته، سلامت لایهٔ متن، EPUB بومی، واژه‌نامه،
+# راستی‌آزمایی حذف/اضافه و پاک‌سازی بلوک ساختار.
+# مبنای عددی (مرحلهٔ ۱): متن کامل بود ولی ساختار گم بود — ۲۸ مرز پاراگراف،
+# ۸ عنوان، ۳ نقل‌قول بلوکی، ۴۵ ایتالیک، ۳۰ نشان پانوشت بی‌نشانه، ۹ ناوبری
+# «Back to text» و عنوان فصل در ۶ تکه. این بخش همان ساختار را از اسپن‌های
+# PyMuPDF (فونت/اندازه/مختصات) و از XHTML بومی EPUB برمی‌گرداند.
+# --------------------------------------------------------------------------
+
+_LIGATURES = {"ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl",
+              "ﬅ": "st", "ﬆ": "st"}
+_NAV_LINK_RE = re.compile(
+    r"\b(?:back to text|return to text|back to note|return to note|"
+    r"back to content|jump back)\b\.?", re.IGNORECASE)
+_GLUED_PREFIX_RE = re.compile(
+    r"\b(anti|non|pro|pre|post|counter|inter|intra|multi|pseudo|quasi)"
+    r"([A-Z][a-z]{2,})")
+
+
+def clean_extracted_text(text):
+    """پاک‌سازی قطعی متن استخراج‌شده: لیگاچر، نیم‌خط نرم، بیضی فاصله‌دار،
+    ناوبری «Back to text»، کلمهٔ چسبیدهٔ antiSemitism و فاصله‌های مصنوعی."""
+    if not text:
+        return text or ""
+    out = text
+    for lig, rep in _LIGATURES.items():
+        out = out.replace(lig, rep)
+    out = out.replace("\u00ad", "").replace("\u200b", "")
+    out = out.replace("\ufffd", "")
+    out = _NAV_LINK_RE.sub("", out)
+    out = _GLUED_PREFIX_RE.sub(
+        lambda m: m.group(1) + "-" + m.group(2), out)
+    out = re.sub(r"\.\s\.\s\.", "…", out)
+    # مرحلهٔ ۳: anti- Semitism / … . / Camus* (1913 / NBSP
+    out = out.replace("\u00a0", " ")
+    out = re.sub(r"\b(anti|non|pro|pre|post|counter|inter|intra|multi|"
+                 r"pseudo|quasi)- ([A-Z])", r"\1-\2", out)
+    out = re.sub(r"…\s+\.", "….", out)
+    out = re.sub(r"([.!?…’]) ([”’])", r"\1\2", out)
+    out = re.sub(r"([A-Za-z])\* \((\d{4})", r"\1 (\2", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r" +\n", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
+def assess_text_layer(text, page_width=0, page_height=0, has_image=False):
+    """سلامت لایهٔ متن یک صفحه: نمره ۰ تا ۱۰۰ + حکم healthy/degraded/scanned.
+
+    نشانه‌های خرابی: نویسهٔ جایگزین، کنترل، موجی‌باک کدگذاری (Ã/â€)،
+    لیگاچر حل‌نشده، کلمهٔ چسبیدهٔ camelCase، نسبت غیرعادی حروف بی‌صدا،
+    کلمات بیش‌ازحد بلند (فاصلهٔ گمشده) و متن خیلی کم روی صفحهٔ تصویری.
+    """
+    raw = text or ""
+    stripped = raw.strip()
+    issues = []
+    if not stripped:
+        return {"score": 0, "verdict": "scanned" if has_image else "empty",
+                "issues": ["no-text"], "chars": 0}
+    score = 100.0
+    n = len(stripped)
+    repl = raw.count("\ufffd")
+    if repl:
+        score -= min(60, repl * 8)
+        issues.append(f"replacement-chars:{repl}")
+    ctrl = sum(1 for c in raw if ord(c) < 32 and c not in "\n\t\r")
+    if ctrl:
+        score -= min(40, ctrl * 2)
+        issues.append(f"control-chars:{ctrl}")
+    mojibake = len(re.findall(r"Ã[\x80-\xbf]|â€|Ã©|Ã¨|Â[^\w]", raw))
+    if mojibake:
+        score -= min(60, mojibake * 6)
+        issues.append(f"mojibake:{mojibake}")
+    lig = sum(raw.count(c) for c in _LIGATURES)
+    if lig:
+        score -= min(15, lig)
+        issues.append(f"ligatures:{lig}")
+    glued = len(re.findall(r"[a-z][A-Z]", raw))
+    if glued:
+        score -= min(20, glued * 3)
+        issues.append(f"glued-words:{glued}")
+    words = re.findall(r"[A-Za-zÀ-ÿ']+", raw)
+    if len(words) >= 40:
+        long_words = sum(1 for w in words if len(w) >= 22)
+        if long_words / len(words) > 0.02:
+            score -= 25
+            issues.append(f"missing-spaces:{long_words}")
+        vowels = sum(1 for w in words if re.search(r"[aeiouAEIOU]", w))
+        if vowels / len(words) < 0.55:
+            score -= 30
+            issues.append("low-vowel-ratio")
+        avg = sum(len(w) for w in words) / len(words)
+        if avg > 11:
+            score -= 20
+            issues.append(f"avg-word-len:{avg:.1f}")
+    if has_image and n < 120:
+        score -= 35
+        issues.append("sparse-text-on-image-page")
+    score = max(0.0, min(100.0, score))
+    verdict = "healthy" if score >= 80 else "degraded"
+    if n < 40 and has_image:
+        verdict = "scanned"
+    return {"score": round(score, 1), "verdict": verdict,
+            "issues": issues, "chars": n}
+
+
+def page_route(health, has_image, quality_mode="max"):
+    """مسیر صفحه: text (لایهٔ سالم) / hybrid (متن خراب + تصویر، فقط حداکثری)
+    / image (اسکن) / empty."""
+    verdict = (health or {}).get("verdict", "empty")
+    if verdict == "healthy":
+        return "text"
+    if verdict == "degraded":
+        if has_image and quality_mode == "max":
+            return "hybrid"
+        return "text"
+    if verdict == "scanned" and has_image:
+        return "image"
+    return "empty"
+
+
+def _span_markup(spans, body_size, line_baseline):
+    """اسپن‌های یک خط -> متن با نشانهٔ ایتالیک/بولد و نشان پانوشت صریح [^n]."""
+    parts = []
+    for sp in spans:
+        text = sp.get("text", "")
+        if not text:
+            continue
+        size = float(sp.get("size", body_size) or body_size)
+        font = sp.get("font", "") or ""
+        flags = int(sp.get("flags", 0) or 0)
+        origin_y = (sp.get("origin") or (0, line_baseline))[1]
+        stripped = text.strip()
+        # نشان پانوشت بالانویس: ریزتر از بدنه و بالاتر از خط پایه
+        if (stripped and re.fullmatch(r"\d{1,3}|[*†‡§]", stripped)
+                and size <= body_size * 0.78
+                and origin_y < line_baseline - max(1.5, body_size * 0.18)):
+            parts.append(f"[^{stripped}]")
+            continue
+        italic = bool(flags & 2) or "Italic" in font or "Oblique" in font
+        bold = bool(flags & 16) or "Bold" in font
+        core = text.strip()
+        if not core:
+            parts.append(" ")
+            continue
+        lead = " " if text[:1].isspace() else ""
+        trail = " " if text[-1:].isspace() else ""
+        if bold and italic:
+            core = f"***{core}***"
+        elif bold:
+            core = f"**{core}**"
+        elif italic:
+            core = f"*{core}*"
+        parts.append(lead + core + trail)
+    out = "".join(parts)
+    out = re.sub(r"\*(\s+)\*", r"\1", out)          # * * خالی
+    out = re.sub(r"(\*+)\s+(\*+)", r"\1\2", out)    # چسباندن تأکید پیاپی
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out.strip()
+
+
+def _join_lines(prev, nxt):
+    """چسباندن دو خط یک پاراگراف با رفع خط‌تجزیهٔ انتهای خط."""
+    if not prev:
+        return nxt
+    if prev.endswith("-") and nxt[:1].islower():
+        return prev[:-1] + nxt
+    if prev.endswith("-") and nxt[:1].isupper():
+        return prev + nxt  # anti- + Semitism -> anti-Semitism
+    if prev.endswith(("[^",)) or nxt.startswith(("[^",)):
+        return prev + nxt if nxt.startswith("[^") else prev + " " + nxt
+    return prev + " " + nxt
+
+
+def _detect_two_columns(lines, page_width):
+    """تشخیص دوستونه از توزیع خطوط؛ برمی‌گرداند مرز ستون یا None."""
+    if page_width <= 0 or len(lines) < 12:
+        return None
+    mid = page_width / 2.0
+    left = right = crossing = 0
+    for ln in lines:
+        x0, x1 = ln["bbox"][0], ln["bbox"][2]
+        if x1 - x0 > page_width * 0.62:
+            crossing += 1
+        elif x1 <= mid + page_width * 0.04:
+            left += 1
+        elif x0 >= mid - page_width * 0.04:
+            right += 1
+        else:
+            crossing += 1
+    total = left + right + crossing
+    if left >= total * 0.28 and right >= total * 0.28 and crossing <= total * 0.18:
+        return mid
+    return None
+
+
+def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
+    """متن ساخت‌یافته از خروجی get_text('dict'): پاراگراف، عنوان یکپارچه،
+    نقل‌قول بلوکی، فهرست، شرح تصویر، پانوشت، ایتالیک/بولد، نشان [^n]،
+    حذف سربرگ/پابرگ/ناوبری و ترتیب خواندن دوستونه."""
+    if not isinstance(page_dict, dict):
+        return ""
+    width = float(page_rect[2] - page_rect[0]) if page_rect else 0.0
+    height = float(page_rect[3] - page_rect[1]) if page_rect else 0.0
+    raw_lines = []
+    size_weight = Counter()
+    for block in page_dict.get("blocks", []):
+        if not isinstance(block, dict) or block.get("type", 0) != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = [sp for sp in line.get("spans", []) if sp.get("text")]
+            if not spans:
+                continue
+            plain = "".join(sp.get("text", "") for sp in spans).strip()
+            if not plain:
+                continue
+            for sp in spans:
+                size_weight[round(float(sp.get("size", 0) or 0), 1)] += len(
+                    sp.get("text", ""))
+            bbox = line.get("bbox") or spans[0].get("bbox") or (0, 0, 0, 0)
+            raw_lines.append({
+                "spans": spans, "plain": plain, "bbox": tuple(bbox),
+                "size": max(float(sp.get("size", 0) or 0) for sp in spans),
+                "baseline": max((sp.get("origin") or (0, bbox[3]))[1]
+                                for sp in spans),
+                "bold": any((int(sp.get("flags", 0) or 0) & 16)
+                            or "Bold" in (sp.get("font", "") or "")
+                            for sp in spans),
+            })
+    if not raw_lines:
+        return ""
+    body_size = size_weight.most_common(1)[0][0] or 11.0
+    # حاشیهٔ چپ بدنه: صدک پایین x0 خطوط هم‌اندازهٔ بدنه
+    body_x = sorted(ln["bbox"][0] for ln in raw_lines
+                    if abs(ln["size"] - body_size) <= body_size * 0.15)
+    left = body_x[len(body_x) // 10] if body_x else min(
+        ln["bbox"][0] for ln in raw_lines)
+    boiler = boiler or set()
+
+    lines = []
+    for ln in raw_lines:
+        plain = clean_extracted_text(ln["plain"])
+        if not plain:
+            continue
+        norm = _norm_line(plain)
+        y0, y1 = ln["bbox"][1], ln["bbox"][3]
+        at_edge = height and (y1 <= height * 0.07 or y0 >= height * 0.93)
+        if at_edge and (_is_number_only(norm) or norm in boiler):
+            continue
+        if norm in boiler and len(plain) <= 90 and at_edge:
+            continue
+        ln = dict(ln)
+        ln["plain"] = plain
+        ln["text"] = clean_extracted_text(
+            _span_markup(ln["spans"], body_size, ln["baseline"]))
+        if ln["text"]:
+            lines.append(ln)
+    if not lines:
+        return ""
+
+    # ترتیب خواندن: دوستونه -> ستون چپ کامل، بعد راست؛ عنوان تمام‌عرض اول
+    mid = _detect_two_columns(lines, width)
+    if mid:
+        def col_key(ln):
+            x0, x1 = ln["bbox"][0], ln["bbox"][2]
+            full = (x1 - x0) > width * 0.62
+            col = 0 if (full or x1 <= mid + width * 0.04) else 1
+            return (col, round(ln["bbox"][1], 1), x0)
+        lines.sort(key=col_key)
+    else:
+        lines.sort(key=lambda ln: (round(ln["bbox"][1], 1), ln["bbox"][0]))
+
+    def classify(ln):
+        plain, size, x0 = ln["plain"], ln["size"], ln["bbox"][0]
+        indent = x0 - left
+        # عنوان بخشِ «نام (سال-سال)» — الگوی همین کتاب و کتاب‌های مشابه
+        if re.fullmatch(r"[A-Z][\w.'’\- ]{2,50}\s*\(\d{4}\s*[-–]\s*\d{4}\)",
+                        plain):
+            return "heading"
+        if re.match(r"^(figure|fig\.|table|شکل|جدول)\s*[\d۰-۹]", plain,
+                    re.IGNORECASE):
+            return "caption"
+        if size >= body_size * 1.22 and len(plain) <= 160:
+            return "heading"
+        if (ln["bold"] and size >= body_size * 1.04 and len(plain) <= 110
+                and not plain.endswith((".", ",", ";"))):
+            return "heading"
+        if re.match(r"^([•·\-–]|\d{1,3}[.)])\s+\S", plain) and indent >= -2:
+            # آیتم فهرست؛ یادداشت پایانی شماره‌دار هم همین قالب را می‌گیرد
+            return "list"
+        if size <= body_size * 0.86 and (
+                re.match(r"^\d{1,3}[\s.)]\S", plain)
+                or (height and ln["bbox"][1] >= height * 0.8)):
+            return "footnote"
+        # تورفتگی پاراگراف (~۱ خط) نقل‌قول نیست؛ نقل‌قول یا ریزفونت است
+        # یا تورفتگی‌اش خیلی بیشتر از تورفتگی آغاز پاراگراف است.
+        if indent >= max(30.0, body_size * 2.6) and size <= body_size * 1.03:
+            return "quote"
+        if size <= body_size * 0.88 and indent >= max(8.0, body_size * 0.8):
+            return "quote"
+        math_chars = sum(1 for c in plain if c in "=+−×÷∫∑√≤≥≠αβγλμπσθ")
+        if math_chars >= 3 and math_chars / max(1, len(plain)) > 0.12:
+            return "formula"
+        return "body"
+
+    blocks_out = []   # (kind, text)
+    prev = None       # (kind, line)
+    for ln in lines:
+        kind = classify(ln)
+        text = ln["text"]
+        if kind == "heading":
+            text = re.sub(r"^\*+|\*+$", "", text).strip()
+        gap = (ln["bbox"][1] - prev[1]["bbox"][3]) if prev else 0
+        indent = ln["bbox"][0] - left
+        new_para = True
+        if prev and kind == prev[0] and kind in ("body", "quote", "footnote"):
+            # ادامهٔ پاراگراف: بدون تورفتگی آغازین و فاصلهٔ عمودی عادی.
+            # تورفتگی نسبت به خط قبلی سنجیده می‌شود تا خط‌های نقل‌قول
+            # (همه تورفته) هر کدام پاراگراف جدا نشوند.
+            prev_indent = prev[1]["bbox"][0] - left
+            first_line_indent = (indent - prev_indent
+                                 >= max(8.0, body_size * 0.75))
+            if not first_line_indent and gap <= body_size * 1.15:
+                new_para = False
+            if prev[1]["plain"].endswith("-"):
+                new_para = False
+        if prev and kind == "heading" and prev[0] == "heading":
+            new_para = False   # عنوان تکه‌تکه یکپارچه می‌شود
+        if new_para or not blocks_out:
+            blocks_out.append([kind, text])
+        else:
+            blocks_out[-1][1] = _join_lines(blocks_out[-1][1], text)
+        prev = (kind, ln)
+
+    rendered = []
+    for kind, text in blocks_out:
+        text = text.strip()
+        if not text:
+            continue
+        if kind == "heading":
+            rendered.append("## " + text)
+        elif kind == "quote":
+            rendered.append("> " + text)
+        elif kind == "footnote":
+            rendered.append(text)
+        else:
+            rendered.append(text)
+    return clean_extracted_text("\n\n".join(rendered))
+
+
+def _table_markdown(page_obj):
+    """جدول‌های صفحه به مارک‌داون (اگر PyMuPDF جدول پیدا کند)."""
     try:
-        raw = engine.generate(prompt, system=QC_SYSTEM)
+        finder = page_obj.find_tables()
+        tables = list(getattr(finder, "tables", []) or [])
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for table in tables[:4]:
+        try:
+            rows = table.extract() or []
+        except Exception:  # noqa: BLE001
+            continue
+        clean = []
+        for row in rows:
+            cells = [clean_extracted_text(str(c or "")).replace("\n", " ")
+                     for c in row]
+            if any(cells):
+                clean.append("| " + " | ".join(cells) + " |")
+        if len(clean) >= 2:
+            out.append("\n".join(clean))
+    return out
+
+
+def extract_page_structured(page_obj, source_path=None):
+    """استخراج کامل یک صفحه: متن ساخت‌یافته + سلامت + مسیر پیشنهادی.
+
+    EPUB: اول ساختار بومی XHTML با صفحه تطبیق داده می‌شود؛ اگر پوشش کافی
+    نبود، استخراج ساخت‌یافته از اسپن‌های رندرشده به کار می‌رود.
+    """
+    plain = ""
+    try:
+        plain = page_obj.get_text("text", flags=_page_text_flags())
+    except Exception:  # noqa: BLE001
+        try:
+            plain = page_obj.get_text("text")
+        except Exception:  # noqa: BLE001
+            plain = ""
+    if not isinstance(plain, str):
+        plain = ""
+    parent = getattr(page_obj, "parent", None)
+    boiler = detect_repeated_lines(parent) if parent is not None else set()
+    if boiler:
+        plain = clean_page_text(plain, boiler)
+    has_image = _page_has_embedded_images(page_obj)
+    health = assess_text_layer(plain, has_image=has_image)
+
+    structured = ""
+    try:
+        page_dict = page_obj.get_text("dict")
+        rect = getattr(page_obj, "rect", None)
+        rect_tuple = (rect.x0, rect.y0, rect.x1, rect.y1) if rect else None
+        structured = structured_text_from_dict(page_dict, rect_tuple, boiler)
+    except Exception:  # noqa: BLE001
+        structured = ""
+    # ساختار بومی EPUB برای کانتکست/واژه‌نامه/یادداشت‌ها خوانده می‌شود؛ برای
+    # متن خود صفحه، استخراج ساخت‌یافتهٔ رندرشده مرز صفحه را دقیق‌تر نگه
+    # می‌دارد (تطبیق بومی روی نمونهٔ واقعی جملهٔ صفحهٔ بعد را می‌آورد).
+    # بومی فقط وقتی به کار می‌رود که استخراج رندرشده فقیر باشد.
+    structured_rich = bool(structured) and len(structured) >= len(plain) * 0.8
+    if not structured_rich and source_path and \
+            str(source_path).lower().endswith(".epub"):
+        native = epub_text_for_page(source_path, plain)
+        if native:
+            return {"text": native, "plain": plain, "health": health,
+                    "route": "text", "source": "epub-native",
+                    "has_image": has_image}
+    if not structured:
+        structured = clean_extracted_text(plain)
+        # نشان پانوشت جداافتاده در متن ساده صریح می‌شود (it.94 -> it.[^94])
+        structured = re.sub(
+            r"(?<![0-9])([.!?\"”’])\s*([0-9]{1,3})(?=\s|$)",
+            r"\1[^\2]", structured)
+    tables = _table_markdown(page_obj)
+    for table in tables:
+        if table.splitlines()[0][:40] not in structured:
+            structured = (structured + "\n\n" + table).strip()
+    return {"text": structured, "plain": plain, "health": health,
+            "route": page_route(health, has_image),
+            "source": "structured", "has_image": has_image}
+
+
+# --- EPUB بومی -------------------------------------------------------------
+
+_EPUB_CACHE = {}
+
+
+class _XhtmlBlocks(HTMLParser):
+    """XHTML کتاب -> بلوک‌های ساخت‌یافته با ایتالیک/بولد/نشان یادداشت."""
+
+    BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li",
+                  "blockquote", "figcaption", "caption", "div", "section",
+                  "article", "aside", "tr"}
+    SKIP_TAGS = {"script", "style", "nav"}
+
+    def __init__(self, class_styles=None):
+        super().__init__(convert_charrefs=True)
+        self.class_styles = class_styles or {}
+        self.blocks = []
+        self.notes = {}
+        self._stack = []
+        self._buf = []
+        self._kind = "body"
+        self._id = None
+        self._skip = 0
+        self._link = None
+
+    def _flush(self):
+        text = clean_extracted_text(" ".join("".join(self._buf).split()))
+        # عنوان با <big> تودرتو + بولد (Calibre): مقیاس فونت بلوک بزرگ است
+        if (getattr(self, "_block_max_scale", 1.0) >= 1.3
+                and 0 < len(text) <= 160 and self._kind == "body"):
+            self._kind = "heading"
+        if (re.fullmatch(r"\*\*.+\*\*", text) and len(text) <= 120
+                and not text.endswith((".", ",", ";"))
+                and self._kind == "body"):
+            self._kind = "heading"
+        self._block_max_scale = 1.0
+        text = re.sub(r"\s+(\[\^\d+\])", r"\1", text)
+        if text:
+            block = {"kind": self._kind, "text": text, "id": self._id}
+            self.blocks.append(block)
+            if self._id:
+                self.notes[self._id] = text
+        self._buf = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag in self.SKIP_TAGS:
+            self._skip += 1
+            return
+        if self._skip:
+            return
+        if tag in self.BLOCK_TAGS:
+            self._flush()
+            self._stack.append((self._kind, self._id))
+            style = {}
+            for cls in (attrs.get("class") or "").split():
+                style.update(self.class_styles.get(cls, {}))
+            font_size = style.get("font-size", "")
+            try:
+                size_em = float(re.match(r"[\d.]+", font_size).group(0)) \
+                    if font_size.endswith("em") else 1.0
+            except (AttributeError, ValueError):
+                size_em = 1.0
+            margin_left = style.get("margin", "") + style.get("margin-left", "")
+            if tag.startswith("h") and len(tag) == 2:
+                self._kind = "heading"
+            elif size_em >= 1.25 or (
+                    style.get("font-weight") == "bold"
+                    and style.get("text-align") == "center"):
+                self._kind = "heading"
+            elif re.search(r"(?:^|\s)(?:[1-9]\d*(?:\.\d+)?em|\d{2,}px)\s*$",
+                           margin_left.strip()):
+                self._kind = "quote"
+            elif size_em <= 0.82 and tag == "p":
+                self._kind = "footnote"
+            elif tag == "blockquote":
+                self._kind = "quote"
+            elif tag == "li":
+                self._kind = "list"
+            elif tag in ("figcaption", "caption"):
+                self._kind = "caption"
+            elif tag in ("p", "div") and self._kind in (
+                    "quote", "list", "caption"):
+                pass   # پاراگراف داخل نقل‌قول/فهرست همان نوع را نگه می‌دارد
+            else:
+                self._kind = "body"
+            self._id = attrs.get("id")
+        elif tag in ("em", "i"):
+            self._buf.append("*")
+        elif tag in ("strong", "b"):
+            self._buf.append("**")
+        elif tag == "span":
+            style = {}
+            for cls in (attrs.get("class") or "").split():
+                style.update(self.class_styles.get(cls, {}))
+                if cls in ("italic", "em", "i"):
+                    style["font-style"] = "italic"
+                if cls in ("bold", "strong", "b"):
+                    style["font-weight"] = "bold"
+            self._span_styles = getattr(self, "_span_styles", [])
+            marker = ""
+            if style.get("vertical-align") == "super":
+                marker = "[^"
+            elif style.get("font-style") == "italic" and \
+                    style.get("font-weight") == "bold":
+                marker = "***"
+            elif style.get("font-style") == "italic":
+                marker = "*"
+            elif style.get("font-weight") == "bold":
+                marker = "**"
+            self._span_styles.append(marker)
+            if marker:
+                self._buf.append(marker)
+        elif tag in ("big", "small"):
+            style = {}
+            for cls in (attrs.get("class") or "").split():
+                style.update(self.class_styles.get(cls, {}))
+            size = style.get("font-size", "")
+            try:
+                scale = float(re.match(r"[\d.]+", size).group(0)) \
+                    if size.endswith("em") else (1.2 if tag == "big" else 0.85)
+            except (AttributeError, ValueError):
+                scale = 1.2 if tag == "big" else 0.85
+            self._scale_stack = getattr(self, "_scale_stack", [])
+            self._scale_stack.append(scale)
+            current = 1.0
+            for value in self._scale_stack:
+                current *= value
+            self._block_max_scale = max(
+                getattr(self, "_block_max_scale", 1.0), current)
+        elif tag == "br":
+            self._buf.append(" ")
+        elif tag == "a":
+            self._link = attrs.get("href", "")
+        elif tag == "sup":
+            self._buf.append("[^")
+        elif tag in ("td", "th"):
+            if self._buf and "".join(self._buf).strip():
+                self._buf.append(" | ")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP_TAGS:
+            self._skip = max(0, self._skip - 1)
+            return
+        if self._skip:
+            return
+        if tag in self.BLOCK_TAGS:
+            self._flush()
+            if self._stack:
+                self._kind, self._id = self._stack.pop()
+        elif tag in ("em", "i"):
+            self._buf.append("*")
+        elif tag in ("strong", "b"):
+            self._buf.append("**")
+        elif tag == "span":
+            styles = getattr(self, "_span_styles", [])
+            marker = styles.pop() if styles else ""
+            if marker == "[^":
+                self._buf.append("]")
+            elif marker:
+                self._buf.append(marker)
+        elif tag in ("big", "small"):
+            stack = getattr(self, "_scale_stack", [])
+            if stack:
+                stack.pop()
+        elif tag == "sup":
+            self._buf.append("]")
+        elif tag == "a":
+            self._link = None
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        if self._link and _NAV_LINK_RE.search(data or ""):
+            return   # لینک ناوبری «Back to text» متن کتاب نیست
+        # لینک نشان یادداشت: عدد داخل <a href="#note"> -> [^n]
+        if (self._link and "#" in self._link
+                and re.fullmatch(r"\s*\d{1,3}\s*", data or "")
+                and not "".join(self._buf).rstrip().endswith("[^")):
+            self._buf.append(f"[^{data.strip()}]")
+            return
+        self._buf.append(data)
+
+
+def _epub_render_blocks(blocks):
+    out = []
+    for block in blocks:
+        text = block["text"].strip()
+        if not text:
+            continue
+        if block["kind"] == "heading":
+            out.append("## " + re.sub(r"^\*+|\*+$", "", text))
+        elif block["kind"] == "quote":
+            out.append("> " + text)
+        else:
+            out.append(text)
+    return "\n\n".join(out)
+
+
+def extract_epub_native(path):
+    """ساختار بومی EPUB: فراداده، TOC، بلوک‌های XHTML، یادداشت‌های پیوندی."""
+    try:
+        st = os.stat(path)
+        cache_key = (os.path.abspath(path), st.st_size, int(st.st_mtime))
+    except OSError:
+        return None
+    if cache_key in _EPUB_CACHE:
+        return _EPUB_CACHE[cache_key]
+    try:
+        archive = zipfile.ZipFile(path)
+    except Exception:  # noqa: BLE001
+        return None
+    names = set(archive.namelist())
+
+    def read_xml(name):
+        try:
+            return ET.fromstring(archive.read(name))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def local(tag):
+        return tag.rsplit("}", 1)[-1]
+
+    opf_path = None
+    container = read_xml("META-INF/container.xml")
+    if container is not None:
+        for el in container.iter():
+            if local(el.tag) == "rootfile" and el.get("full-path"):
+                opf_path = el.get("full-path")
+                break
+    if not opf_path:
+        opf_path = next((n for n in names if n.endswith(".opf")), None)
+    if not opf_path:
+        return None
+    opf = read_xml(opf_path)
+    if opf is None:
+        return None
+    base = os.path.dirname(opf_path)
+    manifest, spine, title, author = {}, [], "", ""
+    for el in opf.iter():
+        tag = local(el.tag)
+        if tag == "item" and el.get("id"):
+            manifest[el.get("id")] = (el.get("href", ""),
+                                      el.get("media-type", ""),
+                                      el.get("properties", ""))
+        elif tag == "itemref" and el.get("idref"):
+            spine.append(el.get("idref"))
+        elif tag == "title" and el.text and not title:
+            title = el.text.strip()
+        elif tag == "creator" and el.text and not author:
+            author = el.text.strip()
+
+    def resolve(href):
+        href = urllib.parse.unquote((href or "").split("#")[0])
+        joined = os.path.normpath(os.path.join(base, href)).replace("\\", "/")
+        return joined if joined in names else href
+
+    toc = []
+    for _id, (href, media, props) in manifest.items():
+        target = resolve(href)
+        if "nav" in props or media == "application/x-dtbncx+xml":
+            root = read_xml(target)
+            if root is None:
+                continue
+            for el in root.iter():
+                if local(el.tag) in ("a", "text") and el.text and el.text.strip():
+                    label = " ".join(el.text.split())
+                    if label and label not in toc:
+                        toc.append(label)
+    class_styles = {}
+    for name in names:
+        if name.endswith(".css"):
+            try:
+                css = archive.read(name).decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                continue
+            for cls, body in re.findall(r"\.([\w-]+)\s*\{([^}]*)\}", css):
+                props = {}
+                for decl in body.split(";"):
+                    if ":" in decl:
+                        key, value = decl.split(":", 1)
+                        props[key.strip()] = value.strip()
+                class_styles[cls] = props
+    blocks, notes = [], {}
+    for idref in spine:
+        href, media, _props = manifest.get(idref, ("", "", ""))
+        if "html" not in media and not href.endswith((".xhtml", ".html", ".htm")):
+            continue
+        target = resolve(href)
+        if target not in names:
+            continue
+        try:
+            raw = archive.read(target).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            continue
+        parser = _XhtmlBlocks(class_styles)
+        try:
+            parser.feed(raw)
+            parser._flush()
+        except Exception:  # noqa: BLE001
+            continue
+        for block in parser.blocks:
+            block["href"] = target
+            blocks.append(block)
+        notes.update(parser.notes)
+    if not blocks:
+        return None
+    headings = [b["text"] for b in blocks if b["kind"] == "heading"]
+    result = {"title": title, "author": author, "toc": toc,
+              "blocks": blocks, "notes": notes, "headings": headings}
+    if len(_EPUB_CACHE) > 4:
+        _EPUB_CACHE.clear()
+    _EPUB_CACHE[cache_key] = result
+    return result
+
+
+def _word_set(text):
+    return set(re.findall(r"[a-z0-9']+", (text or "").casefold()))
+
+
+def epub_text_for_page(path, page_plain):
+    """تطبیق صفحهٔ رندرشده با بلوک‌های بومی EPUB؛ فقط با پوشش بالا و حجم
+    نزدیک به صفحه برگردانده می‌شود تا متن صفحهٔ دیگر قاطی نشود."""
+    native = extract_epub_native(path)
+    if not native or not (page_plain or "").strip():
+        return None
+    page_words = _word_set(page_plain)
+    if len(page_words) < 30:
+        return None
+    blocks = native["blocks"]
+    block_words = [_word_set(b["text"]) for b in blocks]
+    best = None
+    for start in range(len(blocks)):
+        covered, chars = set(), 0
+        for end in range(start, min(len(blocks), start + 40)):
+            covered |= block_words[end]
+            chars += len(blocks[end]["text"])
+            coverage = len(covered & page_words) / len(page_words)
+            precision = len(covered & page_words) / max(1, len(covered))
+            ratio = chars / max(1, len(page_plain))
+            if coverage >= 0.88 and precision >= 0.86 and \
+                    0.75 <= ratio <= 1.12:
+                score = coverage * 2 + precision - abs(1 - ratio) * 0.3
+                if best is None or score > best[0]:
+                    best = (score, start, end)
+            if chars > len(page_plain) * 1.6:
+                break
+    if not best:
+        return None
+    _score, start, end = best
+    return _epub_render_blocks(blocks[start:end + 1])
+
+
+# --- پاک‌سازی ساختار و کانتکست کتاب -----------------------------------------
+
+_ENDNOTE_FRAGMENT_RE = re.compile(
+    r"^\d{1,3}\s+(?:[A-Z]\.\s*)?[A-Z][\w.]+,|pp\.\s*\d|"
+    r"\(.*\b(1[5-9]|20)\d{2}\b.*\)|press|university|ibid",
+    re.IGNORECASE)
+
+
+def clean_structure_items(items, limit=20, known=None):
+    """حذف تکه‌های یادداشت پایانی و غلط‌های آلوده از عنوان/برچسب ساختار.
+
+    مبنا: بلوک ساختار «26 S. Freud, Leonardo da Vinci...» و غلط
+    «Faith of the Frontless» را به پرامپت هر صفحه تزریق می‌کرد.
+    """
+    out, seen = [], set()
+    for item in items or []:
+        text = " ".join(str(item or "").split()).strip(" ;,")
+        if not (3 <= len(text) <= 90):
+            continue
+        if _ENDNOTE_FRAGMENT_RE.search(text):
+            continue
+        # تکهٔ یادداشت: شماره + متن بلند کامادار، بدون نقطهٔ شمارهٔ فصل
+        if re.match(r"^\d{1,3}\s+[A-Z]", text) and (
+                "," in text or len(text) > 45):
+            continue
+        if _NAV_LINK_RE.search(text):
+            continue
+        if text.count(",") >= 3 or text.endswith((".", ",")):
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        # غلط/تکهٔ شبیه عنوان معتبر (Faith of the Frontless) حذف می‌شود:
+        # اشتراک واژه‌ای بالا با TOC ولی نه برابر با آن.
+        words = set(re.findall(r"[a-z']+", key))
+        if known and words:
+            similar = False
+            exact = {" ".join(str(t).split()).casefold() for t in known}
+            for title in known:
+                title_words = set(re.findall(r"[a-z']+", str(title).casefold()))
+                if key in exact:
+                    break
+                if title_words and key != str(title).casefold() and \
+                        len(words & title_words) / max(1, len(words)) >= 0.6:
+                    similar = True
+                    break
+            if similar:
+                continue
+        seen.add(key)
+        out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def clean_structure(structure):
+    if not isinstance(structure, dict):
+        return structure
+    cleaned = dict(structure)
+    known = cleaned.get("toc") or []
+    cleaned["headings"] = clean_structure_items(
+        cleaned.get("headings"), 20, known=known)
+    cleaned["labels"] = clean_structure_items(
+        cleaned.get("labels"), 12, known=known)
+    return cleaned
+
+
+def build_book_context(doc=None, source_path=None, structure=None,
+                       page_number=None):
+    """کانتکست غنی کتاب: عنوان/نویسنده، TOC/بوکمارک، فصل جاری، عنوان‌ها."""
+    ctx = {"title": "", "author": "", "toc": [], "headings": [],
+           "chapter": "", "notes": {}}
+    if doc is not None:
+        try:
+            meta = doc.metadata or {}
+            ctx["title"] = (meta.get("title") or "").strip()
+            ctx["author"] = (meta.get("author") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            toc = doc.get_toc() or []
+            ctx["toc"] = [str(t[1]).strip() for t in toc if len(t) >= 2]
+            if page_number is not None:
+                for entry in toc:
+                    if len(entry) >= 3 and int(entry[2]) <= page_number + 1:
+                        ctx["chapter"] = str(entry[1]).strip()
+        except Exception:  # noqa: BLE001
+            pass
+    if source_path and str(source_path).lower().endswith(".epub"):
+        native = extract_epub_native(source_path)
+        if native:
+            ctx["title"] = ctx["title"] or native["title"]
+            ctx["author"] = ctx["author"] or native["author"]
+            ctx["toc"] = ctx["toc"] or native["toc"]
+            ctx["headings"] = clean_structure_items(native["headings"], 30)
+            ctx["notes"] = native["notes"]
+    if structure:
+        cleaned = clean_structure(structure)
+        ctx["headings"] = ctx["headings"] or cleaned.get("headings", [])
+        ctx["labels"] = cleaned.get("labels", [])
+        ctx["summary"] = cleaned.get("ai_summary", "")
+        ctx["glossary"] = cleaned.get("glossary", [])
+        ctx["names"] = cleaned.get("names", [])
+    return ctx
+
+
+# --- واژه‌نامه ---------------------------------------------------------------
+
+def extract_glossary_candidates(texts, headings=None, limit=60):
+    """نام‌های خاص و اصطلاحات تکرارشونده از نمونهٔ کتاب (قطعی، بدون AI)."""
+    joined = "\n".join(t for t in (texts or []) if t)
+    counts = Counter()
+    # عبارت‌های با حرف بزرگ (نام شخص/مکان/مکتب)
+    for match in re.finditer(
+            r"\b(?:[A-Z][a-z]{2,})(?:\s+(?:of|the|de|van|von)\s+|\s+)"
+            r"(?:[A-Z][a-z]{2,})", joined):
+        counts[match.group(0).strip()] += 1
+    for match in re.finditer(r"\*([^*\n]{3,60})\*", joined):
+        counts[match.group(1).strip()] += 2   # ایتالیک: عنوان/اصطلاح
+    for match in re.finditer(r"[“\"]([^”\"\n]{3,60})[”\"]", joined):
+        counts[match.group(1).strip()] += 1
+    for heading in headings or []:
+        for match in re.finditer(r"\b[A-Z][a-z]{3,}\b", heading):
+            counts[match.group(0)] += 1
+    stop = {"The", "This", "That", "Chapter", "Part", "Evidence"}
+    ranked = [(term, n) for term, n in counts.most_common(limit * 2)
+              if n >= 2 and term not in stop and len(term) >= 3]
+    return [term for term, _n in ranked[:limit]]
+
+
+def glossary_prompt_block(glossary=None, candidates=None, names=None,
+                          chapter="", summary=""):
+    """بلوک واژه‌نامه/نام‌ها/فصل برای پرامپت هر صفحه."""
+    parts = []
+    if chapter:
+        parts.append(f"- Current chapter/section: {chapter}")
+    if summary:
+        parts.append(f"- Book summary: {summary}")
+    pairs = []
+    for item in glossary or []:
+        if isinstance(item, dict) and item.get("source") and item.get("target"):
+            pairs.append(f"{item['source']} = {item['target']}")
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            pairs.append(f"{item[0]} = {item[1]}")
+    if pairs:
+        parts.append("- Glossary (use EXACTLY these equivalents): "
+                     + "; ".join(pairs[:60]))
+    name_list = [str(n) for n in (names or []) if str(n).strip()]
+    if name_list:
+        parts.append("- Proper names (one transliteration, every time): "
+                     + "; ".join(name_list[:40]))
+    cand = [str(c) for c in (candidates or []) if str(c).strip()]
+    if cand and not pairs:
+        parts.append(
+            "- Key terms/names in this book (choose ONE equivalent for each "
+            "and never vary it): " + "; ".join(cand[:40]))
+    return "\n".join(parts)
+
+
+def ai_glossary_pass(engine, sample_text, direction, candidates=None):
+    """یک درخواست برای ساخت واژه‌نامهٔ کتاب؛ خروجی [{source,target}] + نام‌ها."""
+    d = DIRECTIONS[direction]
+    cand = "; ".join((candidates or [])[:60])
+    prompt = (
+        f"Build a translation glossary for this book ({d['source']} -> "
+        f"{d['target']}). From the sample and candidate terms, pick the key "
+        "technical terms and proper names that must be translated/transliterated "
+        "the same way on every page. For Persian target use established academic "
+        "equivalents with correct ZWNJ (e.g. خدا‌ناباور). Return ONLY JSON: "
+        '{"glossary": [{"source": "...", "target": "..."}], '
+        '"names": ["..."], "summary": "one short line about the book"}\n'
+        f"CANDIDATES: {cand}\nSAMPLE:\n{(sample_text or '')[:10000]}"
+    )
+    try:
+        raw = engine.generate(prompt, system="You return only valid JSON.")
     except TranslationError:
-        return translation  # شکست QC نباید ترجمهٔ موجود را از بین ببرد
+        return None
     data = parse_json_response(raw)
     if not isinstance(data, dict):
-        return translation
-    if data.get("ok") is True:
-        return translation
-    corrected = data.get("corrected_translation")
-    # اصلاحیه باید دست‌کم نصف ترجمه باشد؛ آستانهٔ شل‌تر یعنی QC می‌تواند
-    # بی‌سروصدا تا دو سوم صفحه را حذف کند و صفحه «ترجمه‌شده» ثبت شود
-    if isinstance(corrected, str) and len(corrected.strip()) >= max(40, len(translation) // 2):
-        fixed = corrected.strip()
-        return polish_persian(fixed) if direction.endswith("2fa") else fixed
-    return translation
+        return None
+    glossary = []
+    for item in data.get("glossary") or []:
+        if isinstance(item, dict) and item.get("source") and item.get("target"):
+            glossary.append({"source": str(item["source"]).strip(),
+                             "target": str(item["target"]).strip()})
+    names = [str(n).strip() for n in (data.get("names") or [])
+             if str(n).strip()]
+    if not glossary and not names:
+        return None
+    return {"glossary": glossary[:60], "names": names[:40],
+            "summary": str(data.get("summary") or "").strip()}
+
+
+# --- راستی‌آزمایی حذف/اضافه ---------------------------------------------------
+
+_FA_DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def _numbers_multiset(text):
+    normalized = (text or "").translate(_FA_DIGIT_MAP)
+    numbers = []
+    for token in re.findall(r"\d+(?:[.,]\d+)?", normalized):
+        if "." in token or "," in token:
+            whole, frac = re.split(r"[.,]", token, maxsplit=1)
+            # 1939.94 یعنی سال + نشان پانوشت چسبیده، نه عدد اعشاری
+            if len(whole) >= 4:
+                numbers.extend([whole, frac])
+                continue
+        numbers.append(token)
+    return Counter(numbers)
+
+
+def _footnote_markers(text):
+    markers = re.findall(r"\[\^(\d{1,3})\]", text or "")
+    translated = (text or "").translate(_FA_DIGIT_MAP)
+    # مرحلهٔ ۳: خروجی مخلوط ([^46] کنار رقم فارسی ۴۲) نشان‌ها را گم
+    # نشان می‌داد؛ هر دو قالب با هم شمرده می‌شوند.
+    digit_markers = re.findall(r"[.!؟…»]\s*(\d{1,3})(?=[\s\n]|$)",
+                               translated)
+    # نشان پس از ویرگول فارسی («...»،۴۵) و شمارهٔ یادداشت آغاز خط (۲.)
+    digit_markers += re.findall(r"،\s*(\d{1,3})(?=[\s\n]|$)", translated)
+    digit_markers += re.findall(r"(?m)^\s*(\d{1,3})\.(?=\s)", translated)
+    return Counter(markers + digit_markers)
+
+
+def verify_translation(source, translation, direction="en2fa"):
+    """بررسی قطعی حذف/اضافه: عددها، نشان پانوشت، عنوان، پاراگراف، طول."""
+    issues = []
+    src_nums, out_nums = _numbers_multiset(source), _numbers_multiset(translation)
+    # نشان‌های [^n] در منبع جزو عددها شمرده شده‌اند؛ در خروجی فارسی رقم
+    # چسبیده‌اند و همان‌طور شمرده می‌شوند — مقایسه منصفانه می‌ماند.
+    missing = src_nums - out_nums
+    extra = out_nums - src_nums
+    if missing:
+        issues.append("numbers missing in translation: "
+                      + ", ".join(sorted(missing.elements())[:12]))
+    if extra:
+        issues.append("numbers added in translation: "
+                      + ", ".join(sorted(extra.elements())[:12]))
+    src_fn, out_fn = _footnote_markers(source), _footnote_markers(translation)
+    if src_fn and (src_fn - out_fn):
+        issues.append("footnote markers missing: "
+                      + ", ".join(sorted((src_fn - out_fn).elements())))
+    src_heads = len(re.findall(r"^##\s", source or "", re.MULTILINE))
+    out_heads = len(re.findall(r"^##\s", translation or "", re.MULTILINE))
+    if src_heads != out_heads:
+        issues.append(f"heading count differs: source {src_heads}, "
+                      f"translation {out_heads}")
+    src_paras = len([p for p in re.split(r"\n\s*\n", source or "") if p.strip()])
+    out_paras = len([p for p in re.split(r"\n\s*\n", translation or "")
+                     if p.strip()])
+    if src_paras >= 3 and abs(out_paras - src_paras) > max(1, src_paras // 3):
+        issues.append(f"paragraph count differs: source {src_paras}, "
+                      f"translation {out_paras}")
+    if source and translation:
+        ratio = len(translation) / max(1, len(source))
+        if ratio < 0.45:
+            issues.append(f"translation suspiciously short (ratio {ratio:.2f})"
+                          " — possible omission")
+        elif ratio > 1.9:
+            issues.append(f"translation suspiciously long (ratio {ratio:.2f})"
+                          " — possible addition")
+    if direction.endswith("2fa"):
+        if "\u00ad" in translation:
+            issues.append("soft hyphen instead of ZWNJ remains")
+        if "\u200d" in translation:
+            issues.append("ZWJ instead of ZWNJ remains")
+    return issues
+
+
+def _correction_score(source, translation, direction):
+    return len(verify_translation(source, translation, direction))
+
+
+def pop_fallback_notice(engine):
+    """گزارش صریح fallback مدل: یک بار خوانده و پاک می‌شود."""
+    notice = getattr(engine, "fallback_notice", "") or ""
+    if notice:
+        engine.fallback_notice = ""
+    return notice
+
+
+def quality_mode_of(cfg):
+    mode = str((cfg or {}).get("quality_mode", "max") or "max").lower()
+    return mode if mode in ("max", "fast") else "max"
+
 
 
 # --------------------------------------------------------------------------
@@ -3066,14 +4580,24 @@ def _page_image_data_uri(doc, page):
 
 
 def _html_translation(text):
-    """متن ترجمه برای HTML: سطرهای «## » سرفصل واقعی می‌شوند، بقیه escape."""
+    """متن ترجمه برای HTML: «## » سرفصل، «> » نقل‌قول، *ایتالیک* و **بولد**
+    واقعی می‌شوند؛ بقیه escape."""
+    def inline(value):
+        out = html_mod.escape(value)
+        out = re.sub(r"\*\*\*(.+?)\*\*\*", r"<strong><em>\1</em></strong>", out)
+        out = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", out)
+        out = re.sub(r"\*(.+?)\*", r"<em>\1</em>", out)
+        return out
+
     parts = []
     for line in (text or "").split("\n"):
         stripped = line.strip()
         if stripped.startswith("## "):
-            parts.append(f"<h3>{html_mod.escape(stripped[3:].strip())}</h3>")
+            parts.append(f"<h3>{inline(stripped[3:].strip())}</h3>")
+        elif stripped.startswith("> "):
+            parts.append(f"<blockquote>{inline(stripped[2:].strip())}</blockquote>")
         else:
-            parts.append(html_mod.escape(line))
+            parts.append(inline(line))
     return "\n".join(parts)
 
 

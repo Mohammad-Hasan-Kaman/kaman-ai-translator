@@ -67,9 +67,9 @@ class NamesAndFreshness3418TestCase(unittest.TestCase):
     def test_dialog_combos_named_unique(self):
         dialog = self._dialog()
         combos = dialog.findChildren(QComboBox)
-        self.assertEqual(len(combos), 5,
+        self.assertEqual(len(combos), 6,
                          "provider + anthropic-base + tunnel-mode + "
-                         "theme + ui-lang")
+                         "theme + ui-lang + quality-mode (3.5.0)")
         self._assert_named_unique(combos)
 
     def test_pill_and_retry_named(self):

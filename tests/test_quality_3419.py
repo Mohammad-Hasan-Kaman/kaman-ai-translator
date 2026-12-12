@@ -150,7 +150,8 @@ def test_extraction_footnote_separation():
             return "He fed on it.94 Then more. The ratio is 3.14 exactly."
 
     out = core.extract_page_text(FakePage())
-    assert "it. 94" in out, out
+    # 3.5.0: نشان پانوشت صریح [^94] جای جداسازی با فاصله را گرفت
+    assert "it.[^94]" in out, out
     assert "3.14" in out, out
 
 

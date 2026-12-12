@@ -433,6 +433,14 @@ STRINGS = {
         "anthropic_cost_body": "ترجمهٔ صفحات {a} تا {b} با مدل {model} حدود {tokens} توکن ({in_tokens} ورودی و {out_tokens} خروجی) و حدود ${usd} هزینه دارد.{unknown}\n\nاین برآورد تقریبی است؛ هزینهٔ واقعی به مصرف واقعی بستگی دارد. ادامه می‌دهید؟",
         "anthropic_cost_unknown": "\nمدل در جدول قیمت‌ها نیست؛ برآورد با نرخ Sonnet انجام شد.",
         "structure_section": "ساختار کتاب و تمپلیت",
+        "quality_section": "کیفیت ترجمه",
+        "quality_label": "حالت کیفیت:",
+        "quality_max": "حداکثری — استخراج ساخت‌یافته + واژه‌نامه + بازبینی هدفمند (پیش‌فرض)",
+        "quality_fast": "سریع — تک‌گذر (سریع‌تر، سهمیهٔ کمتر)",
+        "quality_hint": "حالت حداکثری با همان مدل فعلی کار می‌کند و مدل گران‌تر نمی‌خواهد: اول راستی‌آزمایی قطعی و ارزان انجام می‌شود و فقط پاراگراف‌های مشکوک با پرامپت فشرده بازبینی می‌شوند؛ صفحهٔ تمیز درخواست دوم ندارد. واژه‌نامه و ساختار کتاب یک بار ساخته و کش می‌شوند.",
+        "gemini_fallback_chk": "اگر مدل پیش‌فرض جمینای شلوغ بود، با مدل جایگزین ادامه بده (همیشه به شما گزارش می‌شود)",
+        "quality_max_on": " | کیفیت حداکثری",
+        "quality_fast_on": " | کیفیت سریع",
         "upd_section": "هسته‌های متصل و آپدیت آن‌ها",
         "upd_aether": "هستهٔ اتر (Aether)",
         "upd_psiphon": "لیست سرورهای سایفون",
@@ -686,6 +694,14 @@ STRINGS = {
         "anthropic_cost_body": "Translating pages {a} to {b} with model {model} will use about {tokens} tokens ({in_tokens} in, {out_tokens} out) and cost about ${usd}.{unknown}\n\nThis is a rough estimate; the real cost depends on actual usage. Continue?",
         "anthropic_cost_unknown": "\nThe model is not in the price table; the estimate uses Sonnet rates.",
         "structure_section": "Book structure & template",
+        "quality_section": "Translation quality",
+        "quality_label": "Quality mode:",
+        "quality_max": "Maximum — structured extraction + glossary + targeted review (default)",
+        "quality_fast": "Fast — single pass (quicker, less quota)",
+        "quality_hint": "Maximum mode uses your current model — no pricier model: cheap deterministic verification runs first and only suspicious paragraphs get a compact review prompt; a clean page needs no second request. The book glossary/structure is built once and cached.",
+        "gemini_fallback_chk": "If the default Gemini model is busy, continue with a fallback model (always reported to you)",
+        "quality_max_on": " | maximum quality",
+        "quality_fast_on": " | fast quality",
         "upd_section": "Attached cores & updates",
         "upd_aether": "Aether core",
         "upd_psiphon": "Psiphon server list",
@@ -1375,7 +1391,8 @@ class AiStructureWorker(QThread):
             merged, _engine = _call_with_location_retry(
                 self.cfg, _make_engine_with_route(self.cfg),
                 lambda engine: ai_structure_pass(
-                    engine, self.sample, self.local))
+                    engine, self.sample, self.local,
+                    direction=self.cfg.get("direction", "en2fa")))
             if merged:
                 self.done.emit(self.job, merged)
             else:
@@ -1391,13 +1408,17 @@ class SinglePageWorker(QThread):
     result_ready = pyqtSignal(str, str)   # متن ترجمه، دنبالهٔ کانتکست جدید
     failed = pyqtSignal(str)
 
-    def __init__(self, doc, page, cfg, direction, structure_block=None):
+    def __init__(self, doc, page, cfg, direction, structure_block=None,
+                 source_path=None, rich_context="", context_tail=""):
         super().__init__()
         self.doc = doc
         self.page = page
         self.cfg = dict(cfg)
         self.direction = direction
         self.structure_block = structure_block
+        self.source_path = source_path
+        self.rich_context = rich_context
+        self.context_tail = context_tail
 
     def run(self):
         try:
@@ -1413,14 +1434,20 @@ class SinglePageWorker(QThread):
                     S("wk_chunk", i=i, n=n) if n > 1 else S("wk_page")
                 )
 
-            (text, tail, _source), _engine = _call_with_location_retry(
+            (text, tail, _source), engine = _call_with_location_retry(
                 self.cfg, engine,
                 lambda eng: translate_page(
                     eng, page_obj, self.cfg, self.direction,
-                    context_tail="", structure_block=self.structure_block,
+                    context_tail=self.context_tail,
+                    structure_block=self.structure_block,
                     on_progress=on_prog, on_partial=self.partial.emit,
+                    source_path=self.source_path,
+                    rich_context=self.rich_context,
                 ),
             )
+            notice = core.pop_fallback_notice(engine)
+            if notice:
+                self.status.emit("⚠️ " + notice)
             self.result_ready.emit(text, tail)
         except QuotaExhaustedError as exc:
             self.failed.emit(str(exc))
@@ -1442,7 +1469,7 @@ class BatchWorker(QThread):
     failed = pyqtSignal(str)
 
     def __init__(self, doc, cfg, job, start, end, direction, structure_block,
-                 qc, delay):
+                 qc, delay, source_path=None, rich_context=""):
         super().__init__()
         self.doc = doc
         self.cfg = dict(cfg)
@@ -1454,6 +1481,8 @@ class BatchWorker(QThread):
         self.direction = direction
         self.structure_block = structure_block
         self.qc = qc
+        self.source_path = source_path
+        self.rich_context = rich_context
         self.delay = float(delay or 0)
         self._run = threading.Event()
         self._run.set()
@@ -1543,10 +1572,18 @@ class BatchWorker(QThread):
                         structure_block=self.structure_block,
                         on_progress=on_prog, on_partial=on_partial,
                         should_continue=self._continue,
+                        source_path=self.source_path,
+                        rich_context=self.rich_context,
                     ),
                 )
+                notice = core.pop_fallback_notice(engine)
+                if notice:
+                    self.page_status.emit("⚠️ " + notice)
 
-                if self.qc and source:
+                # در حالت حداکثری بازبینی داخل translate_page انجام شده؛
+                # QC جدا فقط برای حالت سریع است تا درخواست سوم ساخته نشود.
+                if (self.qc and source
+                        and core.quality_mode_of(self.cfg) == "fast"):
                     if not self._continue():
                         raise CancelledError()
                     self.page_status.emit(S("wk_qc", p=page + 1))
@@ -1932,6 +1969,34 @@ class SettingsDialog(QDialog):
         lbl_lang_hint.setWordWrap(True)
         lbl_lang_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
         self._lay_general.addWidget(lbl_lang_hint)
+
+        # --- کیفیت ترجمه (3.5.0) ---
+        self._lay_general.addWidget(section_label(
+            S("quality_section"), dark=(self._theme_mode == "dark")
+        ))
+        quality_row = QHBoxLayout()
+        quality_row.addWidget(QLabel(S("quality_label")))
+        self.combo_quality = QComboBox()
+        self.combo_quality.setObjectName("comboQuality")
+        self.combo_quality.setAccessibleName("quality-mode")
+        self.combo_quality.addItem(S("quality_max"), "max")
+        self.combo_quality.addItem(S("quality_fast"), "fast")
+        wanted_quality = core.quality_mode_of(self.cfg)
+        for i in range(self.combo_quality.count()):
+            if self.combo_quality.itemData(i) == wanted_quality:
+                self.combo_quality.setCurrentIndex(i)
+                break
+        quality_row.addWidget(self.combo_quality, 1)
+        self._lay_general.addLayout(quality_row)
+        lbl_quality_hint = QLabel(S("quality_hint"))
+        lbl_quality_hint.setWordWrap(True)
+        lbl_quality_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
+        self._lay_general.addWidget(lbl_quality_hint)
+        self.chk_gemini_fallback = QCheckBox(S("gemini_fallback_chk"))
+        self.chk_gemini_fallback.setObjectName("chkGeminiFallback")
+        self.chk_gemini_fallback.setChecked(
+            bool(self.cfg.get("gemini_fallback", True)))
+        self._lay_general.addWidget(self.chk_gemini_fallback)
 
         # --- ساختار کتاب / تمپلیت (سه سوییچ جداگانه) ---
         self._lay_general.addWidget(section_label(
@@ -2571,6 +2636,8 @@ class SettingsDialog(QDialog):
             cfg["gemini_endpoint_version"] = 1
         cfg["theme"] = self.combo_theme.currentData()
         cfg["ui_lang"] = self.combo_ui_lang.currentData()
+        cfg["quality_mode"] = self.combo_quality.currentData()
+        cfg["gemini_fallback"] = self.chk_gemini_fallback.isChecked()
         cfg["structure_auto"] = self.chk_struct_auto.isChecked()
         cfg["structure_ai"] = self.chk_struct_ai.isChecked()
         cfg["structure_editor"] = self.chk_struct_editor.isChecked()
@@ -2610,6 +2677,7 @@ class SettingsDialog(QDialog):
         managed = {
             "provider", "base_url", "api_key", "model", "gemini_proxy",
             "key_url", "tunnel", "theme", "ui_lang", "structure_auto",
+            "quality_mode", "gemini_fallback",
             "structure_ai", "structure_editor", "anthropic_base_mode",
             "gemini_endpoint_version", "profiles",
         }
@@ -3824,18 +3892,60 @@ class ModernTranslatorApp(QMainWindow):
         self.auto_analyze_structure()
 
     # ----------------------------- ساختار کتاب (الف/ب) -----------------------------
+    def _enrich_structure(self, structure):
+        """پاک‌سازی ساختار ذخیره‌شده + TOC/عنوان بومی EPUB + نامزدهای واژه‌نامه."""
+        if not isinstance(structure, dict):
+            structure = {}
+        structure = core.clean_structure(structure)
+        ctx = core.build_book_context(
+            self.doc, self.current_file, structure)
+        if ctx.get("toc") and not structure.get("toc"):
+            structure["toc"] = ctx["toc"][:40]
+        if ctx.get("headings"):
+            structure["headings"] = core.clean_structure_items(
+                ctx["headings"] + structure.get("headings", []), 20,
+                known=(ctx.get("toc") or []) + [ctx.get("title", "")])
+        if not structure.get("glossary_candidates"):
+            sample = []
+            for i in range(min(12, self.total_pages)):
+                try:
+                    sample.append(extract_page_text(
+                        self.doc.load_page(i), self.current_file))
+                except Exception:  # noqa: BLE001
+                    continue
+            structure["glossary_candidates"] = \
+                core.extract_glossary_candidates(
+                    sample, structure.get("headings", []))
+        return structure
+
+    def _rich_context(self, page=None):
+        """کانتکست غنی هر صفحه: فصل جاری + واژه‌نامه/نام‌ها + خلاصهٔ کتاب."""
+        ctx = core.build_book_context(
+            self.doc, self.current_file, self.structure,
+            page_number=self.current_page if page is None else page)
+        structure = self.structure or {}
+        return core.glossary_prompt_block(
+            structure.get("glossary") or ctx.get("glossary"),
+            structure.get("glossary_candidates"),
+            structure.get("names") or ctx.get("names"),
+            chapter=ctx.get("chapter", ""),
+            summary=structure.get("ai_summary", ""))
+
     def auto_analyze_structure(self):
         """تحلیل محلی هنگام باز شدن فایل و پاس اختیاری AI (هر دو از تنظیمات قابل قطع)."""
         if not self.doc or not self.job:
             return
-        if self.cfg.get("structure_auto", True) and not self.job.structure:
+        if self.cfg.get("structure_auto", True):
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             QApplication.processEvents()
             try:
-                structure = analyze_structure(self.doc)
+                structure = self.job.structure or analyze_structure(self.doc)
                 if structure:
-                    self.job.structure = structure
-                    self.job.save()
+                    # ساختار قدیمی آلوده هم همین‌جا پاک و غنی می‌شود
+                    structure = self._enrich_structure(structure)
+                    if structure != self.job.structure:
+                        self.job.structure = structure
+                        self.job.save()
                     self.structure = structure
             finally:
                 QApplication.restoreOverrideCursor()
@@ -3852,9 +3962,16 @@ class ModernTranslatorApp(QMainWindow):
         if isinstance(self.job.structure, dict) and self.job.structure.get("ai"):
             return
         parts = []
-        for i in range(min(5, self.total_pages)):
+        ctx = core.build_book_context(
+            self.doc, self.current_file, self.job.structure)
+        if ctx.get("title"):
+            parts.append(f"TITLE: {ctx['title']}  AUTHOR: {ctx.get('author','')}")
+        if ctx.get("toc"):
+            parts.append("TABLE OF CONTENTS:\n" + "\n".join(ctx["toc"]))
+        for i in range(min(8, self.total_pages)):
             try:
-                parts.append(self.doc.load_page(i).get_text("text"))
+                parts.append(extract_page_text(
+                    self.doc.load_page(i), self.current_file))
             except Exception:  # noqa: BLE001
                 continue
         sample = "\n".join(parts)
@@ -3922,7 +4039,8 @@ class ModernTranslatorApp(QMainWindow):
         # پنل صفحهٔ مبدأ (راست)
         if self.view_source:
             try:
-                text = extract_page_text(view.load_page(self.current_page))
+                text = extract_page_text(view.load_page(self.current_page),
+                                     self.current_file)
                 self.txt_source.setPlainText(text.strip() or S("no_text_page"))
             except Exception as exc:  # noqa: BLE001
                 self.txt_source.setPlainText(S("extract_error", detail=exc))
@@ -4088,9 +4206,14 @@ class ModernTranslatorApp(QMainWindow):
         self.txt_output.clear()
 
         structure_block = structure_prompt_block(self.structure)
+        prev_text = self.job.get(self.current_page - 1) if (
+            self.job and self.current_page > 0) else ""
         self.single_worker = SinglePageWorker(
             self.doc, self.current_page, self.cfg,
             self.cfg.get("direction", "en2fa"), structure_block or None,
+            source_path=self.current_file,
+            rich_context=self._rich_context(),
+            context_tail=core.rolling_context(prev_text or "", self.cfg),
         )
         self.single_worker.status.connect(self._show_status)
         self.single_worker.progress.connect(self.on_progress)
@@ -4219,7 +4342,8 @@ class ModernTranslatorApp(QMainWindow):
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
                 QApplication.processEvents()
                 try:
-                    self.job.structure = analyze_structure(self.doc)
+                    self.job.structure = self._enrich_structure(
+                        analyze_structure(self.doc) or {})
                     self.job.save()
                 finally:
                     QApplication.restoreOverrideCursor()
@@ -4248,6 +4372,8 @@ class ModernTranslatorApp(QMainWindow):
         )
         _first_page = (_todo_now[0] + 1) if _todo_now else (start + 1)
         header = S("batch_header", a=num(_first_page), b=num(end + 1))
+        header += S("quality_max_on" if core.quality_mode_of(self.cfg) == "max"
+                    else "quality_fast_on")
         if qc:
             header += S("qc_on")
         self.txt_output.append(header)
@@ -4262,6 +4388,8 @@ class ModernTranslatorApp(QMainWindow):
             self.doc, self.cfg, self.job, p["start"], p["end"],
             self.cfg.get("direction", "en2fa"),
             p["structure_block"], p["qc"], p["delay"],
+            source_path=self.current_file,
+            rich_context=self._rich_context(p["start"]),
         )
         self.batch_worker.page_status.connect(self._show_status)
         self.batch_worker.page_progress.connect(self.on_progress)
