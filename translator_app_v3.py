@@ -56,7 +56,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QTextEdit, QFileDialog, QProgressBar, QFrame, QMessageBox,
     QScrollArea, QDialog, QComboBox, QLineEdit, QCheckBox, QSpinBox,
-    QRadioButton, QMenu, QTabWidget, QButtonGroup,
+    QRadioButton, QMenu, QTabWidget, QButtonGroup, QToolButton,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEvent, QObject, QTimer, QUrl
 from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices
@@ -161,7 +161,23 @@ LIGHT_STYLESHEET = """
 """
 
 
+_SCHEME_CACHE = {"dark": None, "at": 0.0}
+
+
 def system_scheme_is_dark():
+    # colorScheme() در اولین فراخوانی روی ویندوز کند است و باز شدن
+    # تنظیمات را با سکته همراه می‌کرد؛ نتیجه ۱۲۰ ثانیه کش می‌شود و
+    # با تغییر تم سیستم (colorSchemeChanged) بی‌اعتبار می‌شود.
+    now = time.monotonic()
+    if _SCHEME_CACHE["dark"] is not None and now - _SCHEME_CACHE["at"] < 120:
+        return _SCHEME_CACHE["dark"]
+    dark = _system_scheme_is_dark_uncached()
+    _SCHEME_CACHE["dark"] = dark
+    _SCHEME_CACHE["at"] = now
+    return dark
+
+
+def _system_scheme_is_dark_uncached():
     try:
         scheme = QApplication.styleHints().colorScheme()
         if scheme == Qt.ColorScheme.Dark:
@@ -230,10 +246,17 @@ STRINGS = {
         "no_file": "هیچ فایلی انتخاب نشده است",
         "settings": "⚙️ تنظیمات",
         "settings_title": "تنظیمات",
-        "settings_tab_general": "عمومی",
+        "settings_tab_general": "ترجمه",
         "settings_tab_connection": "اتصال",
-        "settings_tab_keys": "کلیدها",
+        "settings_tab_keys": "کلید",
         "settings_tab_advanced": "پیشرفته",
+        "engine_section": "موتور و مدل",
+        "key_section": "کلید دسترسی",
+        "service_section": "نشانی سرویس",
+        "appearance_section": "ظاهر برنامه",
+        "adv_connection_section": "اتصال پیشرفته",
+        "data_section": "داده‌های برنامه",
+        "adv_hint": "گزینه‌های کم‌کاربرد اینجاست؛ برای کار روزمره لازم نیست بازشان کنید.",
         "open_book": "انتخاب کتاب (PDF / EPUB)",
         "next_page": "◀ صفحه بعد",
         "prev_page": "صفحه قبل ▶",
@@ -491,10 +514,17 @@ STRINGS = {
         "no_file": "No file selected",
         "settings": "⚙️ Settings",
         "settings_title": "Settings",
-        "settings_tab_general": "General",
+        "settings_tab_general": "Translation",
         "settings_tab_connection": "Connection",
-        "settings_tab_keys": "Keys",
+        "settings_tab_keys": "Key",
         "settings_tab_advanced": "Advanced",
+        "engine_section": "Engine & model",
+        "key_section": "Access key",
+        "service_section": "Service address",
+        "appearance_section": "Appearance",
+        "adv_connection_section": "Advanced connection",
+        "data_section": "App data",
+        "adv_hint": "Rarely used options live here; you do not need them for everyday work.",
         "open_book": "Open book (PDF / EPUB)",
         "next_page": "Next page ▶",
         "prev_page": "◀ Previous page",
@@ -1361,7 +1391,11 @@ class UpdaterWorker(QThread):
                 tunnel_manager=manager,
                 on_log=_log_monitor,
             )
-            if self.action == "check":
+            if self.action == "status":
+                self.done.emit({"action": "status",
+                                "rows": updater.status(),
+                                "failure": updater.stored_failure() is not None})
+            elif self.action == "check":
                 self.done.emit({"action": "check", "rows": updater.check()})
             else:
                 result = updater.update(self.engine_id)
@@ -1641,6 +1675,7 @@ class SettingsDialog(QDialog):
         self._key_page_provider = None
         self._key_page_cancelled = False
         self._close_pending = False
+        self._upd_close_pending = False
         self._provider = self.cfg.get("provider", "gemini")
         # آدرس دلخواه Anthropic که موقع برگشت از حالت پیش‌فرض حفظ می‌شود.
         self._anthropic_custom_url = ""
@@ -1673,10 +1708,74 @@ class SettingsDialog(QDialog):
         self._lay_adv = QVBoxLayout(self._tab_advanced)
         self._lay_adv.setContentsMargins(4, 4, 4, 4)
         self._lay_adv.setSpacing(12)
+        # ترتیب تب‌ها از پرکاربرد به کم‌کاربرد: ترجمه، کلید، اتصال، پیشرفته
         self._tabs.addTab(self._tab_general, S("settings_tab_general"))
-        self._tabs.addTab(self._tab_connection, S("settings_tab_connection"))
         self._tabs.addTab(self._tab_keys, S("settings_tab_keys"))
+        self._tabs.addTab(self._tab_connection, S("settings_tab_connection"))
         self._tabs.addTab(self._tab_advanced, S("settings_tab_advanced"))
+
+        # چیدمان بخش‌ها از پیش و با ترتیب ثابت ساخته می‌شود تا هر بلوک
+        # در جای منطقی خودش بنشیند، هرچند کد ساختش جای دیگری است.
+        def _section(parent_layout):
+            lay = QVBoxLayout()
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(8)
+            parent_layout.addLayout(lay)
+            return lay
+
+        self._sec_engine = _section(self._lay_general)
+        self._sec_quality = _section(self._lay_general)
+        self._sec_structure = _section(self._lay_general)
+        self._sec_key = _section(self._lay_keys)
+        self._sec_service = _section(self._lay_keys)
+        self._conn_top = _section(self._lay_conn)
+        self._conn_local = _section(self._lay_conn)
+
+        # تب پیشرفته: گروه‌های جمع‌شده؛ کاربر فقط وقتی لازم دارد بازشان می‌کند.
+        self._adv_groups = {}
+
+        def _adv_group(name, title_key):
+            header = QToolButton()
+            header.setText(S(title_key))
+            header.setCheckable(True)
+            header.setChecked(False)
+            header.setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            header.setArrowType(Qt.ArrowType.RightArrow)
+            header.setStyleSheet(
+                "QToolButton { font-weight: bold; font-size: 11pt;"
+                " border: none; padding: 4px 0; }")
+            body = QWidget()
+            body_lay = QVBoxLayout(body)
+            body_lay.setContentsMargins(18, 2, 0, 6)
+            body_lay.setSpacing(8)
+            body.setVisible(False)
+
+            def _toggle(on, h=header, b=body):
+                b.setVisible(on)
+                h.setArrowType(Qt.ArrowType.DownArrow if on
+                               else Qt.ArrowType.RightArrow)
+
+            header.toggled.connect(_toggle)
+            self._lay_adv.addWidget(header)
+            self._lay_adv.addWidget(body)
+            self._adv_groups[name] = header
+            return body_lay
+
+        hint_color_adv = "#a39e93" if self._theme_mode == "dark" else "#64748b"
+        lbl_adv_hint = QLabel(S("adv_hint"))
+        lbl_adv_hint.setWordWrap(True)
+        lbl_adv_hint.setStyleSheet(
+            f"color: {hint_color_adv}; font-size: 9pt;")
+        self._lay_adv.addWidget(lbl_adv_hint)
+        self._grp_appearance = _adv_group("appearance", "appearance_section")
+        self._grp_advconn = _adv_group("advconn", "adv_connection_section")
+        self._advconn_main = _section(self._grp_advconn)
+        self._advconn_proxy = _section(self._grp_advconn)
+        self._advconn_tail = _section(self._grp_advconn)
+        self._advconn_reset = _section(self._grp_advconn)
+        self._grp_updater = _adv_group("updater", "upd_section")
+        self._grp_data = _adv_group("data", "data_section")
         content = QWidget()
         content.setObjectName("settingsContent")
         content.setAutoFillBackground(True)
@@ -1687,7 +1786,10 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         self._content_layout = layout
 
-        # --- موتور ترجمه ---
+        # --- موتور و مدل ---
+        self._sec_engine.addWidget(section_label(
+            S("engine_section"), dark=(self._theme_mode == "dark")
+        ))
         row = QHBoxLayout()
         row.addWidget(QLabel(S("engine_label")))
         self.combo_provider = QComboBox()
@@ -1706,7 +1808,7 @@ class SettingsDialog(QDialog):
                 break
         self.combo_provider.currentIndexChanged.connect(self._on_provider_changed)
         row.addWidget(self.combo_provider, 1)
-        self._lay_general.addLayout(row)
+        self._sec_engine.addLayout(row)
 
         # --- آدرس endpoint: پروفایل جدا برای OpenAI-compatible و Gemini ---
         hint_color = "#a39e93" if self._theme_mode == "dark" else "#64748b"
@@ -1726,25 +1828,28 @@ class SettingsDialog(QDialog):
         self.row_base.addWidget(self.lbl_base)
         self.row_base.addWidget(self.combo_anthropic_base)
         self.row_base.addWidget(self.txt_base, 1)
-        self._lay_keys.addLayout(self.row_base)
+        self._sec_service.addWidget(section_label(
+            S("service_section"), dark=(self._theme_mode == "dark")
+        ))
+        self._sec_service.addLayout(self.row_base)
         self.lbl_gemini_hint = QLabel(S("gemini_endpoint_hint"))
         self.lbl_gemini_hint.setWordWrap(True)
         self.lbl_gemini_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_keys.addWidget(self.lbl_gemini_hint)
+        self._sec_service.addWidget(self.lbl_gemini_hint)
         proxy_row = QHBoxLayout()
         self.lbl_gemini_proxy = QLabel(S("gemini_proxy_label"))
         self.txt_gemini_proxy = QLineEdit(self.cfg.get("gemini_proxy", ""))
         self.txt_gemini_proxy.setPlaceholderText(S("gemini_proxy_ph"))
         proxy_row.addWidget(self.lbl_gemini_proxy)
         proxy_row.addWidget(self.txt_gemini_proxy, 1)
-        self._lay_adv.addLayout(proxy_row)
+        self._advconn_proxy.addLayout(proxy_row)
         self.lbl_gemini_proxy_hint = QLabel(S("gemini_proxy_hint"))
         self.lbl_gemini_proxy_hint.setWordWrap(True)
         self.lbl_gemini_proxy_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_adv.addWidget(self.lbl_gemini_proxy_hint)
+        self._advconn_proxy.addWidget(self.lbl_gemini_proxy_hint)
 
         # --- اتصال امن (تونل Aether؛ بدون هیچ فیلد فنی در جریان اصلی) ---
-        self._lay_conn.addWidget(section_label(
+        self._conn_top.addWidget(section_label(
             S("tunnel_section"), dark=(self._theme_mode == "dark")
         ))
         tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
@@ -1753,11 +1858,11 @@ class SettingsDialog(QDialog):
         self.chk_tunnel.setAccessibleName("tunnel-toggle")
         self.chk_tunnel.setChecked(tunnel_cfg["mode"] != "direct")
         self.chk_tunnel.toggled.connect(self._on_tunnel_toggle_changed)
-        self._lay_conn.addWidget(self.chk_tunnel)
+        self._conn_top.addWidget(self.chk_tunnel)
         self.lbl_tunnel_hint = QLabel(S("tunnel_toggle_hint"))
         self.lbl_tunnel_hint.setWordWrap(True)
         self.lbl_tunnel_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_conn.addWidget(self.lbl_tunnel_hint)
+        self._conn_top.addWidget(self.lbl_tunnel_hint)
 
         # 3.4.17: «تونل برای لوکال‌هاست» — گزینهٔ عمومی و اختیاری؛
         # پیش‌فرض خاموش. با حالت direct تناقض دارد، پس با خاموش بودن
@@ -1766,17 +1871,17 @@ class SettingsDialog(QDialog):
         self.chk_tunnel_local.setObjectName("chkTunnelLocal")
         self.chk_tunnel_local.setAccessibleName("tunnel-for-localhost")
         self.chk_tunnel_local.setChecked(bool(tunnel_cfg["local_tunnel"]))
-        self._lay_conn.addWidget(self.chk_tunnel_local)
+        self._conn_local.addWidget(self.chk_tunnel_local)
         self.lbl_tunnel_local_hint = QLabel(S("tunnel_local_hint"))
         self.lbl_tunnel_local_hint.setWordWrap(True)
         self.lbl_tunnel_local_hint.setStyleSheet(
             f"color: {hint_color}; font-size: 9pt;")
-        self._lay_conn.addWidget(self.lbl_tunnel_local_hint)
+        self._conn_local.addWidget(self.lbl_tunnel_local_hint)
 
         # پیشرفته: حالت‌ها + سایفون + کشور خروجی + بازگردانی پیش‌فرض
         self.lbl_tunnel_adv = QLabel(S("tunnel_advanced"))
         self.lbl_tunnel_adv.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_adv.addWidget(self.lbl_tunnel_adv)
+        self._advconn_main.addWidget(self.lbl_tunnel_adv)
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel(S("tunnel_mode_label")))
         self.combo_tunnel_mode = QComboBox()
@@ -1790,19 +1895,19 @@ class SettingsDialog(QDialog):
                 self.combo_tunnel_mode.setCurrentIndex(i)
                 break
         mode_row.addWidget(self.combo_tunnel_mode, 1)
-        self._lay_conn.addLayout(mode_row)
+        self._conn_top.addLayout(mode_row)
         self.chk_tunnel_psiphon = QCheckBox(S("tunnel_psiphon"))
         self.chk_tunnel_psiphon.setObjectName("chkTunnelPsiphon")
         self.chk_tunnel_psiphon.setAccessibleName("tunnel-psiphon")
         self.chk_tunnel_psiphon.setChecked(bool(tunnel_cfg["psiphon"]))
         self.chk_tunnel_psiphon.toggled.connect(
             self._on_tunnel_psiphon_changed)
-        self._lay_adv.addWidget(self.chk_tunnel_psiphon)
+        self._advconn_main.addWidget(self.chk_tunnel_psiphon)
         self.lbl_tunnel_psiphon_hint = QLabel(S("tunnel_psiphon_hint"))
         self.lbl_tunnel_psiphon_hint.setWordWrap(True)
         self.lbl_tunnel_psiphon_hint.setStyleSheet(
             f"color: {hint_color}; font-size: 9pt;")
-        self._lay_adv.addWidget(self.lbl_tunnel_psiphon_hint)
+        self._advconn_main.addWidget(self.lbl_tunnel_psiphon_hint)
         region_row = QHBoxLayout()
         self.lbl_tunnel_region = QLabel(S("tunnel_region_label"))
         self.txt_tunnel_region = QLineEdit(tunnel_cfg["region"])
@@ -1810,10 +1915,10 @@ class SettingsDialog(QDialog):
         self.txt_tunnel_region.setMaxLength(2)
         region_row.addWidget(self.lbl_tunnel_region)
         region_row.addWidget(self.txt_tunnel_region, 1)
-        self._lay_adv.addLayout(region_row)
+        self._advconn_main.addLayout(region_row)
         self.btn_tunnel_reset = QPushButton(S("tunnel_reset"))
         self.btn_tunnel_reset.clicked.connect(self._on_tunnel_reset)
-        self._lay_adv.addWidget(self.btn_tunnel_reset)
+        self._advconn_reset.addWidget(self.btn_tunnel_reset)
         # نشانی اتصال امن برای تنظیم دستی مرورگر — همیشه دیده می‌شود
         # (فایرفاکس/مرورگر ناشناخته فقط از همین راه می‌رسند).
         addr_row = QHBoxLayout()
@@ -1826,20 +1931,23 @@ class SettingsDialog(QDialog):
         self.btn_copy_browser_addr = QPushButton(S("tunnel_browser_addr_copy"))
         self.btn_copy_browser_addr.clicked.connect(self._on_copy_browser_address)
         addr_row.addWidget(self.btn_copy_browser_addr)
-        self._lay_adv.addLayout(addr_row)
+        self._advconn_tail.addLayout(addr_row)
         self.lbl_browser_manual_hint = QLabel("")
         self.lbl_browser_manual_hint.setWordWrap(True)
         self.lbl_browser_manual_hint.setStyleSheet(
             f"color: {hint_color}; font-size: 9pt;")
         self.lbl_browser_manual_hint.setVisible(False)
-        self._lay_adv.addWidget(self.lbl_browser_manual_hint)
+        self._advconn_tail.addWidget(self.lbl_browser_manual_hint)
         self.btn_clear_browser_profile = QPushButton(S("browser_profile_clear"))
         self.btn_clear_browser_profile.clicked.connect(
             self._on_clear_browser_profile)
-        self._lay_adv.addWidget(self.btn_clear_browser_profile)
+        self._advconn_tail.addWidget(self.btn_clear_browser_profile)
         self._apply_tunnel_advanced_enabled()
 
-        # --- API Key ---
+        # --- کلید دسترسی ---
+        self._sec_key.addWidget(section_label(
+            S("key_section"), dark=(self._theme_mode == "dark")
+        ))
         self.row_api = QHBoxLayout()
         self.row_api.addWidget(QLabel(S("api_label")))
         self.txt_api = QLineEdit(self.cfg.get("api_key", ""))
@@ -1853,7 +1961,7 @@ class SettingsDialog(QDialog):
         )
         self.row_api.addWidget(self.txt_api, 1)
         self.row_api.addWidget(self.chk_show)
-        self._lay_keys.addLayout(self.row_api)
+        self._sec_key.addLayout(self.row_api)
 
         # --- نشانی صفحهٔ دریافت کلید (فقط موتور سازگار با OpenAI) ---
         self.row_key_url = QHBoxLayout()
@@ -1863,12 +1971,12 @@ class SettingsDialog(QDialog):
         self.txt_key_url.setPlaceholderText(S("key_page_url_ph"))
         self.txt_key_url.textChanged.connect(self._on_key_url_changed)
         self.row_key_url.addWidget(self.txt_key_url, 1)
-        self._lay_keys.addLayout(self.row_key_url)
+        self._sec_service.addLayout(self.row_key_url)
         self.lbl_key_url_hint = QLabel(S("key_page_url_hint"))
         self.lbl_key_url_hint.setWordWrap(True)
         self.lbl_key_url_hint.setStyleSheet(
             f"color: {hint_color}; font-size: 9pt;")
-        self._lay_keys.addWidget(self.lbl_key_url_hint)
+        self._sec_service.addWidget(self.lbl_key_url_hint)
 
         # --- دریافت کلید (صفحهٔ ساخت کلید از راه اتصال امن) ---
         self.row_get_key = QHBoxLayout()
@@ -1892,26 +2000,26 @@ class SettingsDialog(QDialog):
         self.btn_cancel_key_page.clicked.connect(self._on_cancel_key_page)
         self.btn_cancel_key_page.setVisible(False)
         self.row_get_key.addWidget(self.btn_cancel_key_page)
-        self._lay_keys.addLayout(self.row_get_key)
+        self._sec_key.addLayout(self.row_get_key)
 
         # --- مدل ---
         self.row_model = QHBoxLayout()
         self.row_model.addWidget(QLabel(S("model_label")))
         self.txt_model = QLineEdit(self.cfg.get("model", ""))
         self.row_model.addWidget(self.txt_model, 1)
-        self._lay_general.addLayout(self.row_model)
+        self._sec_engine.addLayout(self.row_model)
 
         # راهنمای سرور لوکال (فقط برای موتور سازگار با OpenAI دیده می‌شود)
         self.lbl_local_hint = QLabel(S("local_hint"))
         self.lbl_local_hint.setWordWrap(True)
         hint_color = "#a39e93" if self._theme_mode == "dark" else "#64748b"
         self.lbl_local_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_keys.addWidget(self.lbl_local_hint)
+        self._sec_service.addWidget(self.lbl_local_hint)
 
         self.lbl_anthropic_hint = QLabel(S("anthropic_hint"))
         self.lbl_anthropic_hint.setWordWrap(True)
         self.lbl_anthropic_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_keys.addWidget(self.lbl_anthropic_hint)
+        self._sec_service.addWidget(self.lbl_anthropic_hint)
 
         self.lbl_encrypt = QLabel(S("encrypt_note"))
         self.lbl_encrypt.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
@@ -1931,7 +2039,7 @@ class SettingsDialog(QDialog):
         self.btn_open_data.setToolTip(S("open_folder_tip"))
         self.btn_open_data.clicked.connect(self.open_data_folder)
         data_row.addWidget(self.btn_open_data)
-        self._lay_general.addLayout(data_row)
+        self._grp_data.addLayout(data_row)
 
         # --- تم ---
         theme_row = QHBoxLayout()
@@ -1948,7 +2056,7 @@ class SettingsDialog(QDialog):
                 self.combo_theme.setCurrentIndex(i)
                 break
         theme_row.addWidget(self.combo_theme, 1)
-        self._lay_general.addLayout(theme_row)
+        self._grp_appearance.addLayout(theme_row)
 
         # --- زبان رابط کاربری ---
         lang_row = QHBoxLayout()
@@ -1964,14 +2072,14 @@ class SettingsDialog(QDialog):
                 self.combo_ui_lang.setCurrentIndex(i)
                 break
         lang_row.addWidget(self.combo_ui_lang, 1)
-        self._lay_general.addLayout(lang_row)
+        self._grp_appearance.addLayout(lang_row)
         lbl_lang_hint = QLabel(S("ui_lang_hint"))
         lbl_lang_hint.setWordWrap(True)
         lbl_lang_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_general.addWidget(lbl_lang_hint)
+        self._grp_appearance.addWidget(lbl_lang_hint)
 
         # --- کیفیت ترجمه (3.5.0) ---
-        self._lay_general.addWidget(section_label(
+        self._sec_quality.addWidget(section_label(
             S("quality_section"), dark=(self._theme_mode == "dark")
         ))
         quality_row = QHBoxLayout()
@@ -1987,33 +2095,33 @@ class SettingsDialog(QDialog):
                 self.combo_quality.setCurrentIndex(i)
                 break
         quality_row.addWidget(self.combo_quality, 1)
-        self._lay_general.addLayout(quality_row)
+        self._sec_quality.addLayout(quality_row)
         lbl_quality_hint = QLabel(S("quality_hint"))
         lbl_quality_hint.setWordWrap(True)
         lbl_quality_hint.setStyleSheet(f"color: {hint_color}; font-size: 9pt;")
-        self._lay_general.addWidget(lbl_quality_hint)
+        self._sec_quality.addWidget(lbl_quality_hint)
         self.chk_gemini_fallback = QCheckBox(S("gemini_fallback_chk"))
         self.chk_gemini_fallback.setObjectName("chkGeminiFallback")
         self.chk_gemini_fallback.setChecked(
             bool(self.cfg.get("gemini_fallback", True)))
-        self._lay_general.addWidget(self.chk_gemini_fallback)
+        self._sec_quality.addWidget(self.chk_gemini_fallback)
 
         # --- ساختار کتاب / تمپلیت (سه سوییچ جداگانه) ---
-        self._lay_general.addWidget(section_label(
+        self._sec_structure.addWidget(section_label(
             S("structure_section"), dark=(self._theme_mode == "dark")
         ))
 
         self.chk_struct_auto = QCheckBox(S("struct_auto"))
         self.chk_struct_auto.setChecked(bool(self.cfg.get("structure_auto", True)))
-        self._lay_general.addWidget(self.chk_struct_auto)
+        self._sec_structure.addWidget(self.chk_struct_auto)
 
         self.chk_struct_ai = QCheckBox(S("struct_ai"))
         self.chk_struct_ai.setChecked(bool(self.cfg.get("structure_ai", True)))
-        self._lay_general.addWidget(self.chk_struct_ai)
+        self._sec_structure.addWidget(self.chk_struct_ai)
 
         self.chk_struct_editor = QCheckBox(S("struct_editor"))
         self.chk_struct_editor.setChecked(bool(self.cfg.get("structure_editor", True)))
-        self._lay_general.addWidget(self.chk_struct_editor)
+        self._sec_structure.addWidget(self.chk_struct_editor)
 
         self.editor_widget = QWidget()
         ev = QVBoxLayout(self.editor_widget)
@@ -2049,18 +2157,16 @@ class SettingsDialog(QDialog):
             self.txt_labels.setEnabled(False)
         self.chk_struct_editor.toggled.connect(self.editor_widget.setVisible)
         self.editor_widget.setVisible(self.chk_struct_editor.isChecked())
-        self._lay_general.addWidget(self.editor_widget)
+        self._sec_structure.addWidget(self.editor_widget)
 
         # --- هسته‌های متصل و آپدیت آن‌ها (3.4.19) ---
-        self._lay_general.addWidget(section_label(
-            S("upd_section"), dark=(self._theme_mode == "dark")
-        ))
+        pass  # عنوان گروه جمع‌شدهٔ آپدیت همان upd_section است
         self.lbl_upd_failure = QLabel(S("upd_failure_banner"))
         self.lbl_upd_failure.setWordWrap(True)
         self.lbl_upd_failure.setStyleSheet(
             "color: #b91c1c; font-size: 9pt; font-weight: bold;")
         self.lbl_upd_failure.setVisible(False)
-        self._lay_general.addWidget(self.lbl_upd_failure)
+        self._grp_updater.addWidget(self.lbl_upd_failure)
         self._upd_rows = {}
         for engine_id, label_key in (("aether", "upd_aether"),
                                      ("psiphon_servers", "upd_psiphon")):
@@ -2075,7 +2181,7 @@ class SettingsDialog(QDialog):
             row.addWidget(lbl_name)
             row.addWidget(lbl_state, 1)
             row.addWidget(btn_update)
-            self._lay_general.addLayout(row)
+            self._grp_updater.addLayout(row)
             self._upd_rows[engine_id] = (lbl_state, btn_update)
         upd_btn_row = QHBoxLayout()
         self.btn_upd_check = QPushButton(S("upd_check"))
@@ -2086,9 +2192,12 @@ class SettingsDialog(QDialog):
             f"color: {hint_color}; font-size: 9pt;")
         upd_btn_row.addWidget(self.btn_upd_check)
         upd_btn_row.addWidget(self.lbl_upd_status, 1)
-        self._lay_general.addLayout(upd_btn_row)
+        self._grp_updater.addLayout(upd_btn_row)
         self._upd_worker = None
-        self._upd_refresh_status()
+        self._deferred_done = False
+        # وضعیت هسته‌ها (اجرای aether --version و خواندن لیست سایفون)
+        # دیگر در سازنده نیست؛ بعد از نمایش پنجره و در ترد جدا می‌آید
+        # تا باز شدن تنظیمات فوری و بدون سکته باشد.
 
         self._lay_general.addStretch(1)
         self._lay_conn.addStretch(1)
@@ -2120,7 +2229,6 @@ class SettingsDialog(QDialog):
         outer.addLayout(btn_row)
 
         self._on_provider_changed()
-        self._refresh_browser_address()
 
 
     # ------------------------------------------------ آپدیت هسته‌های متصل
@@ -2135,13 +2243,9 @@ class SettingsDialog(QDialog):
         )
 
     def _upd_refresh_status(self, rows=None):
-        try:
-            updater = self._upd_make()
-            if rows is None:
-                rows = updater.status()
-            self.lbl_upd_failure.setVisible(
-                updater.stored_failure() is not None)
-        except Exception:
+        if rows is None:
+            # وضعیت تازه از ترد جدا می‌آید، نه همگام روی ترد رابط.
+            self._start_upd_status()
             return
         for row in rows:
             widgets = self._upd_rows.get(row["id"])
@@ -2179,9 +2283,7 @@ class SettingsDialog(QDialog):
         worker = UpdaterWorker(action, engine_id)
         worker.done.connect(self._upd_done)
         worker.failed.connect(self._upd_failed)
-        worker.finished.connect(
-            lambda w=worker: setattr(self, "_upd_worker", None)
-            if self._upd_worker is w else None)
+        worker.finished.connect(self._upd_worker_finished)
         self._upd_worker = worker
         worker.start()
 
@@ -2197,12 +2299,17 @@ class SettingsDialog(QDialog):
             self.lbl_upd_status.setText(S("upd_done"))
         else:
             self.lbl_upd_status.setText("")
+        if "failure" in payload:
+            self.lbl_upd_failure.setVisible(bool(payload["failure"]))
+            if payload["failure"]:
+                self._expand_adv_group("updater")
         self._upd_refresh_status(payload.get("rows"))
 
     def _upd_failed(self, message, disruption):
         self._upd_set_busy(False)
         self.lbl_upd_status.setText(S("upd_failed", detail=message))
-        self._upd_refresh_status()
+        # تازه‌سازی وضعیت بعد از پایان همین ترد، در ترد جدا
+        QTimer.singleShot(0, self._upd_refresh_status)
         if disruption:
             QMessageBox.critical(
                 self, S("upd_disruption_title"), S("upd_disruption"))
@@ -2323,11 +2430,35 @@ class SettingsDialog(QDialog):
         return proxy
 
     def showEvent(self, event):
-        # K14: نشانی اتصال امن فقط موقع باز شدن دیالوگ خوانده می‌شد؛
-        # با هر بار دیده‌شدن دیالوگ هم تازه می‌شود (بدون بالا آوردن
-        # تونل؛ فقط خواندن نشانیِ بالاست).
+        # K14: نشانی اتصال امن با هر بار دیده‌شدن دیالوگ تازه می‌شود
+        # (بدون بالا آوردن تونل). کار سنگین (وضعیت هسته‌ها) فقط یک بار
+        # و بعد از نمایش، در ترد جدا انجام می‌شود تا باز شدن سکته نکند.
         super().showEvent(event)
-        self._refresh_browser_address()
+        QTimer.singleShot(0, self._refresh_browser_address)
+        if not self._deferred_done:
+            self._deferred_done = True
+            QTimer.singleShot(0, self._start_upd_status)
+
+    def _start_upd_status(self):
+        if self._upd_worker is not None and self._upd_worker.isRunning():
+            return
+        worker = UpdaterWorker("status")
+        worker.done.connect(self._upd_done)
+        worker.failed.connect(self._upd_failed)
+        worker.finished.connect(self._upd_worker_finished)
+        self._upd_worker = worker
+        worker.start()
+
+    def _upd_worker_finished(self):
+        self._upd_worker = None
+        if getattr(self, "_upd_close_pending", False):
+            self._upd_close_pending = False
+            self.close()
+
+    def _expand_adv_group(self, name):
+        header = self._adv_groups.get(name)
+        if header is not None and not header.isChecked():
+            header.setChecked(True)
 
     def closeEvent(self, event):
         # K1: نابود کردن دیالوگ وسط اجرای ترد یعنی کرش Qt
@@ -2341,6 +2472,11 @@ class SettingsDialog(QDialog):
             self._close_pending = True
             self.lbl_status.setText(S("get_key_closing_wait"))
             return
+        if self._upd_worker is not None and self._upd_worker.isRunning():
+            # ترد وضعیت/آپدیت هسته‌ها هم نباید با نابودی دیالوگ بمیرد.
+            event.ignore()
+            self._upd_close_pending = True
+            return
         super().closeEvent(event)
 
     def reject(self):
@@ -2349,6 +2485,9 @@ class SettingsDialog(QDialog):
                 self._key_page_worker.isRunning():
             self._close_pending = True
             self.lbl_status.setText(S("get_key_closing_wait"))
+            return
+        if self._upd_worker is not None and self._upd_worker.isRunning():
+            self._upd_close_pending = True
             return
         super().reject()
 
@@ -2365,6 +2504,8 @@ class SettingsDialog(QDialog):
         proxy, via = tunnel.key_page_proxy(cfg)
         if via == "bad_manual":
             self.lbl_status.setText(S("get_key_bad_proxy"))
+            self._tabs.setCurrentWidget(self._tab_advanced)
+            self._expand_adv_group("advconn")
             self.txt_gemini_proxy.setFocus()
             return
         if proxy:
@@ -2489,6 +2630,7 @@ class SettingsDialog(QDialog):
         self.btn_copy_browser_addr.setEnabled(True)
         self.lbl_browser_manual_hint.setVisible(True)
         self._tabs.setCurrentWidget(self._tab_advanced)
+        self._expand_adv_group("advconn")
 
     def _on_copy_browser_address(self):
         """نشانی اتصال امن را در کلیپ‌بورد می‌گذارد."""
@@ -3015,6 +3157,8 @@ class ModernTranslatorApp(QMainWindow):
         self.init_ui()
         self.apply_theme()
         try:
+            QApplication.styleHints().colorSchemeChanged.connect(
+                lambda *_a: _SCHEME_CACHE.update(dark=None))
             QApplication.styleHints().colorSchemeChanged.connect(self._on_system_scheme)
         except Exception:
             pass

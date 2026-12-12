@@ -17,10 +17,10 @@
 ; Output: installer-output\kaman-ai-translator-3.4.3-setup.exe
 
 #define MyAppName "Kaman AI Translator"
-#define MyAppVersion "3.5.0"
+#define MyAppVersion "3.5.1"
 #define MyAppPublisher "Mohammad Hasan Kaman"
 #define MyAppURL "https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator"
-#define MyAppExeName "kaman-ai-translator-3.5.0.exe"
+#define MyAppExeName "kaman-ai-translator-3.5.1.exe"
 
 [Setup]
 ; AppId uniquely identifies this application. Do not change it in later
@@ -56,7 +56,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "E:\translator-build\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 ; Secure-connection tunnel (Aether core v2.5.0 + Psiphon), shipped
 ; untouched beside the MIT-licensed app. The executable also carries
 ; these files inside itself; the installed copies keep the bundle
