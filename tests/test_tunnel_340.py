@@ -385,7 +385,9 @@ class TestTunnelManagerModes(unittest.TestCase):
             route = self.mgr.ensure(mode="auto", provider="gemini")
         self.assertTrue(route["using_tunnel"])
         self.assertTrue(calls)
-        self.assertEqual(calls[0], "masque-h2")
+        # نردبان 3.5.0: بعد از رد شدن مسیر عادی، پلهٔ خروجی کشوری
+        # gool-GB اول است، نه MASQUE با خروجی ایرانی.
+        self.assertEqual(calls[0], "gool-gb")
 
     def test_auto_us_direct_ok_stays_direct(self):
         self.mgr.detect_ip = lambda: {"ip": "8.8.8.8", "country": "US"}
@@ -505,16 +507,19 @@ class TestTunnelManagerModes(unittest.TestCase):
         self.mgr.detect_ip.assert_not_called()
 
     def test_ladder_with_psiphon(self):
+        # نردبان 3.5.0: خروجی کشوری gool-GB اول، تلاش‌های WARP
+        # قبلی وسط، زنجیرهٔ سایفون آخر.
         ids = [a["id"] for a in self.mgr.attempts()]
-        self.assertEqual(ids, ["masque-h2", "masque-h3", "wg", "gool",
-                               "mim", "psiphon", "psiphon-only"])
+        self.assertEqual(ids, ["gool-gb", "masque-h2", "masque-h3",
+                               "wg", "gool", "mim", "psiphon",
+                               "psiphon-only"])
 
     def test_ladder_without_psiphon(self):
         self.mgr._settings = {"mode": "auto", "psiphon": False,
                               "region": ""}
         ids = [a["id"] for a in self.mgr.attempts()]
-        self.assertEqual(ids, ["masque-h2", "masque-h3", "wg", "gool",
-                               "mim"])
+        self.assertEqual(ids, ["gool-gb", "masque-h2", "masque-h3",
+                               "wg", "gool", "mim"])
 
     def test_build_args_masque_sni_and_ports(self):
         self.mgr.socks_port = 1832
@@ -754,6 +759,7 @@ class TestRefreshNoDeadlock(unittest.TestCase):
             data_dir=self.tmp)
         self.mgr._detect_ip_run = lambda: {"ip": "46.34.173.222",
                                            "country": "IR", "city": ""}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
         self.mgr._system_vpn_active = lambda: True
         self.mgr.run_attempt = lambda a, t, s, tg: {"ok": False,
                                                     "error": "timeout"}
@@ -799,6 +805,7 @@ class TestDirectTeardown(unittest.TestCase):
             vendor_dir=os.path.join(self.tmp, "vendor"),
             data_dir=self.tmp)
         self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
+        self.mgr.verify_direct = lambda url, timeout_s=8: False
         self.child = None
 
     def tearDown(self):
@@ -995,7 +1002,10 @@ class TestRecipeFirstLadder(unittest.TestCase):
     می‌رفت (۵ تلاش WARP-تنها که روی این شبکه جواب نداده‌اند) و آخر
     به سایفون می‌رسید، در حالی که _save_recipe() از 3.4.0 روی هر
     موفقیت رسپی را می‌نوشت و هیچ‌جا خوانده نمی‌شد. حالا تلاشِ موفقِ
-    دفعهٔ قبل اول می‌آید؛ نردبان کامل به‌عنوان fallback می‌ماند."""
+    دفعهٔ قبل اول می‌آید؛ نردبان کامل به‌عنوان fallback می‌ماند.
+    3.5.0 (نردبان مسیرها): رسپی دیگر جلوتر از پلهٔ خروجی کشوری
+    gool-GB نمی‌آید و به جای دوم می‌رود تا ترتیب عادی ← خروجی
+    کشوری ← سایفون حفظ شود."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kaman_v3410_recipe_")
@@ -1018,58 +1028,61 @@ class TestRecipeFirstLadder(unittest.TestCase):
     def _ids(self):
         return [a["id"] for a in self.mgr.attempts()]
 
-    def test_recipe_psiphon_moves_first(self):
+    def test_recipe_psiphon_moves_second_after_country_exit(self):
         self._write_recipe({"attempt": "psiphon", "at": 1234567890})
         ids = self._ids()
-        self.assertEqual(ids[0], "psiphon")
+        self.assertEqual(ids[:2], ["gool-gb", "psiphon"])
         self.assertEqual(sorted(ids), sorted(
-            ["masque-h2", "masque-h3", "wg", "gool", "mim",
+            ["gool-gb", "masque-h2", "masque-h3", "wg", "gool", "mim",
              "psiphon", "psiphon-only"]))
         self.assertEqual(len(ids), len(set(ids)))
 
-    def test_recipe_middle_attempt_moves_first(self):
+    def test_recipe_middle_attempt_moves_second(self):
         self._write_recipe({"attempt": "wg", "at": 1234567890})
-        self.assertEqual(self._ids(), ["wg", "masque-h2", "masque-h3",
-                                       "gool", "mim", "psiphon",
-                                       "psiphon-only"])
+        self.assertEqual(self._ids(),
+                         ["gool-gb", "wg", "masque-h2", "masque-h3",
+                          "gool", "mim", "psiphon", "psiphon-only"])
 
-    def test_recipe_already_first_keeps_order(self):
-        self._write_recipe({"attempt": "masque-h2", "at": 1})
-        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
-                                       "gool", "mim", "psiphon",
-                                       "psiphon-only"])
+    def test_recipe_country_exit_stays_first(self):
+        self._write_recipe({"attempt": "gool-gb", "at": 1})
+        self.assertEqual(self._ids(),
+                         ["gool-gb", "masque-h2", "masque-h3", "wg",
+                          "gool", "mim", "psiphon", "psiphon-only"])
 
     def test_recipe_unknown_id_keeps_order(self):
         self._write_recipe({"attempt": "no-such-attempt", "at": 1})
-        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
-                                       "gool", "mim", "psiphon",
-                                       "psiphon-only"])
+        self.assertEqual(self._ids(),
+                         ["gool-gb", "masque-h2", "masque-h3", "wg",
+                          "gool", "mim", "psiphon", "psiphon-only"])
 
     def test_recipe_missing_keeps_order(self):
-        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
-                                       "gool", "mim", "psiphon",
-                                       "psiphon-only"])
+        self.assertEqual(self._ids(),
+                         ["gool-gb", "masque-h2", "masque-h3", "wg",
+                          "gool", "mim", "psiphon", "psiphon-only"])
 
     def test_recipe_corrupt_keeps_order(self):
         self._write_recipe("{not json")
-        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
-                                       "gool", "mim", "psiphon",
-                                       "psiphon-only"])
+        self.assertEqual(self._ids(),
+                         ["gool-gb", "masque-h2", "masque-h3", "wg",
+                          "gool", "mim", "psiphon", "psiphon-only"])
 
     def test_recipe_non_dict_keeps_order(self):
         self._write_recipe("[1, 2, 3]")
-        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
-                                       "gool", "mim", "psiphon",
-                                       "psiphon-only"])
+        self.assertEqual(self._ids(),
+                         ["gool-gb", "masque-h2", "masque-h3", "wg",
+                          "gool", "mim", "psiphon", "psiphon-only"])
 
     def test_recipe_psiphon_ignored_when_psiphon_off(self):
         self._write_recipe({"attempt": "psiphon", "at": 1})
         self.mgr._settings = {"mode": "auto", "psiphon": False,
                               "region": ""}
-        self.assertEqual(self._ids(), ["masque-h2", "masque-h3", "wg",
-                                       "gool", "mim"])
+        self.assertEqual(self._ids(),
+                         ["gool-gb", "masque-h2", "masque-h3", "wg",
+                          "gool", "mim"])
 
-    def test_ensure_uses_recipe_first(self):
+    def test_ensure_tries_country_exit_before_recipe_psiphon(self):
+        # نردبان 3.5.0: حتی با رسپیِ سایفون، پلهٔ خروجی کشوری اول
+        # آزموده می‌شود و رسپی بلافاصله بعد از آن می‌آید.
         self._write_recipe({"attempt": "psiphon", "at": 1})
         self.mgr.detect_ip = lambda: {"ip": "1.2.3.4", "country": "IR"}
         self.mgr.verify_direct = lambda url, timeout_s=8: False
@@ -1077,6 +1090,8 @@ class TestRecipeFirstLadder(unittest.TestCase):
 
         def fake_run(attempt, timeout_s, sni, targets):
             calls.append(attempt["id"])
+            if attempt["id"] == "gool-gb":
+                return {"ok": False, "error": "geo-blocked"}
             self.mgr.using_tunnel = True
             self.mgr.http_port = 1835
             self.mgr.protocol_label = attempt["label"]
@@ -1088,7 +1103,7 @@ class TestRecipeFirstLadder(unittest.TestCase):
                 return_value=os.path.join(self.tmp, "aether.exe")):
             route = self.mgr.ensure(mode="auto", provider="gemini")
         self.assertTrue(route["using_tunnel"])
-        self.assertEqual(calls[0], "psiphon")
+        self.assertEqual(calls, ["gool-gb", "psiphon"])
 
 
 class TestStalePsiphonReap(unittest.TestCase):

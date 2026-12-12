@@ -222,10 +222,10 @@ The UI runs on `QThread` workers — translation, structure analysis and exports
 
 If your provider (Gemini, Claude, or a custom server) is unreachable from your own connection — for example because it is sanctioned or filtered in your country — the app can reach it through a built-in secure tunnel, with **no VPN and no setup**:
 
-- **Automatic (default):** the app first tries your own connection and only opens the tunnel when the provider is actually unreachable. Local servers (Ollama, LM Studio) always stay direct.
+- **Automatic (default):** the app first tries your own connection for the current provider and only opens the tunnel when that provider is blocked or rejected there (for example HTTP 403/429). Local servers (Ollama, LM Studio) always stay direct.
 - **Always secure:** every provider call goes through the tunnel.
 - **Always direct:** the tunnel stays fully off.
-- The tunnel is the open-source **Aether** core (WARP-based) bundled untouched beside the app, plus **Psiphon** for a foreign exit IP when the tunnel's own exit is blocked for a provider. The app verifies the tunnel per provider — a route only counts when real traffic to that provider passes through it.
+- The tunnel is the open-source **Aether** core (WARP-based) bundled untouched beside the app. Routes are tried as a ladder: your own connection first, then a foreign country exit (GB, via Aether's gool mode) re-tested against the same provider, and only then **Psiphon** if that exit does not work either. The app verifies the tunnel per provider — a route only counts when real traffic to that provider passes through it.
 - The status line in the header shows the current route in plain words (Direct / Secure connection / Connecting… / Could not connect securely / Offline), with a retry button when the secure route fails. If the tunnel cannot come up, the app falls back to a direct connection and says so — never silently.
 - The tunnel runs entirely on your PC as its own process and is stopped when the app closes. It is fully independent from other apps: even if another program on the same computer runs its own tunnel, each keeps its own route, ports, and identity.
 - Your own manual proxy (Settings → Gemini proxy) always wins over the tunnel.

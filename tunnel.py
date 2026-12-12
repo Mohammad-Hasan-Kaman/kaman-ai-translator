@@ -7,8 +7,13 @@ tunnel — اتصال امن خودکار برای مترجم هوش مصنوع�
 کمند، با همان قرارداد رفتاری:
 
   1. موقعیت/کشور کاربر از روی IP عمومی تشخیص داده می‌شود.
-  2. در حالت auto تونل فقط وقتی بالا می‌آید که ارائه‌دهنده با اینترنت
-     خود کاربر در دسترس نباشد؛ وگرنه ترافیک مستقیم می‌رود.
+  2. نردبان مسیرها (3.5.0): اول مسیر عادی (اینترنت خود کاربر)؛ اگر
+     ارائه‌دهنده از آن مسیر بسته/رد شد (403/451/429/قطعی)، پلهٔ خروجی
+     کشوری gool-GB با اتر خود مترجم بالا می‌آید و همان ارائه‌دهنده از
+     خروجی GB دوباره آزموده می‌شود؛ اگر آن هم کار نکرد، تلاش‌های WARP
+     قبلی و در آخر زنجیرهٔ سایفون. در حالت auto تونل فقط وقتی بالا
+     می‌آید که ارائه‌دهنده مستقیم در دسترس نباشد؛ وگرنه ترافیک مستقیم
+     می‌رود و هیچ تونلی بی‌دلیل روشن نمی‌ماند.
   3. در حالت tunnel همیشه از تونل استفاده می‌شود (اتصال برنامه کاملاً
      از اتصال کاربر جداست) و در حالت direct تونل کاملاً خاموش است.
   4. هر تلاش فقط وقتی قبول می‌شود که ترافیک واقعیِ همان ارائه‌دهنده
@@ -150,6 +155,22 @@ MASQUE_SNI_V4 = [
     "yahoo.com",
 ]
 MASQUE_SNI_TRIES = 3
+
+# پلهٔ خروجی کشوری نردبان (3.5.0، دستور کاربر 2026-12-12): gool با
+# NAT64 کشور GB — اندازه‌گیری واقعی اتر 2.5.0 روی همین شبکه: برقراری
+# گرم 4.4s، پاسخ 0.72s، خروجی دقیق GB و هر دو ارائه‌دهندهٔ سنجیده‌شده
+# (Gemini و OpenRouter) باز؛ h3 با هندشیک DE کندتر (29.9s، پاسخ
+# 6.68s) و وابسته به بالا آمدن سایفون بود، پس قدم میانی gool-GB است.
+# دستور دقیقاً همان دستور اثبات‌شدهٔ پروب است: بدون --peer و بدون
+# چرخش SNI (پرچم masque ندارد تا build_args آن‌ها را اضافه نکند).
+# هویت gool در <masque config>-gool.toml کنار بقیهٔ هویت‌ها در پوشهٔ
+# داده می‌ماند؛ ثبت سرد آن یک‌بار است (در پروب 221s) و سقف جدا دارد.
+COUNTRY_EXIT_ATTEMPT = {"id": "gool-gb",
+                        "args": ["--gool", "--nat64", "GB"],
+                        "label": "GB exit · gool", "country_exit": True}
+GOOL_IDENTITY_FILE = "aether-masque-gool.toml"
+GOOL_GB_WARM_TIMEOUT_S = 60
+GOOL_GB_COLD_TIMEOUT_S = 300
 
 # نردبان تلاش‌ها، به ترتیب. سایفون فقط وقتی در تنظیمات روشن است اضافه
 # می‌شود؛ `--psiphon-reverse` عمداً در نردبان نیست چون خروجی‌اش WARP
@@ -319,6 +340,18 @@ def _status_from_response(status, body):
     return 100 <= status < 600
 
 
+def _direct_status_ok(status):
+    """True وقتی پاسخ مستقیم یعنی مسیر عادی برای ارائه‌دهنده کار
+    می‌کند و نردبان لازم نیست. 403/451 (بسته/رد جغرافیایی)، 429
+    (رد نرخ — خروجی دیگر ممکن است قبول شود)، 5xx و بی‌پاسخی یعنی
+    پلهٔ بعدی نردبان (خروجی کشوری) آزموده شود."""
+    if status is None:
+        return False
+    if status in GEO_BLOCKED_CODES or status == 429 or status >= 500:
+        return False
+    return 100 <= status < 600
+
+
 def _http_get_raw(url, timeout_s, proxy=None, no_proxy=False):
     """GET ساده؛ برمی‌گرداند (status, body) یا None در صورت نرسیدن.
     no_proxy یعنی پروکسی سیستمی (که VPN سیستم ممکن است گذاشته باشد)
@@ -456,6 +489,15 @@ class TunnelManager:
         self._route_provider = None
         self._route_base_url = None
         self._route_mode = None
+        # تصمیم «مستقیم کار می‌کند» برای (ارائه‌دهنده، آدرس، IP) —
+        # مانیتور دوره‌ای با همان IP دوباره پروب مستقیم نمی‌زند و
+        # تونل بی‌دلیل بالا نمی‌آورد؛ IP عوض شود، تصمیم تازه گرفته
+        # می‌شود.
+        self._direct_ok_route = None
+        self._last_direct_status = None
+        # ردّ آخرین نردبان: [(attempt_id, "ok"/error), ...] به ترتیب
+        # اجرا — برای گزارش/پروب ترتیب پله‌ها.
+        self.last_ladder = []
         # RLock، نه Lock: refresh() قفل را می‌گیرد و
         # _refresh_locked() وقتی تونل لازم است ensure() را صدا
         # می‌زند که همان قفل را دوباره می‌خواهد. با Lock ساده،
@@ -830,8 +872,12 @@ class TunnelManager:
     def verify_direct(self, url, timeout_s=DIRECT_PROBE_TIMEOUT_S):
         # 3.4.16 (ایراد ۶): پروب مستقیم هم مثل قبلِ جداسازیِ روشن،
         # متغیرهای پروکسی سیستم را دور می‌زند (رفتار حفظ‌شده).
+        # 3.5.0 (نردبان): 403/451/429/5xx/بی‌پاسخی یعنی مسیر عادی
+        # برای این ارائه‌دهنده بسته/رد است و پلهٔ خروجی کشوری باید
+        # آزموده شود (_direct_status_ok).
         got = _http_get(url, timeout_s, no_proxy=True)
-        return bool(got) and _status_from_response(*got)
+        self._last_direct_status = got[0] if got else None
+        return bool(got) and _direct_status_ok(got[0])
 
     # ----------------------------------------------------------- چرخهٔ عمر
 
@@ -868,6 +914,7 @@ class TunnelManager:
         self.protocol_label = None
         self.last_error = None
         self._last_failure_at = None
+        self._direct_ok_route = None
         self._route_provider = None
         self._route_base_url = None
         self._route_mode = None
@@ -942,8 +989,14 @@ class TunnelManager:
             return {"state": "direct", "using_tunnel": False}
         try:
             self._set_route(provider, base_url, mode)
+            # مسیر بدون تونل برای این ارائه‌دهنده ثبت شد؛ مانیتور
+            # دوره‌ای نباید بی‌دلیل نردبان بسازد (نردبان 3.5.0).
+            self._direct_ok_route = (provider, base_url, self.last_ip)
             if self.proc is not None or self.using_tunnel:
-                return self._teardown_locked()
+                route = self._teardown_locked()
+                self._direct_ok_route = (provider, base_url,
+                                         self.last_ip)
+                return route
             self.using_tunnel = False
             self.is_active = True
             self.last_check = time.strftime("%H:%M:%S")
@@ -1245,8 +1298,11 @@ class TunnelManager:
     # ------------------------------------------------------------- تلاش‌ها
 
     def attempts(self):
-        """نردبان تلاش‌ها، به ترتیب؛ تلاشِ موفقِ دفعهٔ قبل (رسپی)
-        اگر در نردبان باشد اول می‌آید.
+        """نردبان تلاش‌ها، به ترتیب: پلهٔ خروجی کشوری gool-GB اول،
+        بعد تلاش‌های WARP قبلی، و زنجیرهٔ سایفون آخر (3.5.0). تلاشِ
+        موفقِ دفعهٔ قبل (رسپی) اگر در نردبان باشد به جای دوم می‌آید
+        — هرگز جلوتر از پلهٔ کشوری، وگرنه رسپیِ سایفون ترتیب نردبان
+        (عادی ← خروجی کشوری ← سایفون) را دور می‌زد.
 
         3.4.10 (بالاآمدن سرد ۳۲۰–۴۸۰ ثانیه‌ای): نردبانِ سرد همیشه
         از اول می‌رفت — ۵ تلاش WARP-تنها که روی این شبکه هیچ‌وقت
@@ -1259,20 +1315,35 @@ class TunnelManager:
         عوض نمی‌کند، و رسپیِ سایفون وقتی سایفون در تنظیمات خاموش
         است نادیده گرفته می‌شود (تلاش‌های سایفون در نردبان نیستند).
         """
-        attempts = list(BASE_ATTEMPTS)
+        attempts = [COUNTRY_EXIT_ATTEMPT] + list(BASE_ATTEMPTS)
         if self._settings.get("psiphon", True):
             attempts.extend(PSIPHON_ATTEMPTS)
         try:
             recipe = self._load_recipe()
         except Exception:
             recipe = None
-        if recipe:
+        if recipe and recipe != COUNTRY_EXIT_ATTEMPT["id"]:
             for i, attempt in enumerate(attempts):
                 if attempt["id"] == recipe:
-                    if i:
-                        attempts.insert(0, attempts.pop(i))
+                    if i > 1:
+                        attempts.insert(1, attempts.pop(i))
                     break
         return attempts
+
+    def _gool_identity_ready(self):
+        return os.path.isfile(
+            os.path.join(self.data_dir(), GOOL_IDENTITY_FILE))
+
+    def _attempt_timeout(self, attempt):
+        """سقف زمانی هر تلاش. پلهٔ کشوری گرم سریع است (اندازه‌گیری
+        4.4s؛ سقف 60s حاشیهٔ کافی دارد) ولی ثبت سرد هویت gool
+        یک‌بار تا ~221s طول کشید، پس وقتی هویتش هنوز نیست سقف جدا
+        می‌گیرد تا نردبان وسط آماده‌سازی خروجی خارجی نمیرد."""
+        if attempt.get("country_exit"):
+            if self._gool_identity_ready():
+                return GOOL_GB_WARM_TIMEOUT_S
+            return GOOL_GB_COLD_TIMEOUT_S
+        return ATTEMPT_TIMEOUT_S
 
     @staticmethod
     def masque_snis_for(ip):
@@ -1452,7 +1523,21 @@ class TunnelManager:
         # Psiphon's handshake is slow (child spawns ~13s in, then it must
         # find a server): let it use the full budget instead of giving up
         # after a few slow verifications.
-        max_slow = 10 if attempt["id"] == "psiphon" else MAX_SLOW_TRIES
+        # Cold country exit is slower still: first gool run registers
+        # its identity inside WARP (221 s in the probe) while the
+        # proxy port is already open but carries no traffic yet.
+        # Live probe 2026-12-12: the dead-round / slow-try fail-fast
+        # killed the cold attempt at ~50 s, identity never landed,
+        # and the ladder fell through to Psiphon. The cold step is
+        # governed by its own 300 s cap instead.
+        cold_country = bool(attempt.get("country_exit")
+                            and not self._gool_identity_ready())
+        if attempt["id"] == "psiphon":
+            max_slow = 10
+        elif cold_country:
+            max_slow = 25
+        else:
+            max_slow = MAX_SLOW_TRIES
         slow_tries = 0
         dead_rounds = 0
         fail_error = "timeout"
@@ -1501,7 +1586,8 @@ class TunnelManager:
                                    False):
                         dead_rounds += 1
                         if (dead_rounds >= MAX_DEAD_VERIFY_ROUNDS
-                                and attempt["id"] != "psiphon"):
+                                and attempt["id"] != "psiphon"
+                                and not attempt.get("country_exit")):
                             self._log(f"{attempt['label']}: no "
                                       "traffic through this route, "
                                       "trying next option...")
@@ -1625,6 +1711,8 @@ class TunnelManager:
             if info is not None and self.verify_direct(endpoint):
                 # ارائه‌دهندهٔ تازه با اینترنت خود کاربر وصل است.
                 self._set_route(provider, base_url, mode)
+                self._direct_ok_route = (provider, base_url,
+                                         info.get("ip"))
                 return self._teardown_locked()
             # مستقیم نشد (یا IP خوانده نشد): همان تونلِ بالا برای
             # ارائه‌دهندهٔ تازه هم کار می‌کند؛ تصمیم به او منتقل می‌شود.
@@ -1655,16 +1743,47 @@ class TunnelManager:
             self.last_ip = info.get("ip")
             self.last_country = info.get("country")
             self.is_active = True
-            if (self.last_country or "") in BLOCKED_COUNTRIES:
+            # نردبان، پلهٔ اول — مسیر عادی: ارائه‌دهنده اول با
+            # اینترنت خود کاربر آزموده می‌شود؛ قرص «اتصال امن» مال
+            # ارائه‌دهندهٔ فعلی است و اگر همین ارائه‌دهنده مستقیم
+            # وصل است هیچ تونلی بالا نمی‌آید. فقط وقتی مستقیم
+            # بسته/رد شد (403/451/429/قطعی) نردبان به پلهٔ خروجی
+            # کشوری می‌رود.
+            # استثنا: ارائه‌دهندهٔ شناخته‌شدهٔ سخت‌گیر (Gemini/
+            # Anthropic) از کشور مسدود — ریشهٔ API مستقیم جواب
+            # می‌دهد (پروب زنده 2026-12-12: ریشهٔ Gemini از IR
+            # ‏404 داد) ولی خود API از آن کشور مسدود است، پس پروب
+            # ریشه «مستقیم کار می‌کند» را ثابت نمی‌کند و نردبان
+            # همان‌جا بالا می‌رود؛ وگرنه قرص «مستقیم» می‌ماند و
+            # اولین فراخوانی API با خطای مکانی می‌مرد.
+            strict_geo = (
+                endpoint in PROVIDER_ENDPOINTS.values()
+                and (self.last_country or "") in BLOCKED_COUNTRIES)
+            if strict_geo:
+                self._log(
+                    "Provider is geo-blocked from "
+                    f"{self.last_country} - climbing the route "
+                    "ladder: GB exit, then Psiphon if needed…")
+                self._direct_ok_route = None
                 needs_tunnel = True
             elif self.verify_direct(endpoint):
-                # ارائه‌دهنده با اینترنت خود کاربر وصل است.
                 self._set_route(provider, base_url, mode)
+                self._direct_ok_route = (provider, base_url,
+                                         self.last_ip)
+                self.last_ladder = []
                 self.using_tunnel = False
                 self.protocol_label = None
                 self.last_check = time.strftime("%H:%M:%S")
                 return self._emit()
             else:
+                status = self._last_direct_status
+                self._log(
+                    "Normal route did not reach the provider"
+                    + (f" (HTTP {status})" if status
+                       else " (no answer)")
+                    + " - climbing the route ladder: GB exit, "
+                      "then Psiphon if needed…")
+                self._direct_ok_route = None
                 needs_tunnel = True
 
         # تونل لازم است — مترجم همیشه نمونهٔ اتر خودش را spawn
@@ -1680,6 +1799,8 @@ class TunnelManager:
             return self._emit({"state": "error"})
 
         self.using_tunnel = False
+        self._direct_ok_route = None
+        self.last_ladder = []
         self._emit({"state": "checking"})
         info = self.detect_ip()
         if info:
@@ -1726,14 +1847,23 @@ class TunnelManager:
                         # نوبت سایفون برسد.
                         break
                     attempt_timeout = min(
-                        ATTEMPT_TIMEOUT_S,
+                        self._attempt_timeout(attempt),
                         max(5, int(remain - reserve)))
                 else:
-                    attempt_timeout = ATTEMPT_TIMEOUT_S
+                    attempt_timeout = self._attempt_timeout(attempt)
                 tag = f" ({sni})" if sni else ""
+                if (attempt.get("country_exit")
+                        and not self._gool_identity_ready()):
+                    self._log("Preparing the foreign exit (GB) for "
+                              "the first time - this can take a "
+                              "few minutes…")
                 self._log(f"Trying {attempt['label']}{tag}…")
                 result = self.run_attempt(attempt, attempt_timeout,
                                           sni, targets)
+                self.last_ladder.append(
+                    (attempt["id"],
+                     "ok" if result.get("ok")
+                     else (result.get("error") or "failed")))
                 if result.get("ok"):
                     self._fetch_exit_ip()
                     self.last_check = time.strftime("%H:%M:%S")
@@ -1846,8 +1976,17 @@ class TunnelManager:
         # دارد — وگرنه مانیتور تونلِ موتور لوکال را تخریب می‌کرد.
         _route_ep, route_is_local = provider_endpoint(
             route_provider, route_base_url)
+        # نردبان (3.5.0): در auto اگر ارائه‌دهندهٔ فعلی با همین IP
+        # مستقیم وصل بوده، مانیتور تونل بالا نمی‌آورد و پروب مستقیم
+        # را هر تیک تکرار نمی‌کند؛ IP یا ارائه‌دهنده عوض شود،
+        # ensure() تصمیم تازه می‌گیرد.
+        direct_ok = (
+            mode == "auto" and not self._forced
+            and self._direct_ok_route == (route_provider,
+                                          route_base_url,
+                                          self.last_ip))
         needs_tunnel = (
-            mode != "direct"
+            mode != "direct" and not direct_ok
             and ((self.last_country or "") in BLOCKED_COUNTRIES
                  or mode == "tunnel" or self._forced
                  or (route_is_local
