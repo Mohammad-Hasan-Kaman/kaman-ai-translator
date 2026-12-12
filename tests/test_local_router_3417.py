@@ -154,32 +154,308 @@ class TestMigrateSidecar(unittest.TestCase):
     def test_no_sidecar_noop(self):
         with mock.patch.object(local_router, "sidecar_aether_pid",
                                return_value=0), \
-                mock.patch.object(local_router, "stop_router") as stop:
+                mock.patch.object(local_router, "stop_router") as stop, \
+                mock.patch.object(local_router, "_task_exists",
+                                  return_value=False):
             res = local_router.migrate_sidecar()
         self.assertTrue(res["ok"])
         self.assertFalse(res["migrated"])
         stop.assert_not_called()
 
     def test_with_sidecar_cleans_up(self):
+        # 3.4.18: تسک وجود دارد؛ مهاجرت آن را با schtasks مستقیم
+        # حذف می‌کند (پس از /delete، /query دیگر تسک را نمی‌بیند).
+        state = {"task": True}
         calls = []
-        fake_run = mock.Mock()
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            res = mock.Mock()
+            if argv[:2] == ["schtasks", "/query"]:
+                res.returncode = 0 if state["task"] else 1
+            elif argv[:2] == ["schtasks", "/delete"]:
+                state["task"] = False
+                res.returncode = 0
+            else:
+                res.returncode = 0
+            return res
+
         with mock.patch.object(local_router.sys, "platform", "win32"), \
                 mock.patch.object(local_router, "sidecar_aether_pid",
                                   return_value=15004), \
                 mock.patch.object(local_router, "stop_router",
                                   return_value=True), \
-                mock.patch.object(local_router, "subprocess") as sub, \
+                mock.patch.object(local_router.subprocess, "run",
+                                  side_effect=fake_run), \
                 mock.patch.object(local_router, "_port_listening",
                                   return_value=False):
-            sub.run = fake_run
             res = local_router.migrate_sidecar()
         self.assertTrue(res["ok"])
         self.assertTrue(res["migrated"])
         self.assertEqual(res["sidecar_pid"], 15004)
+        self.assertTrue(res["task_existed"])
+        self.assertTrue(res["task_deleted"])
+        self.assertEqual(res["task_delete_method"], "direct")
         # schtasks delete + taskkill /T روی اتر sidecar
-        kinds = [c.args[0][:2] for c in fake_run.call_args_list]
+        kinds = [c[:2] for c in calls]
         self.assertIn(["schtasks", "/delete"], kinds)
         self.assertIn(["taskkill", "/F"], kinds)
+
+    def test_leftover_task_deleted_without_live_sidecar(self):
+        # 3.4.18: اتر sidecar زنده نیست ولی تسکش مانده (تریگر
+        # 23:59) — مهاجرت تسک را هم حذف می‌کند.
+        state = {"task": True}
+
+        def fake_run(argv, **kwargs):
+            res = mock.Mock()
+            if argv[:2] == ["schtasks", "/query"]:
+                res.returncode = 0 if state["task"] else 1
+            elif argv[:2] == ["schtasks", "/delete"]:
+                state["task"] = False
+                res.returncode = 0
+            else:
+                res.returncode = 0
+            return res
+
+        with mock.patch.object(local_router.sys, "platform", "win32"), \
+                mock.patch.object(local_router, "sidecar_aether_pid",
+                                  return_value=0), \
+                mock.patch.object(local_router, "stop_router"), \
+                mock.patch.object(local_router.subprocess, "run",
+                                  side_effect=fake_run), \
+                mock.patch.object(local_router, "_port_listening",
+                                  return_value=False):
+            res = local_router.migrate_sidecar()
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["migrated"])
+        self.assertTrue(res["task_deleted"])
+        self.assertEqual(res["task_delete_method"], "direct")
+
+    def test_failed_task_delete_reported_not_ok(self):
+        # 3.4.18: اگر هیچ روش حذف جواب ندهد و خنثی‌سازی هم ممکن
+        # نباشد (لانچرها هستند و تغییر نام نمی‌خورند)، ok باید
+        # False باشد — نه بی‌صدا True.
+        def fake_run(argv, **kwargs):
+            res = mock.Mock()
+            res.returncode = 1 if argv[0] == "schtasks" else 0
+            if argv[:2] == ["schtasks", "/query"]:
+                res.returncode = 0  # تسک همیشه هست
+            return res
+
+        clock = {"t": 0.0}
+
+        def fake_mono():
+            clock["t"] += 10.0
+            return clock["t"]
+
+        with mock.patch.object(local_router.sys, "platform", "win32"), \
+                mock.patch.object(local_router, "sidecar_aether_pid",
+                                  return_value=0), \
+                mock.patch.object(local_router, "stop_router"), \
+                mock.patch.object(local_router.subprocess, "run",
+                                  side_effect=fake_run), \
+                mock.patch.object(local_router, "_port_listening",
+                                  return_value=False), \
+                mock.patch.object(local_router.time, "sleep"), \
+                mock.patch.object(local_router.time, "monotonic",
+                                  side_effect=fake_mono), \
+                mock.patch.object(os.path, "isfile",
+                                  return_value=True), \
+                mock.patch.object(local_router.os, "replace",
+                                  side_effect=OSError("denied")):
+            res = local_router.migrate_sidecar()
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["task_deleted"])
+        self.assertFalse(res["task_neutralized"])
+        self.assertIsNone(res["task_delete_method"])
+
+    def test_delete_fails_neutralizes_launchers(self):
+        # 3.4.18 (پروب زنده): هیچ روش حذفی از سشن ۱ جواب نمی‌دهد؛
+        # مهاجرت لانچرها را به ‎.disabled تغییر نام می‌دهد تا تسک
+        # در 23:59 چیزی برای اجرا نداشته باشد.
+        renamed = []
+
+        def fake_replace(src, dst):
+            renamed.append((src, dst))
+
+        with mock.patch.object(local_router.sys, "platform", "win32"), \
+                mock.patch.object(local_router, "sidecar_aether_pid",
+                                  return_value=0), \
+                mock.patch.object(local_router, "_task_exists",
+                                  return_value=True), \
+                mock.patch.object(local_router, "_delete_task",
+                                  return_value=(False, None)), \
+                mock.patch.object(local_router, "stop_router"), \
+                mock.patch.object(local_router, "_port_listening",
+                                  return_value=False), \
+                mock.patch.object(os.path, "isfile",
+                                  return_value=True), \
+                mock.patch.object(local_router.os, "replace",
+                                  side_effect=fake_replace):
+            res = local_router.migrate_sidecar()
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["task_deleted"])
+        self.assertTrue(res["task_neutralized"])
+        self.assertEqual(len(res["neutralized_files"]), 2)
+        self.assertEqual(len(renamed), 2)
+        self.assertTrue(all(dst.endswith(".disabled")
+                            for _, dst in renamed))
+
+    def test_delete_succeeds_no_neutralize(self):
+        with mock.patch.object(local_router.sys, "platform", "win32"), \
+                mock.patch.object(local_router, "sidecar_aether_pid",
+                                  return_value=0), \
+                mock.patch.object(local_router, "_task_exists",
+                                  return_value=True), \
+                mock.patch.object(local_router, "_delete_task",
+                                  return_value=(True, "direct")), \
+                mock.patch.object(local_router, "stop_router"), \
+                mock.patch.object(local_router, "_port_listening",
+                                  return_value=False), \
+                mock.patch.object(os.path, "isfile",
+                                  return_value=True), \
+                mock.patch.object(local_router.os, "replace") as repl:
+            res = local_router.migrate_sidecar()
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["task_deleted"])
+        self.assertFalse(res["task_neutralized"])
+        repl.assert_not_called()
+
+    def test_action_already_missing_is_neutralized(self):
+        # لانچرها از قبل نیستند: تسک چیزی برای اجرا ندارد.
+        with mock.patch.object(local_router.sys, "platform", "win32"), \
+                mock.patch.object(local_router, "sidecar_aether_pid",
+                                  return_value=0), \
+                mock.patch.object(local_router, "_task_exists",
+                                  return_value=True), \
+                mock.patch.object(local_router, "_delete_task",
+                                  return_value=(False, None)), \
+                mock.patch.object(local_router, "stop_router"), \
+                mock.patch.object(local_router, "_port_listening",
+                                  return_value=False), \
+                mock.patch.object(os.path, "isfile",
+                                  return_value=False):
+            res = local_router.migrate_sidecar()
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["task_neutralized"])
+        self.assertEqual(res["neutralized_files"], [])
+
+
+class TestDeleteTask(unittest.TestCase):
+    """3.4.18: سه روش حذف تسک به ترتیب — direct، powershell،
+    helper-task (3.4.17: direct از سشن ۱ Access denied خورد و تسک
+    9router-tunnel ماند)."""
+
+    def _fake(self, task_present=True, direct_rc=0, ps_rc=0,
+              helper_flips=True, elevated_flips=False):
+        state = {"task": task_present, "elevated": False}
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            res = mock.Mock()
+            if argv[:2] == ["schtasks", "/query"]:
+                res.returncode = 0 if state["task"] else 1
+            elif argv[:2] == ["schtasks", "/delete"]:
+                if argv[3] == "kaman-del-sidecar":
+                    res.returncode = 0
+                else:
+                    res.returncode = direct_rc
+                    if direct_rc == 0:
+                        state["task"] = False
+            elif argv[0] == "powershell":
+                res.returncode = ps_rc
+                if ps_rc == 0:
+                    state["task"] = False
+            elif argv[:2] == ["schtasks", "/create"]:
+                state["elevated"] = "HIGHEST" in argv
+                res.returncode = 0
+            elif argv[:2] == ["schtasks", "/run"]:
+                if state["elevated"] and elevated_flips:
+                    state["task"] = False
+                elif not state["elevated"] and helper_flips:
+                    state["task"] = False
+                res.returncode = 0
+            else:
+                res.returncode = 0
+            return res
+
+        return fake_run, calls
+
+    def _delete(self, fake_run):
+        # ساعتِ ساختگی: حلقهٔ ۳۰ ثانیه‌ای انتظارِ تسک کمکی در تست
+        # چند میلی‌ثانیه طول می‌کشد (هر فراخوانی ۱۰ ثانیه جلو می‌رود).
+        clock = {"t": 0.0}
+
+        def fake_mono():
+            clock["t"] += 10.0
+            return clock["t"]
+
+        with mock.patch.object(local_router.sys, "platform", "win32"), \
+                mock.patch.object(local_router.subprocess, "run",
+                                  side_effect=fake_run), \
+                mock.patch.object(local_router.time, "sleep"), \
+                mock.patch.object(local_router.time, "monotonic",
+                                  side_effect=fake_mono):
+            return local_router._delete_task("9router-tunnel")
+
+    def test_absent_task_is_ok(self):
+        fake_run, _ = self._fake(task_present=False)
+        deleted, method = self._delete(fake_run)
+        self.assertTrue(deleted)
+        self.assertEqual(method, "absent")
+
+    def test_direct_delete(self):
+        fake_run, _ = self._fake()
+        deleted, method = self._delete(fake_run)
+        self.assertTrue(deleted)
+        self.assertEqual(method, "direct")
+
+    def test_access_denied_falls_back_to_powershell(self):
+        fake_run, calls = self._fake(direct_rc=1, ps_rc=0)
+        deleted, method = self._delete(fake_run)
+        self.assertTrue(deleted)
+        self.assertEqual(method, "powershell")
+        self.assertTrue(any(c[0] == "powershell" for c in calls))
+
+    def test_helper_task_when_both_fail(self):
+        fake_run, calls = self._fake(direct_rc=1, ps_rc=1)
+        deleted, method = self._delete(fake_run)
+        self.assertTrue(deleted)
+        self.assertEqual(method, "helper-task")
+        # تسک کمکی با توکن تعاملی ساخته و بعد پاک می‌شود.
+        created = [c for c in calls
+                   if c[:2] == ["schtasks", "/create"]]
+        self.assertEqual(len(created), 1)
+        self.assertIn("/it", created[0])
+        self.assertIn("kaman-del-sidecar", created[0])
+        helper_deleted = [c for c in calls
+                          if c[:2] == ["schtasks", "/delete"]
+                          and "kaman-del-sidecar" in c]
+        self.assertEqual(len(helper_deleted), 1)
+
+    def test_elevated_helper_when_interactive_fails(self):
+        # 3.4.18 (پروب زنده): حتی تسک کمکیِ تعاملی هم Access denied
+        # خورد؛ فقط /rl HIGHEST حذف کرد (deltest3418b، DEL-EXIT 0).
+        fake_run, calls = self._fake(direct_rc=1, ps_rc=1,
+                                     helper_flips=False,
+                                     elevated_flips=True)
+        deleted, method = self._delete(fake_run)
+        self.assertTrue(deleted)
+        self.assertEqual(method, "elevated-helper")
+        created = [c for c in calls
+                   if c[:2] == ["schtasks", "/create"]]
+        self.assertEqual(len(created), 2)
+        self.assertIn("/rl", created[1])
+        self.assertIn("HIGHEST", created[1])
+
+    def test_all_methods_fail(self):
+        fake_run, _ = self._fake(direct_rc=1, ps_rc=1,
+                                 helper_flips=False,
+                                 elevated_flips=False)
+        deleted, method = self._delete(fake_run)
+        self.assertFalse(deleted)
+        self.assertIsNone(method)
 
 
 class TestUpstreamConnections(unittest.TestCase):

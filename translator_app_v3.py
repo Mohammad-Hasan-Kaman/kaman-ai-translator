@@ -23,6 +23,7 @@ import copy
 import ctypes
 import threading
 import time
+import socket
 import urllib.parse
 
 try:
@@ -375,6 +376,7 @@ STRINGS = {
         "tunnel_status_tip_checking": "در حال بررسی وضعیت اتصال…",
         "tunnel_status_tip_error": "اتصال امن برقرار نشد؛ با «تلاش دوباره» دوباره امتحان کنید.",
         "tunnel_status_tip_offline": "به اینترنت وصل نیستید.",
+        "tunnel_down": "تونل قطع شد؛ ترجمه متوقف شد — با «تلاش دوباره» تونل را دوباره بسازید.",
         "tunnel_last_check": "آخرین بررسی: {time}",
         "tunnel_fallback_notice": "اتصال امن برقرار نشد؛ با اتصال مستقیم ادامه می‌دهیم.",
         "api_label": "کلید:",
@@ -600,6 +602,7 @@ STRINGS = {
         "tunnel_status_tip_checking": "Checking the connection status…",
         "tunnel_status_tip_error": "The secure connection failed; press Retry to try again.",
         "tunnel_status_tip_offline": "You are offline.",
+        "tunnel_down": "The tunnel went down; translation stopped — press Retry to rebuild the tunnel.",
         "tunnel_last_check": "Last check: {time}",
         "tunnel_fallback_notice": "Secure connection failed; continuing directly.",
         "tunnel_browser_addr_label": "Secure connection address:",
@@ -763,12 +766,111 @@ def _make_engine_with_route(cfg):
     return make_engine(cfg, proxy_url=proxy_url)
 
 
+_monitor_log_lock = threading.Lock()
+
+
+def _log_monitor(msg):
+    """یک خط به گزارشِ عیب‌یابی مانیتور تونل اضافه کن.
+
+    3.4.18 (مورد ۲، پروب زنده): ترد مانیتور هر خطایی را بی‌صدا
+    می‌بلعید، پس مانیتورِ گیرکرده هیچ ردی نمی‌گذاشت. این گزارش
+    (در پوشهٔ کانفیگ، tunnel-monitor.log) تیک، شروع/پایانِ ترد و
+    خطاها را ثبت می‌کند تا گیر کردن از روی فایل قابل تشخیص باشد.
+    """
+    try:
+        path = os.path.join(core.config_dir(), "tunnel-monitor.log")
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n"
+        with _monitor_log_lock:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception:
+        pass
+
+
+def _tunnel_proc_dead(manager):
+    """True وقتی تونلِ در حال استفاده دیگر زنده نیست — پروسس aether
+    مرده یا درگاه پروکسی بسته است.
+
+    3.4.18 (مورد ۲، پروب زنده): نگهبان ترجمه فقط وضعیتِ مانیتور
+    (last_status) را می‌پایید؛ وقتی مانیتور خودش گیر کرد و وضعیت
+    «error» نشد، نگهبان هم کور ماند و ترجمه با خطای عمومیِ
+    «connection refused» تمام شد، نه با «تونل قطع شد». این سنجشِ
+    مستقیم (پروسس + درگاه) به مانیتور وابسته نیست.
+    """
+    proc = getattr(manager, "proc", None)
+    if proc is None:
+        return True
+    try:
+        if proc.poll() is not None:
+            return True
+    except Exception:
+        return True
+    port = getattr(manager, "http_port", 0)
+    if port:
+        try:
+            sock = socket.create_connection(("127.0.0.1", port),
+                                            timeout=0.5)
+            sock.close()
+        except OSError:
+            return True
+    return False
+
+
+def _tunnel_dead_now(manager):
+    """True وقتی مانیتور، مرگ تونل را اعلام کرده است."""
+    status = getattr(manager, "last_status", None) or {}
+    return status.get("state") == "error"
+
+
+def _run_with_tunnel_watch(cfg, engine, action, manager):
+    """action را در ترد دیمن اجرا کن و هم‌زمان مرگ تونل را بپا.
+
+    3.4.18: وقتی تونل وسط یک درخواست می‌میرد (مسیر دادهٔ
+    سیاه‌چاله)، سوکتِ درخواست تا سقف ۶۰۰ ثانیه‌ای خودش آویزان
+    می‌ماند — در 3.4.17 ترجمه ۹٫۵+ دقیقه بی‌خطا ماند. مانیتور
+    مرگ را در تیک بعدی می‌بیند و وضعیت «error» می‌دهد؛ این نگهبان
+    همان‌جا درخواست را با خطای واضح «تونل قطع شد» تمام می‌کند،
+    به‌جای انتظار تا سقف. تردِ گیرکرده دیمن است و با بسته‌شدن
+    برنامه می‌میرد؛ سوکتِ رهاشده را سیستم‌عامل جمع می‌کند.
+    """
+    was_tunnel = bool(manager.using_tunnel and manager.http_port)
+    if was_tunnel and (_tunnel_dead_now(manager)
+                       or _tunnel_proc_dead(manager)):
+        raise TranslationError(S("tunnel_down"))
+    box = {}
+
+    def _target():
+        try:
+            box["result"] = action(engine)
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    worker = threading.Thread(target=_target, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        worker.join(timeout=1.0)
+        if was_tunnel and (_tunnel_dead_now(manager)
+                           or _tunnel_proc_dead(manager)):
+            raise TranslationError(S("tunnel_down"))
+    if "error" in box:
+        raise box["error"]
+    if "result" not in box:
+        raise TranslationError(S("unexpected", detail="tunnel watch"))
+    return box["result"]
+
+
 def _call_with_location_retry(cfg, engine, action):
     """action(engine) را اجرا کن؛ اگر خطای مکانی آمد، تونل را اجباری
     بالا بیاور و یک بار با موتور تازه تلاش کن. برمی‌گرداند
-    (نتیجه، موتورِ استفاده‌شده) تا فراخوانِ بعدی با موتور تازه ادامه دهد."""
+    (نتیجه، موتورِ استفاده‌شده) تا فراخوانِ بعدی با موتور تازه ادامه دهد.
+
+    3.4.18: اجرا زیر نگهبانِ مرگِ تونل می‌دود — اگر تونل وسط
+    درخواست بمیرد، درخواست همان‌جا با خطای واضح تمام می‌شود، نه
+    پس از سقف ۶۰۰ ثانیه‌ای.
+    """
+    manager = tunnel.TunnelManager.get()
     try:
-        return action(engine), engine
+        return _run_with_tunnel_watch(cfg, engine, action, manager), engine
     except TranslationError as exc:
         if str(exc) != core.msg("gemini_location"):
             raise
@@ -776,7 +878,7 @@ def _call_with_location_retry(cfg, engine, action):
         if not proxy:
             raise
         new_engine = make_engine(cfg, proxy_url=proxy)
-        return action(new_engine), new_engine
+        return _run_with_tunnel_watch(cfg, new_engine, action, manager), new_engine
 
 
 class _TunnelRefreshWorker(QThread):
@@ -792,6 +894,9 @@ class _TunnelRefreshWorker(QThread):
         self.reevaluate = reevaluate
 
     def run(self):
+        kind = ("force" if self.force else
+                "reevaluate" if self.reevaluate else "tick")
+        _log_monitor(f"worker start {kind}")
         try:
             manager = tunnel.TunnelManager.get()
             if self.force:
@@ -820,8 +925,14 @@ class _TunnelRefreshWorker(QThread):
                     tunnel_cfg=self.cfg.get("tunnel"),
                     provider=self.cfg.get("provider", "gemini"),
                     base_url=tunnel.effective_base_url(self.cfg))
-        except Exception:
-            pass
+        except Exception as exc:
+            # 3.4.18 (مورد ۲): پیش از این خطا بی‌صدا بلعیده می‌شد و
+            # مانیتورِ گیرکرده هیچ ردی نمی‌گذاشت؛ حالا در گزارش
+            # ثبت می‌شود.
+            _log_monitor(f"worker {kind} exception "
+                         f"{type(exc).__name__}: {exc}")
+        finally:
+            _log_monitor(f"worker finish {kind}")
 
 
 def _local_router_disabled():
@@ -1465,6 +1576,11 @@ class SettingsDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(QLabel(S("engine_label")))
         self.combo_provider = QComboBox()
+        # 3.4.18: نام یکتا برای اتوماسیون (agent-desktop در 3.4.17
+        # سه کرکرهٔ بی‌نامِ یکسان دید و AMBIGUOUS_TARGET داد؛ انتخاب
+        # Gemini از راه GUI ممکن نشد).
+        self.combo_provider.setObjectName("comboProvider")
+        self.combo_provider.setAccessibleName("provider")
         self.combo_provider.addItem(S("provider_gemini"), "gemini")
         self.combo_provider.addItem(S("provider_openai"), "openai")
         self.combo_provider.addItem(S("provider_anthropic"), "anthropic")
@@ -1486,6 +1602,8 @@ class SettingsDialog(QDialog):
         # کرکرهٔ سرور Anthropic: پیش‌فرض (مستقیم) یا آدرس دلخواه؛ فقط در
         # حالت دلخواه فیلد آدرس قابل ویرایش است.
         self.combo_anthropic_base = QComboBox()
+        self.combo_anthropic_base.setObjectName("comboAnthropicBase")
+        self.combo_anthropic_base.setAccessibleName("anthropic-base")
         self.combo_anthropic_base.addItem(S("anthropic_base_default"), "default")
         self.combo_anthropic_base.addItem(S("anthropic_base_custom"), "custom")
         self.combo_anthropic_base.currentIndexChanged.connect(
@@ -1516,6 +1634,8 @@ class SettingsDialog(QDialog):
         ))
         tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
         self.chk_tunnel = QCheckBox(S("tunnel_toggle"))
+        self.chk_tunnel.setObjectName("chkTunnel")
+        self.chk_tunnel.setAccessibleName("tunnel-toggle")
         self.chk_tunnel.setChecked(tunnel_cfg["mode"] != "direct")
         self.chk_tunnel.toggled.connect(self._on_tunnel_toggle_changed)
         self._lay_conn.addWidget(self.chk_tunnel)
@@ -1528,6 +1648,8 @@ class SettingsDialog(QDialog):
         # پیش‌فرض خاموش. با حالت direct تناقض دارد، پس با خاموش بودن
         # تاگل اصلی غیرفعال می‌شود (_apply_tunnel_advanced_enabled).
         self.chk_tunnel_local = QCheckBox(S("tunnel_local"))
+        self.chk_tunnel_local.setObjectName("chkTunnelLocal")
+        self.chk_tunnel_local.setAccessibleName("tunnel-for-localhost")
         self.chk_tunnel_local.setChecked(bool(tunnel_cfg["local_tunnel"]))
         self._lay_conn.addWidget(self.chk_tunnel_local)
         self.lbl_tunnel_local_hint = QLabel(S("tunnel_local_hint"))
@@ -1543,6 +1665,8 @@ class SettingsDialog(QDialog):
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel(S("tunnel_mode_label")))
         self.combo_tunnel_mode = QComboBox()
+        self.combo_tunnel_mode.setObjectName("comboTunnelMode")
+        self.combo_tunnel_mode.setAccessibleName("tunnel-mode")
         self.combo_tunnel_mode.addItem(S("tunnel_mode_auto"), "auto")
         self.combo_tunnel_mode.addItem(S("tunnel_mode_tunnel"), "tunnel")
         self.combo_tunnel_mode.addItem(S("tunnel_mode_direct"), "direct")
@@ -1553,6 +1677,8 @@ class SettingsDialog(QDialog):
         mode_row.addWidget(self.combo_tunnel_mode, 1)
         self._lay_conn.addLayout(mode_row)
         self.chk_tunnel_psiphon = QCheckBox(S("tunnel_psiphon"))
+        self.chk_tunnel_psiphon.setObjectName("chkTunnelPsiphon")
+        self.chk_tunnel_psiphon.setAccessibleName("tunnel-psiphon")
         self.chk_tunnel_psiphon.setChecked(bool(tunnel_cfg["psiphon"]))
         self.chk_tunnel_psiphon.toggled.connect(
             self._on_tunnel_psiphon_changed)
@@ -1696,6 +1822,8 @@ class SettingsDialog(QDialog):
         theme_row = QHBoxLayout()
         theme_row.addWidget(QLabel(S("theme_label")))
         self.combo_theme = QComboBox()
+        self.combo_theme.setObjectName("comboTheme")
+        self.combo_theme.setAccessibleName("theme")
         self.combo_theme.addItem(S("theme_system"), "system")
         self.combo_theme.addItem(S("theme_dark"), "dark")
         self.combo_theme.addItem(S("theme_light"), "light")
@@ -1711,6 +1839,8 @@ class SettingsDialog(QDialog):
         lang_row = QHBoxLayout()
         lang_row.addWidget(QLabel(S("ui_lang_label")))
         self.combo_ui_lang = QComboBox()
+        self.combo_ui_lang.setObjectName("comboUiLang")
+        self.combo_ui_lang.setAccessibleName("ui-language")
         self.combo_ui_lang.addItem("فارسی", "fa")
         self.combo_ui_lang.addItem("English", "en")
         wanted_lang = self.cfg.get("ui_lang", "fa")
@@ -2270,6 +2400,27 @@ class SettingsDialog(QDialog):
 
     def save(self):
         cfg = self._collect()
+        # 3.4.18: کلیدهایی که این دیالوگ مدیریت می‌کند — بقیهٔ
+        # کلیدها موقع ذخیره از روی دیسکِ تازه خوانده می‌شوند تا
+        # اسنپ‌شاتِ کهنهٔ دیالوگ (مثلاً وقتی کانفیگ بیرون از برنامه
+        # عوض شده) مقدارِ تازه را برنگرداند (3.4.17: ذخیره، مقدار
+        # قدیمی را برمی‌گرداند).
+        managed = {
+            "provider", "base_url", "api_key", "model", "gemini_proxy",
+            "key_url", "tunnel", "theme", "ui_lang", "structure_auto",
+            "structure_ai", "structure_editor", "anthropic_base_mode",
+            "gemini_endpoint_version", "profiles",
+        }
+        try:
+            fresh = core.load_config()
+        except Exception:
+            fresh = None
+        if fresh is not None:
+            merged = dict(fresh)
+            for key in managed:
+                if key in cfg:
+                    merged[key] = cfg[key]
+            cfg = merged
         self.cfg = cfg
         save_config(cfg)
         # ثبت ویرایشگر تمپلیت برای فایلِ باز جاری
@@ -2533,9 +2684,22 @@ class ModernTranslatorApp(QMainWindow):
             vendor_dir=core.resource_path("vendor"),
             data_dir=core.config_dir(),
             on_status=self._emit_tunnel_status,
+            on_log=_log_monitor,
         )
         self.tunnel_status.connect(self._on_tunnel_status)
-        self._tunnel_refresh_worker = None
+        # 3.4.18 (مورد ۲، پروب زنده): پیش از این یک مرجعِ تنها بود
+        # و تیک/تلاش دوباره/ارزیابیِ دوباره وقتی تردِ قبلی هنوز
+        # isRunning بود هیچ ترد تازه‌ای نمی‌ساخت — یک تردِ گیرکرده
+        # (پروب: تیکِ 00:56:31 هرگز تمام نشد) همهٔ مانیتور را برای
+        # همیشه قفل می‌کرد. حالا فهرستی از تردهاست: مرجعِ تردِ
+        # تمام‌شده فقط بعد از isRunning()==False رها می‌شود (قانون
+        # کرش 3.4.17: QThread در حال اجرا نباید GC شود) و تردِ
+        # در حال اجرا مرجعش را نگه می‌دارد؛ تیکِ تازه حتی وقتی
+        # تردِ قبلی گیر کرده هم ساخته می‌شود و refresh() خودش با
+        # قفلِ non-blocking از دسترسیِ هم‌زمان جلوگیری می‌کند.
+        self._tunnel_refresh_workers = []
+        self._tunnel_last_emit = None
+        self._tunnel_last_state = "checking"
         self._tunnel_timer = QTimer(self)
         self._tunnel_timer.setInterval(45000)
         self._tunnel_timer.timeout.connect(self._on_tunnel_refresh_tick)
@@ -2550,6 +2714,7 @@ class ModernTranslatorApp(QMainWindow):
         self._router_last_proxy = "unknown"
         self._local_router_worker = None
         self._startup_router_worker = None
+        self._settings_dlg = None
         if not _local_router_disabled():
             self._startup_router_worker = _LocalRouterWorker("startup")
             self._startup_router_worker.done.connect(
@@ -2622,17 +2787,35 @@ class ModernTranslatorApp(QMainWindow):
                 self._router_last_proxy = None
         except Exception:
             pass
-        if (self._tunnel_refresh_worker is not None
-                and self._tunnel_refresh_worker.isRunning()):
-            # نردبان تا ~۸ ثانیه طول می‌کشد تا پرچم توقف را ببیند
-            # (یک فراخوانی verify در جریان)؛ بیشتر از این معطل
-            # نمی‌مانیم — stop() پایین به‌هرحال می‌کشد و پرچم
-            # خاموش شدن جلوی اسپاون تازه را می‌گیرد.
-            self._tunnel_refresh_worker.wait(10000)
+        # 3.4.18 (مورد ۲): تردهای مانیتور در فهرست‌اند — به همه‌شان
+        # تا سقفِ ۱۰ ثانیهٔ مشترک فرصت بده (نردبان تا ~۸ ثانیه طول
+        # می‌کشد تا پرچم توقف را ببیند؛ بیشتر از این معطل نمی‌مانیم
+        # — stop() پایین به‌هرحال می‌کشد و پرچم خاموش شدن جلوی
+        # اسپاون تازه را می‌گیرد).
+        deadline = time.monotonic() + 10
+        for worker in list(getattr(self, "_tunnel_refresh_workers", [])):
+            if worker.isRunning():
+                remain = max(0, int((deadline - time.monotonic()) * 1000))
+                if remain <= 0:
+                    break
+                worker.wait(remain)
         try:
-            tunnel.TunnelManager.get().stop()
+            stopped = tunnel.TunnelManager.get().stop()
         except Exception:
-            pass
+            stopped = False
+        if not stopped:
+            # 3.4.18: اگر aether یا سایفونش بعد از تسویهٔ ۸ ثانیه‌ای
+            # هنوز زنده‌اند، یک دور اضافهٔ محدود می‌گیریم — وگرنه
+            # پروسس پایتون می‌میرد و bootloader موقع پاک کردن _MEI
+            # هشدار «Failed to remove temporary directory» می‌دهد و
+            # لانچر تا کلیک کاربر می‌ماند (3.4.17: ۵٫۸+ دقیقه؛
+            # close3417i.log: دیالوگ Warning + لانچر زنده در 20:50،
+            # هر دو تا 20:58 رفته بودند). پیش از این نتیجهٔ stop()
+            # خوانده نمی‌شد.
+            try:
+                tunnel.TunnelManager.get().stop()
+            except Exception:
+                pass
         event.accept()
 
     def _emit_tunnel_status(self, status):
@@ -2643,6 +2826,11 @@ class ModernTranslatorApp(QMainWindow):
 
     def _on_tunnel_status(self, status):
         state = status.get("state", "checking")
+        # 3.4.18 (مورد ۲): زمانِ آخرین انتشار را ثبت کن تا نگهبانِ
+        # کهنگی (در _on_tunnel_refresh_tick) بفهمد مانیتور گیر کرده
+        # است یا نه.
+        self._tunnel_last_emit = time.monotonic()
+        self._tunnel_last_state = state
         key = {
             "tunnel": "tunnel_status_tunnel",
             "direct": "tunnel_status_direct",
@@ -2769,19 +2957,55 @@ class ModernTranslatorApp(QMainWindow):
             self._local_router_worker = None
 
     def _on_tunnel_refresh_tick(self):
-        if (self._tunnel_refresh_worker is not None
-                and self._tunnel_refresh_worker.isRunning()):
+        # 3.4.18 (مورد ۲، پروب زنده): اگر مانیتور گیر کرده باشد
+        # (تیک می‌آید ولی هیچ انتشارِ تازه‌ای نمی‌رسد)، pill روی
+        # «اتصال امن»ِ کهنه می‌ماند و کاربر فکر می‌کند تونل بالاست.
+        # وقتی آخرین انتشار بیش از ~۱۰۰ ثانیه (دو تیک) قدمت دارد و
+        # آخرین وضعیتِ شناخته‌شده «اتصال امن» یا «مستقیم» است، pill
+        # را به خطا می‌بریم تا دکمهٔ «تلاش دوباره» دیده شود. وضعیت
+        # «در حال بررسی» را دست نمی‌زنیم — نردبان ممکن است در حال
+        # بالا آوردن تونل باشد.
+        last_emit = getattr(self, "_tunnel_last_emit", None)
+        last_state = getattr(self, "_tunnel_last_state", "checking")
+        if (last_emit is not None
+                and last_state in ("tunnel", "direct")
+                and time.monotonic() - last_emit > 100):
+            _log_monitor(
+                f"stale pill: last state {last_state}, last emit "
+                f"{time.monotonic() - last_emit:.0f}s ago; "
+                "forcing error")
+            self._on_tunnel_status({
+                "state": "error", "error": "tunnel-stale",
+                "last_check": time.strftime("%H:%M:%S"),
+            })
             return
-        self._tunnel_refresh_worker = _TunnelRefreshWorker(self.cfg)
-        self._tunnel_refresh_worker.start()
+        self._start_refresh_worker()
+
+    def _start_refresh_worker(self, force=False, reevaluate=False):
+        """یک تردِ تازهٔ مانیتور بساز و راه بینداز.
+
+        3.4.18 (مورد ۲، پروب زنده): پیش از این تیک/تلاش دوباره/
+        ارزیابیِ دوباره وقتی تردِ قبلی isRunning بود هیچ ترد
+        تازه‌ای نمی‌ساخت — یک تردِ گیرکرده همهٔ مانیتور را قفل
+        می‌کرد. حالا هر فراخوان تردِ تازه می‌سازد؛ مرجعِ تردِ
+        تمام‌شده فقط بعد از isRunning()==False رها می‌شود و
+        تردِ در حال اجرا در فهرست می‌ماند (قانون کرش 3.4.17).
+        دسترسیِ هم‌زمان به مدیر با قفلِ non-blocking در refresh()
+        /ensure() کنترل می‌شود، پس تردِ تازهٔ بی‌کار همان‌جا
+        برمی‌گردد و تمام می‌شود.
+        """
+        self._tunnel_refresh_workers = [
+            w for w in getattr(self, "_tunnel_refresh_workers", [])
+            if w.isRunning()]
+        worker = _TunnelRefreshWorker(self.cfg, force=force,
+                                      reevaluate=reevaluate)
+        self._tunnel_refresh_workers.append(worker)
+        worker.start()
+        return worker
 
     def _on_tunnel_retry(self):
-        if (self._tunnel_refresh_worker is not None
-                and self._tunnel_refresh_worker.isRunning()):
-            return
         self.btn_tunnel_retry.setEnabled(False)
-        self._tunnel_refresh_worker = _TunnelRefreshWorker(self.cfg, force=True)
-        self._tunnel_refresh_worker.start()
+        self._start_refresh_worker(force=True)
 
     # ----------------------------- UI -----------------------------
     def init_ui(self):
@@ -2869,12 +3093,16 @@ class ModernTranslatorApp(QMainWindow):
 
         self.lbl_src_lang = QLabel(S("src_lang"))
         self.combo_src = QComboBox()
+        self.combo_src.setObjectName("comboSrcLang")
+        self.combo_src.setAccessibleName("source-language")
         self.combo_src.addItem(S("lang_en"), "en")
         self.combo_src.addItem(S("lang_fa"), "fa")
         self.combo_src.addItem(S("lang_ar"), "ar")
 
         self.lbl_tgt_lang = QLabel(S("tgt_lang"))
         self.combo_tgt = QComboBox()
+        self.combo_tgt.setObjectName("comboTgtLang")
+        self.combo_tgt.setAccessibleName("target-language")
         self.combo_tgt.addItem(S("lang_en"), "en")
         self.combo_tgt.addItem(S("lang_fa"), "fa")
         self.combo_tgt.addItem(S("lang_ar"), "ar")
@@ -3017,6 +3245,10 @@ class ModernTranslatorApp(QMainWindow):
         tunnel_bar_layout.setContentsMargins(8, 4, 8, 4)
         tunnel_bar_layout.setSpacing(8)
         self._tunnel_pill = QFrame()
+        # 3.4.18: نام یکتا برای اتوماسیون — خواندن متن pill از راه
+        # GUI باید بدون ابهام باشد (تایید pill جمینای در 3.4.17).
+        self._tunnel_pill.setObjectName("tunnelPill")
+        self._tunnel_pill.setAccessibleName("tunnel-status")
         _pill_bg = ("#26261f" if effective_theme(self.cfg) == "dark"
                     else "#eef2f7")
         _pill_border = ("#37362c" if effective_theme(self.cfg) == "dark"
@@ -3037,11 +3269,15 @@ class ModernTranslatorApp(QMainWindow):
         self.lbl_tunnel_dot.setStyleSheet(
             f"color: {_pill_checking}; font-size: 10pt;")
         self.lbl_tunnel = QLabel(S("tunnel_status_checking"))
+        self.lbl_tunnel.setObjectName("lblTunnel")
+        self.lbl_tunnel.setAccessibleName("tunnel-status-text")
         self.lbl_tunnel.setStyleSheet(
             f"color: {_pill_checking}; font-weight: bold;")
         pill_layout.addWidget(self.lbl_tunnel_dot)
         pill_layout.addWidget(self.lbl_tunnel)
         self.btn_tunnel_retry = QPushButton(S("tunnel_retry"))
+        self.btn_tunnel_retry.setObjectName("btnTunnelRetry")
+        self.btn_tunnel_retry.setAccessibleName("tunnel-retry")
         self.btn_tunnel_retry.setVisible(False)
         self.btn_tunnel_retry.clicked.connect(self._on_tunnel_retry)
         tunnel_bar_layout.addWidget(self._tunnel_pill)
@@ -3191,9 +3427,29 @@ class ModernTranslatorApp(QMainWindow):
 
     # ----------------------------- تنظیمات -----------------------------
     def open_settings(self):
+        # 3.4.18: دیالوگ همیشه از وضعیتِ فعلی شروع می‌شود — کانفیگ
+        # را از روی دیسک تازه می‌خوانیم تا اگر بیرون از برنامه عوض
+        # شده باشد، دیالوگ مقدار کهنه نشان ندهد و ذخیره‌اش مقدار
+        # کهنه را برنگرداند (3.4.17). دیالوگِ بازِ دوم ساخته
+        # نمی‌شود؛ اگر دیالوگی باز است همان بالا می‌آید.
+        if getattr(self, "_settings_dlg", None) is not None:
+            try:
+                self._settings_dlg.raise_()
+                self._settings_dlg.activateWindow()
+            except Exception:
+                pass
+            return
+        try:
+            self.cfg = load_config()
+        except Exception:
+            pass
         dlg = SettingsDialog(self.cfg, self, job=self.job)
+        self._settings_dlg = dlg
         dlg.saved.connect(self.on_settings_saved)
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            self._settings_dlg = None
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
@@ -3207,11 +3463,7 @@ class ModernTranslatorApp(QMainWindow):
         # است عوض شده باشد — مسیر را برای ارائه‌دهندهٔ تازه همان‌جا
         # بسنج تا pill تا تیک ۴۵ ثانیه‌ای روی حالت ارائه‌دهندهٔ قبلی
         # نماند. در ترد جدا می‌دود تا ذخیره قفل نشود.
-        if (self._tunnel_refresh_worker is None
-                or not self._tunnel_refresh_worker.isRunning()):
-            self._tunnel_refresh_worker = _TunnelRefreshWorker(
-                self.cfg, reevaluate=True)
-            self._tunnel_refresh_worker.start()
+        self._start_refresh_worker(reevaluate=True)
         self.apply_theme()
         self.apply_output_direction()
         if new_cfg.get("ui_lang", "fa") != _UI_LANG:

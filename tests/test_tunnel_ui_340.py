@@ -13,7 +13,124 @@ _TEST_HOME = tempfile.mkdtemp(prefix="kaman_v340_ui_")
 os.environ["APPDATA"] = _TEST_HOME
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtWidgets import QApplication, QLabel
+from PyQt6.QtWidgets import QApplication, QComboBox, QLabel
+
+
+class NamesAndFreshness3418TestCase(unittest.TestCase):
+    """3.4.18: (۵) همهٔ کرکره‌ها + pill + دکمهٔ تلاش دوباره نامِ
+    یکتا برای اتوماسیون دارند (3.4.17: سه کرکرهٔ بی‌نامِ یکسان،
+    agent-desktop AMBIGUOUS_TARGET داد و pill جمینای از راه GUI
+    تایید نشد)؛ (۶) دیالوگ تنظیمات همیشه وضعیتِ فعلی را نشان
+    می‌دهد و ذخیره‌اش مقدارِ کهنه را برنمی‌گرداند؛ (۳) بستن وقتی
+    stop() تونل False می‌دهد یک دور اضافه می‌گیرد."""
+
+    @classmethod
+    def setUpClass(cls):
+        global _app
+        if _app is None:
+            _app = QApplication(sys.argv)
+        cls.app = _app
+
+    def setUp(self):
+        self.cfg = dict(core.CONFIG_DEFAULTS)
+        self.window = ui.ModernTranslatorApp()
+        self.window.show()
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.window.close()
+        self.app.processEvents()
+
+    def _dialog(self, cfg=None):
+        dialog = ui.SettingsDialog(cfg if cfg is not None else self.cfg,
+                                   self.window)
+        dialog.show()
+        self.app.processEvents()
+        return dialog
+
+    def _assert_named_unique(self, widgets):
+        names = [w.objectName() for w in widgets]
+        self.assertTrue(names, "no widgets found")
+        self.assertTrue(all(names), "every widget needs objectName")
+        self.assertEqual(len(names), len(set(names)),
+                         f"objectName must be unique: {names}")
+        acc = [w.accessibleName() for w in widgets]
+        self.assertTrue(all(acc), "every widget needs accessibleName")
+        self.assertEqual(len(acc), len(set(acc)),
+                         f"accessibleName must be unique: {acc}")
+
+    def test_main_window_combos_named_unique(self):
+        combos = self.window.findChildren(QComboBox)
+        self.assertEqual(len(combos), 2, "src + tgt language combos")
+        self._assert_named_unique(combos)
+
+    def test_dialog_combos_named_unique(self):
+        dialog = self._dialog()
+        combos = dialog.findChildren(QComboBox)
+        self.assertEqual(len(combos), 5,
+                         "provider + anthropic-base + tunnel-mode + "
+                         "theme + ui-lang")
+        self._assert_named_unique(combos)
+
+    def test_pill_and_retry_named(self):
+        pill = self.window.findChild(type(self.window._tunnel_pill),
+                                     "tunnelPill")
+        self.assertIsNotNone(pill)
+        self.assertEqual(pill.accessibleName(), "tunnel-status")
+        self.assertEqual(self.window.lbl_tunnel.objectName(), "lblTunnel")
+        self.assertEqual(self.window.btn_tunnel_retry.objectName(),
+                         "btnTunnelRetry")
+        self.assertEqual(
+            self.window.btn_tunnel_retry.accessibleName(),
+            "tunnel-retry")
+
+    def test_save_keeps_fresh_non_dialog_keys(self):
+        # کانفیگ روی دیسک یک کلیدِ غیر-دیالوگی دارد که اسنپ‌شاتِ
+        # دیالوگ ندارد؛ ذخیره نباید مقدارِ کهنه را برگرداند.
+        disk_cfg = dict(core.CONFIG_DEFAULTS)
+        disk_cfg["request_delay_sec"] = 7.5
+        core.save_config(disk_cfg)
+        dialog = self._dialog()
+        dialog.save()
+        saved = core.load_config()
+        self.assertEqual(saved["request_delay_sec"], 7.5)
+        # کلیدهای مدیریت‌شدهٔ دیالوگ همچنان از دیالوگ می‌آیند.
+        self.assertEqual(saved["provider"], self.cfg["provider"])
+
+    def test_open_settings_reloads_from_disk(self):
+        disk_cfg = dict(core.CONFIG_DEFAULTS)
+        disk_cfg["request_delay_sec"] = 3.25
+        core.save_config(disk_cfg)
+        created = []
+        orig_init = ui.SettingsDialog.__init__
+
+        def fake_init(self, cfg, parent=None, job=None):
+            created.append(self)
+            orig_init(self, cfg, parent, job)
+
+        def fake_exec(self):
+            # باز کردنِ دوباره وسط حلقهٔ مودال: دیالوگ دوم ساخته
+            # نمی‌شود.
+            self.parent().open_settings()
+            return 0
+
+        with mock.patch.object(ui.SettingsDialog, "__init__", fake_init), \
+                mock.patch.object(ui.SettingsDialog, "exec", fake_exec):
+            self.window.open_settings()
+        self.assertEqual(len(created), 1,
+                         "a second settings dialog must not be created")
+        self.assertEqual(self.window.cfg["request_delay_sec"], 3.25)
+
+    def test_close_retries_tunnel_stop_when_first_fails(self):
+        mgr = mock.Mock()
+        mgr.stop.side_effect = [False, True]
+        event = mock.Mock()
+        with mock.patch.object(ui.tunnel.TunnelManager, "get",
+                               return_value=mgr):
+            self.window.closeEvent(event)
+        self.assertEqual(mgr.stop.call_count, 2,
+                         "close must retry stop() once when it fails")
+        event.accept.assert_called_once_with()
 
 import kaman_core as core
 import translator_app_v3 as ui
@@ -192,6 +309,74 @@ class TunnelUiTestCase(unittest.TestCase):
         self.window._on_tunnel_status({"state": "checking"})
         self.assertEqual(self.window.lbl_tunnel.text(), "در حال بررسی")
         self.assertTrue(self.window.btn_tunnel_retry.isHidden())
+
+    def test_stale_tunnel_pill_forces_error_and_retry(self):
+        # 3.4.18 (مورد ۲، پروب زنده): مانیتور گیر کرد و pill سیزده
+        # دقیقه روی «اتصال امن»ِ کهنه ماند — نه خطا، نه دکمهٔ تلاش
+        # دوباره. وقتی آخرین انتشار بیش از دو تیک قدمت دارد و آخرین
+        # وضعیت «اتصال امن» است، تیک نگهبان pill را به خطا می‌برد.
+        import time
+        self.window._on_tunnel_status(
+            {"state": "tunnel", "protocol": "Psiphon in tunnel",
+             "exit_country": "JP", "last_check": "23:48:49"})
+        self.assertEqual(self.window.lbl_tunnel.text(), "اتصال امن")
+        self.window._tunnel_last_emit = time.monotonic() - 200
+        self.window._tunnel_refresh_workers = []
+        self.window._on_tunnel_refresh_tick()
+        self.assertEqual(self.window.lbl_tunnel.text(), "اتصال امن نشد")
+        self.assertFalse(self.window.btn_tunnel_retry.isHidden())
+        self.assertTrue(self.window.btn_tunnel_retry.isEnabled())
+
+    def test_stale_guard_leaves_checking_alone(self):
+        # نردبان ممکن است در حال بالا آوردن تونل باشد؛ وضعیت
+        # «در حال بررسی»ِ کهنه را به خطا تبدیل نمی‌کنیم.
+        import time
+        self.window._on_tunnel_status({"state": "checking"})
+        self.window._tunnel_last_emit = time.monotonic() - 200
+        self.window._tunnel_refresh_workers = []
+        self.window._on_tunnel_refresh_tick()
+        self.assertEqual(self.window.lbl_tunnel.text(), "در حال بررسی")
+        self.assertTrue(self.window.btn_tunnel_retry.isHidden())
+
+    def test_fresh_tunnel_pill_not_forced_to_error(self):
+        # انتشارِ تازه یعنی مانیتور زنده است؛ نگهبان دخالت نمی‌کند.
+        import time
+        self.window._on_tunnel_status(
+            {"state": "tunnel", "protocol": "Psiphon in tunnel",
+             "exit_country": "JP", "last_check": "00:00:01"})
+        self.window._tunnel_last_emit = time.monotonic()
+        self.window._tunnel_refresh_workers = []
+        with mock.patch.object(ui, "_TunnelRefreshWorker") as worker_cls:
+            self.window._on_tunnel_refresh_tick()
+            worker_cls.assert_called_once()
+        self.window._tunnel_refresh_workers = []
+        self.assertEqual(self.window.lbl_tunnel.text(), "اتصال امن")
+
+    def test_stuck_worker_does_not_block_new_tick(self):
+        # 3.4.18 (مورد ۲، پروب زنده): تیکِ 00:56:31 هرگز تمام نشد
+        # و مرجعِ تنها جلوی هر تیک/تلاش دوباره/ارزیابیِ دوبارهٔ
+        # بعدی را گرفت. با فهرستِ تردها، تیکِ تازه حتی وقتی تردِ
+        # قبلی هنوز isRunning است ساخته می‌شود (مرجعِ تردِ در
+        # حال اجرا در فهرست می‌ماند تا GC نشود).
+        stuck = mock.Mock()
+        stuck.isRunning.return_value = True
+        self.window._tunnel_refresh_workers = [stuck]
+        with mock.patch.object(ui, "_TunnelRefreshWorker") as worker_cls:
+            self.window._on_tunnel_refresh_tick()
+            worker_cls.assert_called_once()
+        self.assertIn(stuck, self.window._tunnel_refresh_workers)
+
+    def test_retry_starts_worker_even_when_one_is_stuck(self):
+        # دکمهٔ «تلاش دوباره» هم نباید پشتِ تردِ گیرکرده بماند.
+        stuck = mock.Mock()
+        stuck.isRunning.return_value = True
+        self.window._tunnel_refresh_workers = [stuck]
+        self.window.btn_tunnel_retry.setVisible(True)
+        with mock.patch.object(ui, "_TunnelRefreshWorker") as worker_cls:
+            self.window._on_tunnel_retry()
+            worker_cls.assert_called_once()
+            _args, kwargs = worker_cls.call_args
+            self.assertTrue(kwargs.get("force"))
 
     def test_close_requests_tunnel_stop_before_stopping(self):
         # 3.4.15: بستن پنجره اول لغو نرم تونل را می‌خواهد (تا نردبانِ

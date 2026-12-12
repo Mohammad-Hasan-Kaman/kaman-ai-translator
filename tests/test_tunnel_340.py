@@ -1942,7 +1942,13 @@ class TestCleanShutdown3415(unittest.TestCase):
         self.assertTrue(any("4242" in c for c in taskkills),
                         taskkills)
         self.assertTrue(any("/T" in c for c in taskkills), taskkills)
-        proc.stdout.close.assert_called()
+        # 3.4.18 (item 2): stdout is NOT closed explicitly any more
+        # -- the Psiphon child inherits the aether's stdout pipe, and
+        # closing it while the drain thread is blocked in readline()
+        # deadlocks (the drain thread holds the BufferedReader lock).
+        # The drain thread (daemon) exits on EOF after the Psiphon
+        # reap, and the Popen's __del__ closes the pipes on GC.
+        proc.stdout.close.assert_not_called()
 
     def test_kill_our_psiphon_scopes_by_parent_pid(self):
         # فقط سایفونِ aether خودمان (ppid=11812) کشته می‌شود؛

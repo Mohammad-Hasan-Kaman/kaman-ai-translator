@@ -284,6 +284,108 @@ def upstream_connections(pid, proxy_port):
     return tunneled, direct
 
 
+def _task_exists(task):
+    """True وقتی تسک زمان‌بندی‌شده با این نام هست (فقط win32)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        res = subprocess.run(
+            ["schtasks", "/query", "/tn", task],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=15, **_no_window_kwargs())
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _delete_task(task):
+    """تسک زمان‌بندی‌شده را حذف کن؛ برمی‌گرداند
+    (deleted, method): method یکی از "direct" / "powershell" /
+    "helper-task" / "elevated-helper" / None است.
+
+    3.4.17: حذف مستقیم با schtasks از سشن ۱ با «Access denied»
+    شکست خورد و تسک 9router-tunnel (تریگر 23:59) ماند — تسکی که
+    sidecar را دوباره زنده می‌کرد. پس چهار روش به ترتیب امتحان
+    می‌شود و نتیجهٔ هر کدام بررسی می‌شود (قبلاً خروجی schtasks
+    دور انداخته می‌شد و شکستش دیده نمی‌شد):
+    ۱) schtasks /delete مستقیم؛
+    ۲) Unregister-ScheduledTask از راه PowerShell (همان API کام،
+    مسیر دیگر)؛
+    ۳) تسک یک‌بارمصرفِ تعاملی که حذف را با توکنِ تعاملیِ تازهٔ
+    خودِ زمان‌بند اجرا می‌کند — همان نوع توکنی که تسک با آن ثبت
+    شده بود (InteractiveToken)؛ تسک کمکی بعدش پاک می‌شود.
+    ۴) 3.4.18 (پروب زنده 2026-12-11): روش ۳ هم «Access denied»
+    خورد — حتی تسک کمکیِ تعاملی هم نمی‌تواند این تسک را حذف کند؛
+    فقط توکنِ elevated جواب می‌دهد (تست deltest3418b با
+    /rl HIGHEST حذف کرد، DEL-EXIT 0). پس تسک کمکیِ چهارم با
+    «بالاترین سطح دسترسی» (/rl HIGHEST) ساخته می‌شود؛ ثبتِ آن
+    از برنامهٔ غیر-elevated هم بدون پرسش UAC انجام می‌شود
+    (زمان‌بند خودش elevated اجرا می‌کند) و بعدش پاک می‌شود.
+    """
+    if sys.platform != "win32":
+        return False, None
+    if not _task_exists(task):
+        return True, "absent"
+    try:
+        res = subprocess.run(
+            ["schtasks", "/delete", "/tn", task, "/f"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=20, **_no_window_kwargs())
+        if res.returncode == 0 and not _task_exists(task):
+            return True, "direct"
+    except Exception:
+        pass
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Unregister-ScheduledTask -TaskName " + task +
+             " -Confirm:$false -ErrorAction Stop"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=20, **_no_window_kwargs())
+        if res.returncode == 0 and not _task_exists(task):
+            return True, "powershell"
+    except Exception:
+        pass
+    helper = "kaman-del-sidecar"
+    for elevated, method in ((False, "helper-task"),
+                             (True, "elevated-helper")):
+        try:
+            now = time.localtime(time.time() + 60)
+            start = time.strftime("%H:%M", now)
+            create = ["schtasks", "/create", "/tn", helper,
+                      "/tr", f"schtasks /delete /tn {task} /f",
+                      "/sc", "once", "/st", start, "/it"]
+            if elevated:
+                create += ["/rl", "HIGHEST"]
+            create += ["/f"]
+            subprocess.run(
+                create, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=20,
+                **_no_window_kwargs())
+            subprocess.run(
+                ["schtasks", "/run", "/tn", helper],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=20, **_no_window_kwargs())
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if not _task_exists(task):
+                    break
+                time.sleep(1.0)
+            deleted = not _task_exists(task)
+            try:
+                subprocess.run(
+                    ["schtasks", "/delete", "/tn", helper, "/f"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=20, **_no_window_kwargs())
+            except Exception:
+                pass
+            if deleted:
+                return True, method
+        except Exception:
+            pass
+    return False, None
+
+
 def sidecar_aether_pid():
     """PID اتر sidecar قبلی (شنوندهٔ 1854)؛ ۰ وقتی نیست یا مال ما
     نیست. فقط وقتی مالک پورت aether.exe باشد برمی‌گردد."""
@@ -295,22 +397,42 @@ def sidecar_aether_pid():
     return pid
 
 
+def _sidecar_launcher_paths():
+    """مسیر لانچرهای sidecar (عصر sidecar) که تسک 9router-tunnel
+    به آن‌ها اشاره می‌کند."""
+    home = os.path.expanduser("~")
+    return [os.path.join(home, "9router-with-tunnel.cmd"),
+            os.path.join(home, "9router-tunnel-aether.cmd")]
+
+
 def migrate_sidecar():
     """sidecar قبلی را جمع کن: 9Router متوقف، تسک 9router-tunnel
-    حذف، اتر sidecar (با درختش) کشته. برمی‌گرداند dict با migrated.
-    وقتی sidecar نیست، هیچ کاری نمی‌کند."""
+    حذف، اتر sidecar (با درختش) کشته. برمی‌گرداند dict با migrated
+    و task_deleted/task_delete_method/task_neutralized.
+
+    3.4.18: تسک حتی وقتی اتر sidecar همین حالا زنده نیست هم حذف
+    می‌شود — تسکِ مانده با تریگر 23:59 سایدکار را دوباره زنده
+    می‌کرد. حذف تسک دیگر بی‌صدا رها نمی‌شود: چهار روش امتحان و
+    نتیجه گزارش می‌شود (3.4.17: حذف مستقیم Access denied خورد و
+    تسک ماند).
+    3.4.18 (پروب زنده 2026-12-11): هیچ‌کدام از چهار روش از سشن ۱
+    (توکنِ فیلترشده) جواب نمی‌دهد — حتی ساخت تسک کمکیِ elevated
+    هم «Access denied» می‌خورد (ثبتِ /rl HIGHEST فقط از توکنِ
+    elevated ممکن است، مثل SSH)؛ disable هم denied است. پس اگر
+    تسک ماند، لانچرهای sidecar را خنثی می‌کنیم: فایل‌های
+    9router-with-tunnel.cmd و 9router-tunnel-aether.cmd به
+    ‎.disabled تغییر نام می‌دهند (پاک نمی‌شوند — قابل برگرداندن‌اند)
+    تا تسک در 23:59 چیزی برای اجرا نداشته باشد و sidecar برنگردد.
+    حذفِ خودِ تسک فقط با توکنِ elevated (دستیِ کاربر یا اجرای
+    برنامه به‌عنوان administrator) ممکن است.
+    """
     pid = sidecar_aether_pid()
-    if not pid:
+    task_existed = _task_exists(SIDECAR_TASK)
+    if not pid and not task_existed:
         return {"ok": True, "migrated": False}
     stop_router()
-    if sys.platform == "win32":
-        try:
-            subprocess.run(
-                ["schtasks", "/delete", "/tn", SIDECAR_TASK, "/f"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=20, **_no_window_kwargs())
-        except Exception:
-            pass
+    task_deleted, method = _delete_task(SIDECAR_TASK)
+    if pid and sys.platform == "win32":
         try:
             subprocess.run(
                 ["taskkill", "/F", "/PID", str(pid), "/T"],
@@ -324,8 +446,27 @@ def migrate_sidecar():
             break
         time.sleep(0.5)
     freed = not any(_port_listening(p) for p in SIDECAR_PORTS)
-    return {"ok": freed, "migrated": True, "sidecar_pid": pid,
-            "ports_free": freed}
+    # خنثی‌سازی: اگر تسک ماند، لانچرهایش را تغییر نام بده تا در
+    # 23:59 چیزی برای اجرا نداشته باشد.
+    neutralized_files = []
+    if not task_deleted:
+        for path in _sidecar_launcher_paths():
+            if os.path.isfile(path):
+                try:
+                    os.replace(path, path + ".disabled")
+                    neutralized_files.append(path)
+                except OSError:
+                    pass
+    action_missing = not any(
+        os.path.isfile(p) for p in _sidecar_launcher_paths())
+    task_neutralized = bool(neutralized_files) or action_missing
+    ok = bool(freed and (task_deleted or task_neutralized))
+    return {"ok": ok, "migrated": True,
+            "sidecar_pid": pid, "task_existed": task_existed,
+            "task_deleted": task_deleted,
+            "task_delete_method": method, "ports_free": freed,
+            "task_neutralized": task_neutralized,
+            "neutralized_files": neutralized_files}
 
 
 def sync_router(desired_proxy, current_proxy=None, force_start=False,

@@ -317,10 +317,16 @@ def _status_from_response(status, body):
     return 100 <= status < 600
 
 
-def _http_get(url, timeout_s, proxy=None, no_proxy=False):
+def _http_get_raw(url, timeout_s, proxy=None, no_proxy=False):
     """GET ساده؛ برمی‌گرداند (status, body) یا None در صورت نرسیدن.
     no_proxy یعنی پروکسی سیستمی (که VPN سیستم ممکن است گذاشته باشد)
-    کاملاً نادیده گرفته شود."""
+    کاملاً نادیده گرفته شود.
+
+    توجه: این نسخهٔ خام است — سوکتِ گیرکرده می‌تواند فراخوانی را
+    بیش از timeout_s نگه دارد (پروب زندهٔ 3.4.18: timeout سوکتِ
+    urllib جلوی سیاه‌چالهٔ سایفونِ یتیم را نمی‌گیرد). همیشه از
+    _http_get (نسخهٔ محدودشده) استفاده کن.
+    """
     handlers = []
     if proxy:
         handlers.append(
@@ -343,6 +349,45 @@ def _http_get(url, timeout_s, proxy=None, no_proxy=False):
         return exc.code, body
     except Exception:
         return None
+
+
+def _http_get(url, timeout_s, proxy=None, no_proxy=False):
+    """GET ساده با سقفِ سختِ زمانی که سوکت هم نمی‌تواند از آن رد شود.
+
+    3.4.18 (مورد ۲، پروب زنده): فرزندِ یتیمِ سایفون بعد از مرگ
+    aether زنده می‌ماند و روی درگاهِ پروکسی گوش می‌دهد ولی هرگز
+    جواب نمی‌دهد — سیاه‌چاله‌ای که timeout سوکتِ urllib جلویش را
+    نمی‌گیرد و تردِ مانیتور را دقیقه‌ها در verify_proxy گیر
+    می‌اندازد (بیلد ۵: تیکِ 00:56:31 پنج‌ونیم دقیقه گیر کرد؛ بیلد ۶:
+    با وجودِ محدود کردنِ verify، تیکِ 02:04:33 دوباره گیر کرد —
+    چون detect_ip هم از همین فراخوانیِ خام استفاده می‌کرد). این
+    تابع فراخوانیِ خام را در تردِ دیمن می‌دود و حداکثر timeout+۲
+    ثانیه منتظر می‌ماند؛ اگر تردِ سوکت گیر کرد، همان‌جا None
+    برمی‌گردد و تردِ گیرکرده با بسته‌شدن برنامه می‌میرد. همهٔ
+    فراخوان‌های HTTP مدیر تونل از همین‌جا می‌گذرند.
+    """
+    box = {}
+
+    def _run():
+        try:
+            box["r"] = _http_get_raw(url, timeout_s, proxy=proxy,
+                                     no_proxy=no_proxy)
+        except BaseException as exc:  # noqa: BLE001
+            box["e"] = exc
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout=timeout_s + 2)
+    if th.is_alive():
+        return None
+    if "e" in box:
+        return None
+    return box.get("r")
+
+
+def _http_get_bounded(url, timeout_s, proxy=None, no_proxy=False):
+    """نامِ مستعارِ _http_get (برای سازگاری) — همان سقفِ سخت."""
+    return _http_get(url, timeout_s, proxy=proxy, no_proxy=no_proxy)
 
 
 def _parse_trace(text):
@@ -397,6 +442,7 @@ class TunnelManager:
         self.recipe_key = None
         self.last_check = None
         self.last_error = None
+        self.last_status = None
         self._forced = False
         self._rejecting = False
         self._ip_cache = None
@@ -498,6 +544,13 @@ class TunnelManager:
                 pass
 
     def _emit(self, extra=None):
+        # 3.4.18: هر انتشار، «آخرین بررسی» را همان‌جا می‌زند — پیش از
+        # این فقط مسیرهای ensure/teardown زمان می‌زدند و تیک دوره‌ای
+        # که همان وضعیت را دوباره emit می‌کرد، زمانِ کهنه را نشان
+        # می‌داد (3.4.17: «آخرین بررسی» ~۱۳ دقیقه یخ زد).
+        # وضعیتِ آخر هم ذخیره می‌شود تا نگهبان ترجمه (و پروب‌ها)
+        # بدون سیگنال، مرگ تونل را ببینند.
+        self.last_check = time.strftime("%H:%M:%S")
         status = {
             "state": (
                 "tunnel" if self.using_tunnel
@@ -516,6 +569,7 @@ class TunnelManager:
         }
         if extra:
             status.update(extra)
+        self.last_status = dict(status)
         if self.on_status:
             try:
                 self.on_status(status)
@@ -703,7 +757,8 @@ class TunnelManager:
                     pass
             for url in targets:
                 remain = max(1, int(deadline - time.time()))
-                got = _http_get(url, min(8, remain), proxy=proxy_url)
+                got = _http_get_bounded(url, min(8, remain),
+                                        proxy=proxy_url)
                 if not got:
                     continue
                 self._last_verify_any_response = True
@@ -867,11 +922,24 @@ class TunnelManager:
 
     def _kill_proc(self, wait_s=3, reap_psiphon=False):
         """فرزند aether خودمان را بکش و — برخلاف نسخهٔ قدیمی که فقط
-        taskkill را شلیک می‌کرد — منتظر مرگ واقعی‌اش بمان (proc.wait)
-        و لولهٔ stdout را ببند تا ترد drain هم تمام شود. reap_psiphon
-        یعنی بعدش فرزند سایفونِ همان aether را هم جدا بکش (فقط در
-        خاموش شدن / teardown؛ وسط نردبان، پاک‌سازی یتیم‌ها پیش از
-        تلاش سایفون همان کار را می‌کند)."""
+        taskkill را شلیک می‌کرد — منتظر مرگ واقعی‌اش بمان
+        (proc.wait). reap_psiphon یعنی فرزند سایفونِ همان aether را
+        هم جدا بکش (فقط در خاموش شدن / teardown و شاخهٔ پروکسیِ
+        مرده؛ وسط نردبان، پاک‌سازی یتیم‌ها پیش از تلاش سایفون همان
+        کار را می‌کند).
+
+        3.4.18 (مورد ۲، پروب زنده — علتِ ریشه‌ایِ گیر کردنِ تردِ
+        مانیتور): فرزندِ سایفون لولهٔ stdout اتر را به ارث می‌برد؛
+        اگر بعد از مرگ aether زنده بماند، تردِ drain در ()readline
+        گیر می‌کند و قفلِ BufferedReader را نگه می‌دارد، و
+        proc.stdout.close() همان‌جا deadlock می‌شود (تردِ تیکِ
+        02:28:18 در بیلد ۷ دقیقه‌ها گیر کرد؛ کشتنِ دستیِ سایفون
+        همان‌جا ترد را آزاد کرد و تونل بازسازی شد). پس سایفون
+        اول کشته می‌شود تا لوله EOF بگیرد و تردِ drain تمام شود،
+        و stdout دیگر صریح بسته نمی‌شود — تردِ drain (دیمن) با
+        EOF تمام می‌شود و __del__ پروسس لوله‌ها را موقع GC
+        می‌بندد.
+        """
         proc = self.proc
         if proc is None:
             return
@@ -879,6 +947,11 @@ class TunnelManager:
         pid = getattr(proc, "pid", 0)
         if pid:
             self._last_aether_pid = pid
+        if reap_psiphon:
+            try:
+                self._kill_our_psiphon(pid)
+            except Exception:
+                pass
         try:
             if proc.poll() is None:
                 if sys.platform == "win32":
@@ -913,17 +986,6 @@ class TunnelManager:
                         pass
         except Exception:
             pass
-        finally:
-            try:
-                if proc.stdout is not None:
-                    proc.stdout.close()
-            except Exception:
-                pass
-        if reap_psiphon:
-            try:
-                self._kill_our_psiphon(pid)
-            except Exception:
-                pass
 
     def _kill_our_psiphon(self, aether_pid):
         """فرزندهای psiphon-tunnel-core اسپاون‌شده توسط aether
@@ -1627,6 +1689,9 @@ class TunnelManager:
         if tunnel_cfg is not None:
             self._settings = normalize_tunnel(tunnel_cfg)
         if not self._lock.acquire(blocking=False):
+            # 3.4.18 (مورد ۲): پیش از این بی‌صدا برمی‌گشت و تیک
+            # هیچ انتشاری نمی‌داد — مانیتورِ گیرکرده نامرئی بود.
+            self._log("refresh: tunnel lock busy, skipping tick")
             return None
         try:
             return self._refresh_locked(provider=provider,
@@ -1689,16 +1754,40 @@ class TunnelManager:
                 return self._emit({"state": "error"})
             return self.ensure(mode=mode, provider=route_provider,
                                base_url=route_base_url)
+        # 3.4.18: تونلِ بالا در هر تیک زنده‌سنجی می‌شود — نه فقط وقتی
+        # IP سیستم عوض شده باشد. پیش از این، تیک فقط IP سیستم را
+        # می‌سنجید و وقتی عوض نشده بود همان وضعیتِ کهنه را دوباره
+        # emit می‌کرد؛ پروکسیِ مرده (پروسس مرده یا مسیر دادهٔ
+        # سیاه‌چاله) تا ~۱۳ دقیقه «اتصال امن» می‌ماند و ترجمهٔ در
+        # حال اجرا ۹٫۵+ دقیقه بی‌خطا آویزان می‌ماند (3.4.17).
+        # پروکسیِ مرده همان‌جا خطا می‌شود (pill «اتصال امن نشد» +
+        # دکمهٔ «تلاش دوباره») و بعد یک بار بازسازی می‌شود: موفق →
+        # pill برمی‌گردد؛ ناموفق → خطا می‌ماند و مکث ۱۲۰ ثانیه‌ای
+        # جلوی حلقهٔ بازسازی را می‌گیرد. برگشت بی‌صدا به مستقیم
+        # هرگز اتفاق نمی‌افتد.
         if changed:
-            ok = (self.http_port and self.verify_proxy(
+            alive = bool(self.http_port and self.verify_proxy(
                 self.http_proxy_url(), 12,
                 ["https://www.google.com/generate_204",
                  "https://cloudflare.com/cdn-cgi/trace"]))
-            if not ok:
-                self._kill_proc()
-                self.using_tunnel = False
-                return self.ensure(mode=mode, provider=route_provider,
-                                   base_url=route_base_url)
+        else:
+            alive = bool(self.http_port and self.verify_proxy(
+                self.http_proxy_url(), 12,
+                ["https://www.google.com/generate_204"]))
+        if not alive:
+            # 3.4.18 (مورد ۲، پروب زنده): فرزندِ یتیمِ سایفون را
+            # هم بکش — بعد از مرگ aether زنده می‌ماند و روی درگاهِ
+            # پروکسی گوش می‌دهد ولی جواب نمی‌دهد؛ verifyِ بعدی به
+            # سیاه‌چاله‌اش گیر می‌کند و تردِ مانیتور را دقیقه‌ها
+            # نگه می‌دارد (پروب: ۵٫۵ دقیقه، قفلِ مدیر هم قفل بود).
+            self._kill_proc(reap_psiphon=True)
+            self.using_tunnel = False
+            self.last_error = "tunnel-down"
+            self._last_failure_at = time.monotonic()
+            self._emit({"state": "error"})
+            return self.ensure(mode=mode, provider=route_provider,
+                               base_url=route_base_url)
+        if changed:
             self._fetch_exit_ip()
             self._emit()
         return self._emit()
