@@ -214,7 +214,7 @@ GOOL_GB_COLD_TIMEOUT_S = 300
 BASE_ATTEMPTS = [
     {"id": "masque-h2", "args": ["--masque", "--h2"],
      "label": "MASQUE · HTTP/2", "masque": True},
-    {"id": "masque-h3", "args": ["--masque"],
+    {"id": "masque-h3", "args": ["--masque", "--h3"],
      "label": "MASQUE · HTTP/3", "masque": True},
     {"id": "wg", "args": ["--wg"], "label": "WireGuard"},
     {"id": "gool", "args": ["--gool"],
@@ -1468,6 +1468,7 @@ class TunnelManager:
             if psiphon_http:
                 args += ["--psiphon-http", f"127.0.0.1:{psiphon_http}"]
         args += [
+            "-4",
             "--noize", "firewall",
             "--scan", "balanced",
             "--quick-reconnect",
@@ -1483,7 +1484,8 @@ class TunnelManager:
     def _spawn_attempt(self, attempt, sni=None):
         os.makedirs(self.data_dir(), exist_ok=True)
         args = self.build_args(attempt, sni)
-        kwargs = {"cwd": self.data_dir(), "stdout": subprocess.PIPE,
+        kwargs = {"cwd": self.data_dir(), "stdin": subprocess.DEVNULL,
+                  "stdout": subprocess.PIPE,
                   "stderr": subprocess.STDOUT,
                   "env": self._aether_env()}
         if sys.platform == "win32":

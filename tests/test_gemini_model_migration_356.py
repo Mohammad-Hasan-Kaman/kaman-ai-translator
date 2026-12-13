@@ -34,7 +34,7 @@ def _stored(model):
 
 class GeminiModelMigration356TestCase(unittest.TestCase):
     def test_version_is_356(self):
-        self.assertEqual(core.APP_VERSION, "3.5.8")
+        self.assertEqual(core.APP_VERSION, "3.5.9")
 
     def test_every_legacy_model_migrates_profile_and_flat(self):
         for legacy in LEGACY:

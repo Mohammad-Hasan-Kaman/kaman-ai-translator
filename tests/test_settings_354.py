@@ -39,7 +39,7 @@ class Settings354TestCase(unittest.TestCase):
         self.app.setStyleSheet(ui.DARK_STYLESHEET)
 
     def test_version_is_354(self):
-        self.assertEqual(core.APP_VERSION, "3.5.8")
+        self.assertEqual(core.APP_VERSION, "3.5.9")
 
     def test_dialog_paints_before_show_no_post_show_resize(self):
         win = ui.ModernTranslatorApp()
