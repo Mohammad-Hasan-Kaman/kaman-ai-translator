@@ -889,6 +889,27 @@ def num(value):
     return fa_number(value) if _UI_LANG == "fa" else str(value)
 
 
+class _ArrowCursorFilter(QObject):
+    """3.5.13: keep the arrow cursor on read-only text panels.
+
+    Qt's text control re-asserts the I-beam on hover/mouse-move over
+    selectable text on Windows, undoing the one-time setCursor from
+    3.5.12 after a while. Re-assert Arrow on every enter/move/hover
+    so it can never come back. Selection/copy are untouched.
+    """
+
+    _EVENTS = (QEvent.Type.Enter, QEvent.Type.MouseMove,
+               QEvent.Type.HoverMove, QEvent.Type.FocusIn)
+
+    def eventFilter(self, obj, event):
+        if event.type() in self._EVENTS:
+            try:
+                obj.setCursor(Qt.CursorShape.ArrowCursor)
+            except Exception:
+                pass
+        return False
+
+
 class _SpinAlignFilter(QObject):
     """فیلتر رویداد: تراز عدد اسپینر را بعد از نمایش/تعویض استایل دوباره اعمال می‌کند."""
 
@@ -4044,6 +4065,9 @@ class ModernTranslatorApp(QMainWindow):
         # (I-beam) پیش‌فرض Qt روی viewport آن می‌نشست و کاربر حس
         # می‌کرد نشانگر کل برنامه به حالت تایپ درآمده است.
         self.txt_source.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        self._cursor_filter = _ArrowCursorFilter(self)
+        self.txt_source.viewport().installEventFilter(self._cursor_filter)
+        self.txt_source.installEventFilter(self._cursor_filter)
         self.txt_source.setFont(QFont("Georgia", 11))
         self.txt_source.setVisible(False)
         self.txt_source.setPlaceholderText(S("source_placeholder"))
@@ -4060,6 +4084,8 @@ class ModernTranslatorApp(QMainWindow):
         # 3.5.12: مثل پنل مبدأ — خروجی فقط‌خواندنی است و نشانگرش
         # باید پیکان اصلی باشد، نه تایپ؛ انتخاب متن همچنان کار می‌کند.
         self.txt_output.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        self.txt_output.viewport().installEventFilter(self._cursor_filter)
+        self.txt_output.installEventFilter(self._cursor_filter)
         self.txt_output.setFont(QFont("Georgia", 12))
         self.txt_output.setText(S("output_placeholder"))
         translation_column.addWidget(self.lbl_output_title)

@@ -4,7 +4,8 @@ os.environ.setdefault("KAMAN_TEST_MODE", "1")
 os.environ.setdefault("APPDATA", tempfile.mkdtemp(prefix="kaman-cursor-test-"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QPoint, QEvent
+from PyQt6.QtGui import QMouseEvent
 import translator_app_v3 as ui
 
 _app = QApplication.instance() or QApplication([])
@@ -39,6 +40,20 @@ class TestCursor3512(unittest.TestCase):
         self.assertEqual(dlg.lbl_data_dir.cursor().shape(),
                          Qt.CursorShape.ArrowCursor)
         dlg.close()
+
+    def test_cursor_filter_reasserts_arrow_after_qt_reset(self):
+        # 3.5.13: Qt may reset the viewport to I-beam on hover; the
+        # filter must bring Arrow back on the next mouse move.
+        for panel in (self.win.txt_output, self.win.txt_source):
+            vp = panel.viewport()
+            vp.setCursor(Qt.CursorShape.IBeamCursor)
+            ev = QMouseEvent(QEvent.Type.MouseMove, QPoint(10, 10).toPointF(),
+                             QPoint(10, 10).toPointF(),
+                             Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                             Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(vp, ev)
+            _app.processEvents()
+            self.assertEqual(vp.cursor().shape(), Qt.CursorShape.ArrowCursor)
 
 
 if __name__ == "__main__":

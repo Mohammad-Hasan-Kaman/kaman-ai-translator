@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.5.13 (2026-12-13)
+
+- Arrow cursor on the read-only source/output panels is now re-asserted on every mouse enter/move/hover; Qt's text control could bring the I-beam back after a while on Windows (3.5.12 set it only once). Text selection and copy unchanged.
+
 ## 3.5.12 (2026-12-13)
 
 - نشانگر موس روی پنل‌های فقط‌خواندنی متن مبدأ و خروجی ترجمه دیگر
