@@ -17,6 +17,7 @@ kaman ai translator v3 — ترجمهٔ کتاب‌های PDF/EPUB با هوش �
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -496,6 +497,7 @@ STRINGS = {
         "get_key_browser_unknown": "مرورگر شما شناخته نشد. نشانی زیر را در تنظیمات شبکهٔ مرورگرتان وارد کنید.",
         "get_key_firefox": "فایرفاکس نشانی را خودش نمی‌گیرد. نشانی زیر را در تنظیمات شبکهٔ فایرفاکس وارد کنید: تنظیمات ← عمومی ← تنظیمات شبکه.",
         "get_key_opened": "صفحهٔ ساخت کلید در مرورگر باز شد؛ کلید را اینجا بچسبانید.",
+        "get_key_browser_stale": "پنجرهٔ قبلی صفحهٔ کلید هنوز باز است و اتصالش قدیمی است؛ آن پنجره را ببندید و دوباره روی دریافت کلید بزنید تا صفحه از اتصال امن تازه باز شود.",
         "get_key_bad_url": "نشانی صفحهٔ دریافت کلید درست نیست؛ نشانی باید با https شروع شود.",
         "get_key_launch_failed": "مرورگر باز نشد؛ دوباره تلاش کنید.",
         "key_page_url_label": "نشانی صفحهٔ دریافت کلید:",
@@ -774,6 +776,7 @@ STRINGS = {
         "get_key_browser_unknown": "Your browser was not recognised. Enter the address below in your browser’s network settings.",
         "get_key_firefox": "Firefox cannot take the address itself. Enter the address below in Firefox’s network settings: Settings → General → Network Settings.",
         "get_key_opened": "The key page opened in your browser; paste the key here.",
+        "get_key_browser_stale": "The previous key-page window is still open with an old connection; close that window and click Get key again so the page opens through the fresh secure connection.",
         "get_key_bad_url": "The key page address is not valid; it must start with https.",
         "get_key_launch_failed": "The browser did not open; try again.",
         "key_page_url_label": "Key page address:",
@@ -1207,7 +1210,20 @@ class _KeyPageTunnelWorker(QThread):
                         budget_s=budget,
                         on_attempt=lambda label, i, n: self.progress.emit(
                             i, n, label))
-                    result["proxy"] = manager.http_proxy_url()
+                    proxy = manager.http_proxy_url()
+                    # 3.5.11: خروجی مسدود (مثلاً IR) یعنی خطای
+                    # منطقه در صفحهٔ کلید؛ یک بار نردبان را مجبور
+                    # به صعود می‌کنیم و دوباره می‌سنجیم.
+                    if proxy and tunnel.key_page_exit_country(proxy) \
+                            in tunnel.BLOCKED_COUNTRIES:
+                        manager.ensure_forced(
+                            provider=kp_provider, base_url=kp_base,
+                            tunnel_cfg=tunnel_cfg)
+                        proxy = manager.http_proxy_url()
+                        if proxy and tunnel.key_page_exit_country(proxy) \
+                                in tunnel.BLOCKED_COUNTRIES:
+                            proxy = ""
+                    result["proxy"] = proxy
                 except Exception:
                     result["proxy"] = ""
 
@@ -1384,10 +1400,52 @@ def _chromium_launch_argv(exe, proxy_url, url, profile_dir):
         exe,
         "--no-first-run",
         "--no-default-browser-check",
+        # 3.5.11: QUIC روی UDP از پروکسی HTTP رد نمی‌شود و می‌تواند
+        # صفحهٔ کلید را با آی‌پی مستقیم به گوگل برساند (خطای منطقه).
+        "--disable-quic",
         f"--proxy-server={proxy_url}",
         f"--user-data-dir={profile_dir}",
         url,
     ]
+
+
+
+def _proxy_from_cmdline(cmdline):
+    """نشانی --proxy-server از خط فرمان مرورگر؛ None یعنی پروکسی ندارد."""
+    m = re.search(r"--proxy-server=(\S+)", cmdline or "")
+    return m.group(1).strip('"') if m else None
+
+
+def _running_key_browser_proxy(profile_dir):
+    """پروکسی مرورگرِ در حال اجرای پروفایل صفحهٔ کلید، یا None.
+
+    3.5.11: اگر پنجرهٔ قبلی صفحهٔ کلید با همان پروفایل باز مانده
+    باشد، اجرای تازهٔ کروم فقط تب تازه‌ای در همان پروسس باز می‌کند
+    و --proxy-server تازه را نادیده می‌گیرد؛ صفحه با اتصال قدیمی
+    (یا مستقیم) باز می‌شود و گوگل خطای منطقه می‌دهد. پس پیش از
+    اجرا، پروکسی پروسس موجود خوانده می‌شود. خطا یعنی None
+    (fail-open: باز کردن صفحه متوقف نمی‌شود)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        ps = (
+            "Get-CimInstance Win32_Process | Where-Object { "
+            "$_.CommandLine -match 'browser-profile' -and "
+            "$_.CommandLine -notmatch '--type=' } | "
+            "ForEach-Object { $_.CommandLine }"
+        )
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, text=True, timeout=25,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout or ""
+    except Exception:
+        return None
+    for line in out.splitlines():
+        if profile_dir.lower() in line.lower():
+            return _proxy_from_cmdline(line) or ""
+    return None
 
 
 def launch_key_page(provider, proxy_url, custom_url=""):
@@ -1421,8 +1479,11 @@ def launch_key_page(provider, proxy_url, custom_url=""):
     exe = info["exe"]
     if not exe:
         return False, "browser_unknown"
-    argv = _chromium_launch_argv(
-        exe, proxy_url, url, tunnel_browser_profile_dir())
+    profile_dir = tunnel_browser_profile_dir()
+    running_proxy = _running_key_browser_proxy(profile_dir)
+    if running_proxy is not None and running_proxy != (proxy_url or ""):
+        return False, "browser_stale"
+    argv = _chromium_launch_argv(exe, proxy_url, url, profile_dir)
     try:
         kwargs = {}
         if sys.platform == "win32":
@@ -2902,6 +2963,8 @@ class SettingsDialog(QDialog):
             self.lbl_status.setText(S("get_key_bad_url"))
         elif reason == "bad_proxy":
             self.lbl_status.setText(S("get_key_bad_proxy"))
+        elif reason == "browser_stale":
+            self.lbl_status.setText(S("get_key_browser_stale"))
         else:  # launch_failed
             self.lbl_status.setText(S("get_key_launch_failed"))
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.5.11 (2026-12-13)
+
+- Key page: the secure browser now disables QUIC (UDP bypassed the
+  HTTP proxy and could reach Google with the direct IP), detects a
+  still-open key-page window running with a stale connection and asks
+  to close it instead of silently reusing it, and verifies the tunnel
+  exit country before opening the page (blocked exit forces the route
+  ladder once, otherwise a clear message).
+
 ## 3.5.10 (2026-12-13)
 
 - «اتصال امن برقرار نشد» وقتی فایل‌های هویت اتصال امن مالکشان Administrators مانده و کاربر عادی حتی جابه‌جایشان هم نمی‌تواند بکند، دیگر نردبان را نمی‌کشد: همهٔ تلاش‌ها (gool و h3 و h2 و بقیه) به زیرپوشهٔ هویتیِ متعلق به کاربر در همان پوشهٔ aether می‌روند و اتر آنجا هویت تازه می‌سازد؛ انتخاب ثبت می‌شود تا اجرای بعدی همان هویت گرم را ادامه دهد و فایل‌های قفل‌شدهٔ اصلی دست نمی‌خورند.

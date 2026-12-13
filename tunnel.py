@@ -2457,6 +2457,20 @@ def ensure_tunnel_forced(cfg, manager=None):
     return ""
 
 
+def key_page_exit_country(proxy_url, timeout_s=8):
+    """کشور خروجی پروکسی صفحهٔ کلید (مثلاً GB) یا "" اگر معلوم نشد.
+
+    3.5.11: صفحهٔ کلید فقط وقتی باز می‌شود که خروجی تونل از کشور
+    مسدود نباشد؛ وگرنه گوگل/ارائه‌دهنده خطای منطقه می‌دهد."""
+    if not proxy_url:
+        return ""
+    got = _http_get("https://cloudflare.com/cdn-cgi/trace",
+                    timeout_s, proxy=proxy_url)
+    if not got:
+        return ""
+    return _parse_trace(got[1]).get("country") or ""
+
+
 def key_page_proxy(cfg, manager=None):
     """نشانی اتصال برای صفحهٔ دریافت کلید: (proxy_url, via).
 
