@@ -564,6 +564,10 @@ STRINGS = {
         "testing": "در حال تست اتصال…",
         "test_btn": "تست اتصال",
         "save_btn": "ذخیره",
+        "reset_settings_btn": "بازنشانی به تنظیمات پیش‌فرض",
+        "reset_settings_title": "بازنشانی تنظیمات",
+        "reset_settings_confirm": "همهٔ تنظیمات به حالت پیش‌فرض برگردد؟\n\nکلیدهای API، آدرس‌های سرور و پروفایل موتورها حفظ می‌شوند. تم و زبان هم به پیش‌فرض برمی‌گردند و مدل Gemini روی gemini-4-hydrogen می‌نشیند.",
+        "reset_settings_done": "تنظیمات به پیش‌فرض برگشت؛ کلیدها و آدرس‌های سرور حفظ شدند.",
         "batch_title": "ترجمهٔ خودکار کل کتاب",
         "range_section": "۱. محدودهٔ ترجمه",
         "all_pages": "کل کتاب ({n} صفحه) — فقط صفحات ترجمه‌نشده ترجمه می‌شوند ({m} صفحه)",
@@ -837,6 +841,10 @@ STRINGS = {
         "testing": "Testing connection…",
         "test_btn": "Test connection",
         "save_btn": "Save",
+        "reset_settings_btn": "Reset to default settings",
+        "reset_settings_title": "Reset settings",
+        "reset_settings_confirm": "Reset every setting to its default?\n\nAPI keys, server addresses and engine profiles are kept. Theme and language also return to their defaults, and the Gemini model is set to gemini-4-hydrogen.",
+        "reset_settings_done": "Settings were reset to defaults; keys and server addresses were kept.",
         "batch_title": "Whole-book auto translation",
         "range_section": "1. Translation range",
         "all_pages": "Whole book ({n} pages) — only untranslated pages will be translated ({m} left)",
@@ -2374,11 +2382,18 @@ class SettingsDialog(QDialog):
         btn_row = QHBoxLayout()
         self.btn_test = QPushButton(S("test_btn"))
         self.btn_test.clicked.connect(self.test_connection)
+        # 3.5.7: بازنشانی به تنظیمات پیش‌فرض، هم‌تراز با کمند؛ در
+        # ردیف ثابت پایین تا همیشه پیدا باشد، نه داخل گروه جمع‌شده.
+        self.btn_reset_settings = QPushButton(S("reset_settings_btn"))
+        self.btn_reset_settings.setObjectName("btnResetSettings")
+        self.btn_reset_settings.setAccessibleName("reset-settings")
+        self.btn_reset_settings.clicked.connect(self._on_reset_settings)
         btn_save = QPushButton(S("save_btn"))
         btn_save.clicked.connect(self.save)
         btn_cancel = QPushButton(S("cancel_plain"))
         btn_cancel.clicked.connect(self.reject)
         btn_row.addWidget(self.btn_test)
+        btn_row.addWidget(self.btn_reset_settings)
         btn_row.addStretch()
         btn_row.addWidget(btn_cancel)
         btn_row.addWidget(btn_save)
@@ -3080,6 +3095,27 @@ class SettingsDialog(QDialog):
         # را از راه save_config تکرار می‌کند.)
         core._sync_active_profile(cfg)
         return cfg
+
+    def _on_reset_settings(self):
+        """3.5.7: بازنشانی همهٔ تنظیمات به پیش‌فرض با تأیید روشن؛
+        کلیدها، آدرس‌های سرور و پروفایل موتورها حفظ می‌شوند.
+        نتیجه همان لحظه روی دیسک ثبت و در همین پنجره نشان داده
+        می‌شود؛ بستن و باز کردن لازم نیست."""
+        answer = QMessageBox.question(
+            self, S("reset_settings_title"), S("reset_settings_confirm"),
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        # از مقادیر فعلی فرم می‌خوانیم تا کلید/آدرس تازه تایپ‌شده و
+        # ذخیره‌نشده هم با ریست از دست نرود.
+        fresh = core.reset_settings(self._collect())
+        self.cfg = fresh
+        save_config(fresh)
+        self.saved.emit(dict(fresh))
+        self.refresh_from_config(fresh, job=self.job)
+        self.lbl_status.setText(S("reset_settings_done"))
 
     def test_connection(self):
         cfg = self._collect()

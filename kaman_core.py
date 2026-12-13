@@ -8,6 +8,7 @@ kaman_core — هستهٔ منطقی kaman ai translator نسخهٔ ۳ (بدون
 ذخیرهٔ وضعیت کار (Job) و خروجی کامل کتاب (Markdown/HTML).
 """
 
+import copy
 import os
 import sys
 import json
@@ -31,7 +32,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.6"
+APP_VERSION = "3.5.7"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -703,6 +704,51 @@ def save_config(cfg):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(disk, fh, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
+
+
+def reset_settings(cfg):
+    """3.5.7: همهٔ تنظیمات به پیش‌فرض برمی‌گردند، ولی کلیدهای API،
+    آدرس‌های سرور (base URL)، نشانی صفحهٔ کلید، پروکسی Gemini و
+    حالت آدرس Anthropic هر موتور حفظ می‌شوند تا ریست، دسترسی کاربر
+    را از بین نبرد. مدل هر موتور به پیش‌فرض خودش برمی‌گردد؛ مدل
+    Gemini بعد از ریست gemini-4-hydrogen است. تم و زبان هم مثل
+    کمند به پیش‌فرض برمی‌گردند."""
+    old = cfg if isinstance(cfg, dict) else {}
+    old_profiles = old.get("profiles")
+    if not isinstance(old_profiles, dict):
+        old_profiles = {}
+    fresh = {k: copy.deepcopy(v) for k, v in CONFIG_DEFAULTS.items()}
+    profiles = default_profiles()
+    preserved = ("api_key", "base_url", "key_url", "proxy", "base_mode")
+    for name, slot in profiles.items():
+        stored = old_profiles.get(name)
+        if isinstance(stored, dict):
+            for key in preserved:
+                if key in stored:
+                    slot[key] = stored[key]
+    # قالب قدیمی/بدون پروفایل: مقادیر تخت موتور فعال حفظ می‌شوند.
+    active = old.get("provider", "gemini")
+    if active in profiles and not isinstance(old_profiles.get(active), dict):
+        slot = profiles[active]
+        slot["api_key"] = old.get("api_key", "")
+        slot["base_url"] = old.get("base_url", "")
+        slot["key_url"] = old.get("key_url", "")
+        if active == "gemini":
+            slot["proxy"] = old.get("gemini_proxy", "")
+        if active == "anthropic":
+            slot["base_mode"] = old.get("anthropic_base_mode", "default")
+    profiles["gemini"]["model"] = GEMINI_DEFAULT_MODEL
+    fresh["profiles"] = profiles
+    fresh["provider"] = "gemini"
+    fresh["api_key"] = profiles["gemini"].get("api_key", "")
+    fresh["base_url"] = profiles["gemini"].get("base_url", "")
+    fresh["model"] = GEMINI_DEFAULT_MODEL
+    fresh["key_url"] = profiles["gemini"].get("key_url", "")
+    fresh["gemini_proxy"] = profiles["gemini"].get("proxy", "")
+    fresh["anthropic_base_mode"] = profiles["anthropic"].get(
+        "base_mode", "default")
+    _sync_active_profile(fresh)
+    return fresh
 
 
 def validate_config(cfg):
