@@ -104,7 +104,7 @@ class Settings353TestCase(unittest.TestCase):
         self.app.processEvents()
 
     def test_version_is_353(self):
-        self.assertEqual(core.APP_VERSION, "3.5.5")
+        self.assertEqual(core.APP_VERSION, "3.5.6")
 
 
 if __name__ == "__main__":

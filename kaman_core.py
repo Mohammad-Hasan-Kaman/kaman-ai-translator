@@ -31,7 +31,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.5"
+APP_VERSION = "3.5.6"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -40,6 +40,26 @@ APP_VERSION = "3.5.5"
 ANTHROPIC_API_BASE_URL = "https://api.anthropic.com"
 ANTHROPIC_API_VERSION = "2023-06-01"
 ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-5-5"
+GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen"
+# مدل‌های قدیمی‌ای که برنامه قبلاً پیش‌فرض یا پیشنهادش بوده‌اند؛
+# پروفایل Gemini روی هرکدام مانده باشد هنگام بالا آمدن نسخهٔ جدید
+# به پیش‌فرض فعلی ارتقا پیدا می‌کند. مدل سفارشی ناشناخته‌ای که کاربر
+# عمداً وارد کرده دست نمی‌خورد.
+LEGACY_GEMINI_MODELS = frozenset({
+    "",
+    "gemini-2.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+})
+
+
+def _is_legacy_gemini_model(model):
+    if model is None:
+        return True
+    name = str(model).strip().lower()
+    if name.startswith("models/"):
+        name = name[len("models/"):]
+    return name in LEGACY_GEMINI_MODELS
 ANTHROPIC_DEFAULT_MAX_TOKENS = 8192
 ANTHROPIC_PRICES_AS_OF = "2026-12-02"
 ANTHROPIC_PRICES_PER_MTOK = {
@@ -553,15 +573,16 @@ def _ensure_profiles(cfg, stored_profiles=None):
         )
     if cfg.get("provider", "gemini") == "anthropic":
         cfg["anthropic_base_mode"] = anthropic["base_mode"]
-    # 3.4.19: پیش‌فرض جمینای gemini-4-hydrogen شد؛ فقط پروفایل‌هایی که
-    # روی پیش‌فرضِ قبلی مانده‌اند جابه‌جا می‌شوند — انتخاب دستی کاربر
-    # (مثل gemini-3.6-flash) دست‌نخورده می‌ماند.
-    if gemini.get("model") in (None, "", "gemini-2.5-flash", "gemini-3.8-flash"):
-        gemini["model"] = "gemini-4-hydrogen"
-    if cfg.get("provider", "gemini") == "gemini" and cfg.get("model") in (
-        None, "", "gemini-2.5-flash", "gemini-3.8-flash"
+    # 3.5.6: پروفایل Gemini روی هر مدل قدیمی شناخته‌شده (از جمله
+    # gemini-3.6-flash که کاربر دستی انتخاب کرده باشد) هنگام بالا
+    # آمدن به پیش‌فرض فعلی ارتقا پیدا می‌کند تا نصب نسخهٔ جدید روی
+    # مدل قدیمی نماند. مدل سفارشی ناشناخته دست نمی‌خورد.
+    if _is_legacy_gemini_model(gemini.get("model")):
+        gemini["model"] = GEMINI_DEFAULT_MODEL
+    if cfg.get("provider", "gemini") == "gemini" and _is_legacy_gemini_model(
+        cfg.get("model")
     ):
-        cfg["model"] = "gemini-4-hydrogen"
+        cfg["model"] = GEMINI_DEFAULT_MODEL
     cfg["profiles"] = profiles
     if cfg.get("provider", "gemini") == "gemini":
         cfg["gemini_proxy"] = profiles["gemini"].get("proxy", "")
@@ -629,10 +650,31 @@ def load_config():
                     slot["proxy"] = _safe_decrypt(slot.get("proxy", ""))
                 decrypted[name] = slot
         stored_profiles = decrypted
+    stored_gemini_model = None
+    if isinstance(stored_profiles, dict) and isinstance(
+        stored_profiles.get("gemini"), dict
+    ):
+        stored_gemini_model = stored_profiles["gemini"].get("model")
+    flat_model_before = cfg.get("model")
     _ensure_profiles(cfg, stored_profiles)
+    # مهاجرت مدل Gemini همین حالا روی دیسک هم ثبت می‌شود تا کاربری که
+    # نسخهٔ جدید را روی نصب قبلی گذاشته روی مدل قدیمی نماند.
+    gemini_model_migrated = (
+        _is_legacy_gemini_model(stored_gemini_model)
+        and stored_gemini_model not in (None, "")
+    ) or (
+        cfg.get("provider", "gemini") == "gemini"
+        and _is_legacy_gemini_model(flat_model_before)
+        and flat_model_before not in (None, "")
+        and cfg.get("model") == GEMINI_DEFAULT_MODEL
+    )
 
     # مهاجرت: کلید قدیمیِ رمزنگاری‌نشده را همین حالا رمزنگاری و ذخیره می‌کنیم
-    if (raw_key and not is_encrypted(raw_key)) or migrated_gemini_endpoint:
+    if (
+        (raw_key and not is_encrypted(raw_key))
+        or migrated_gemini_endpoint
+        or gemini_model_migrated
+    ):
         if raw_key and not is_encrypted(raw_key):
             cfg["api_key"] = raw_key
         else:
