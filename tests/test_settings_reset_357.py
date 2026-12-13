@@ -73,7 +73,7 @@ class Reset357TestCase(unittest.TestCase):
         core.save_config(_changed_cfg())
 
     def test_version_is_357(self):
-        self.assertEqual(core.APP_VERSION, "3.5.7")
+        self.assertEqual(core.APP_VERSION, "3.5.8")
 
     def test_core_reset_preserves_credentials(self):
         fresh = core.reset_settings(_changed_cfg())

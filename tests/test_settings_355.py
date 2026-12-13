@@ -64,7 +64,7 @@ class Settings355TestCase(unittest.TestCase):
         return seen["dlg"], seen["visible"], elapsed
 
     def test_version_is_355(self):
-        self.assertEqual(core.APP_VERSION, "3.5.7")
+        self.assertEqual(core.APP_VERSION, "3.5.8")
 
     def test_prebuilt_instance_reused_and_state_refreshed(self):
         win = self._window()

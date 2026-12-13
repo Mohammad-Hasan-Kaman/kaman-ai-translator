@@ -32,7 +32,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.7"
+APP_VERSION = "3.5.8"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -1955,6 +1955,17 @@ class BaseEngine:
             return False, msg("test_fail", detail=str(exc))
 
 
+def _is_connection_refused(exc):
+    """True وقتی مقصد اتصال را صریح رد کرده است (سرور محلی بالا
+    نیست): خطای قطعی است و تلاش مجدد همان نتیجه را با تأخیر
+    برمی‌گرداند — تست اتصال به 9Router خاموش ۴۶ ثانیه طول می‌کشید
+    (۴ تلاش × اتصال ردشده + backoff). 3.5.8: همان‌جا خطای روشن."""
+    reason = getattr(exc, "reason", exc)
+    return (isinstance(reason, ConnectionRefusedError)
+            or getattr(reason, "errno", None) in (111, 10061)
+            or getattr(reason, "winerror", None) == 10061)
+
+
 def _is_loopback_url(url):
     """True وقتی نشانی، لوکال است (localhost / 127.0.0.1 / ::1)."""
     host = (urllib.parse.urlparse(url or "").hostname or "").lower()
@@ -2268,6 +2279,11 @@ class OpenAICompatEngine(BaseEngine):
                 ) from exc
             except urllib.error.URLError as exc:
                 last_error = exc
+                if _is_connection_refused(exc):
+                    raise TranslationError(
+                        msg("server_connect_failed", url=self.base_url,
+                            detail=exc.reason)
+                    ) from exc
                 if attempt < 3:
                     time.sleep(delay)
                     delay *= 2
@@ -2386,6 +2402,12 @@ class OpenAICompatEngine(BaseEngine):
                 except (urllib.error.URLError, ConnectionError, OSError,
                         http.client.HTTPException,
                         _UpstreamStreamError) as exc:
+                    # 3.5.8: اتصال ردشده (سرور محلی خاموش) قطعی است؛
+                    # retry فقط تست اتصال را ۴۶ ثانیه می‌کرد.
+                    if _is_connection_refused(exc):
+                        raise TranslationError(msg(
+                            "server_connect_failed", url=self.base_url,
+                            detail=getattr(exc, "reason", exc))) from exc
                     # قطع اتصال (سریع و مشخص) مثل قبل دوباره تلاش می‌شود؛
                     # سکوتِ بدون داده این‌جا نمی‌آید (server_stall است).
                     last_error = exc
@@ -2581,6 +2603,33 @@ class OpenAICompatEngine(BaseEngine):
         return "".join(parts).strip(), finish
 
     def test(self):
+        # 3.5.8: سرور محلی خاموش — روی این ماشین اتصال به پورت بستهٔ
+        # loopback تا سقف تایم‌اوت آویزان می‌ماند (RST نمی‌رسد) و تست
+        # ۲۰ ثانیه طول می‌کشید. پیش‌پروب کوتاه: اگر هیچ‌کدام از
+        # 127.0.0.1 و ::1 در ۱٫۵ ثانیه جواب نداد، همان‌جا خطای روشن.
+        if _is_loopback_url(self.base_url):
+            import socket
+            parsed = urllib.parse.urlparse(self.base_url)
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            reachable = False
+            for host, family in (("127.0.0.1", socket.AF_INET),
+                                 ("::1", socket.AF_INET6)):
+                sock = socket.socket(family, socket.SOCK_STREAM)
+                sock.settimeout(1.5)
+                try:
+                    if sock.connect_ex((host, port)) == 0:
+                        reachable = True
+                        break
+                except OSError:
+                    pass
+                finally:
+                    sock.close()
+            if not reachable:
+                return False, msg(
+                    "test_fail",
+                    detail=msg("server_connect_failed",
+                               url=self.base_url,
+                               detail="local server is not reachable"))
         ok, message = super().test()
         if not ok:
             return ok, message

@@ -117,6 +117,42 @@ KEY_PAGE_TUNNEL_BUDGET_S = 240
 # اتصال…» بود.)
 TUNNEL_FAILURE_COOLDOWN_S = 120
 
+# سقف کلی نردبان وقتی فراخوان بودجه نداده است (3.5.8): پیش از این
+# مانیتور/تست اتصال بدون بودجه نردبان را صدا می‌زدند و یک شکست محلی
+# (Access is denied روی فایل هویت) کل ۱۷ اسلات را در ~۸٫۵ دقیقه
+# می‌سوزاند؛ نشان تمام آن مدت «در حال بررسی» می‌ماند و تست اتصال
+# تمام نمی‌شد. حالا هر ensure سقف دارد؛ ثبت سرد هویت gool (تا
+# ~۲۲۱ ثانیه اندازه‌گیری‌شده) سقف جدا و بزرگ‌تر می‌گیرد تا وسط
+# آماده‌سازی خروجی خارجی نمیرد.
+LADDER_BUDGET_S = 240
+# سرد: سقف تلاش gool ‏(300) + رزرو سایفون (60) + حاشیهٔ سنجش‌ها.
+LADDER_COLD_BUDGET_S = 420
+
+# توقف سریع روی خطای محلی یکسان (3.5.8): اگر چند تلاش پشت سر هم با
+# همان خطای محلی (Access is denied / os error 5) بمیرند، گونه‌های
+# دیگر نردبان هم همان فایل/مجوز را می‌خواهند و فقط وقت می‌سوزانند؛
+# نردبان همان‌جا با خطای روشن تمام می‌شود.
+LOCAL_ERROR_FAIL_FAST = 2
+LOCAL_ERROR_MARKERS = ("access is denied", "os error 5",
+                       "permission denied")
+
+# فایل‌های هویتی که اتر در پوشهٔ داده می‌نویسد و روی آن‌ها ACL
+# محدود (OWNER RIGHTS/SYSTEM/Administrators) می‌گذارد. اگر یک بار
+# اتر با elevation اجرا شده باشد (مثلاً پروب/نصب)، مالک فایل
+# Administrators می‌شود و اجرای عادی برنامه دیگر نمی‌تواند آن را
+# باز کند: هر تلاش MASQUE با «Access is denied (os error 5)» همان
+# لحظه می‌میرد (اثبات زنده 2026-12-13: اجرای elevated سالم، اجرای
+# عادی مرگ فوری؛ WireGuard و Psiphon خالص که هویت MASQUE
+# نمی‌خواهند سالم ماندند).
+IDENTITY_FILES = (
+    "aether.toml",
+    "aether-lastconn.toml",
+    "aether-masque.toml",
+    "aether-masque-gool.toml",
+    "aether-masque-secondary.toml",
+    "aether-masque-lastconn.toml",
+)
+
 BLOCKED_COUNTRIES = ["IR"]
 
 TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": "",
@@ -1334,6 +1370,55 @@ class TunnelManager:
         return os.path.isfile(
             os.path.join(self.data_dir(), GOOL_IDENTITY_FILE))
 
+    def _repair_identity_access(self):
+        """هویت‌های غیرقابل‌دسترسی را پیش از نردبان کنار بگذار (3.5.8).
+
+        فایل هویتی که اجرای عادی برنامه نمی‌تواند بازش کند (مالک
+        Administrators از یک اجرای elevated قبلی + ACL محدود اتر)
+        هر تلاش MASQUE را با Access is denied می‌کشد. پوشهٔ داده
+        مال کاربر است، پس فایل را می‌شود تغییر نام داد حتی وقتی
+        خودش خواندنی نیست؛ اتر بعد هویت تازه با مالکیت کاربر
+        می‌سازد و مشکل برای همیشه حل می‌شود. فایل کنارگذاشته‌شده
+        حذف نمی‌شود. برمی‌گرداند فهرست فایل‌هایی که نه باز شدند
+        نه کنار رفتند (مثلاً قفل نمونهٔ زندهٔ دیگری) — نردبان با
+        توقف سریع روی خطای محلی آن حالت را هم محدود می‌کند.
+        """
+        folder = self.data_dir()
+        stuck = []
+        for name in IDENTITY_FILES:
+            path = os.path.join(folder, name)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r+b"):
+                    pass
+                continue
+            except OSError:
+                pass
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            aside = f"{path}.inaccessible-{stamp}"
+            try:
+                os.replace(path, aside)
+                self._log(
+                    f"Identity file {name} was not accessible to "
+                    "this user (left by an elevated run?) - moved "
+                    "aside so Aether can create a fresh one…")
+            except OSError:
+                stuck.append(name)
+                self._log(
+                    f"Identity file {name} is not accessible and "
+                    "could not be moved aside.")
+        return stuck
+
+    def _last_error_line(self):
+        """آخرین خط خطای اتر از خروجی تلاش جاری (برای گزارش و
+        تشخیص خطای محلی یکسان در توقف سریع)."""
+        tail = ""
+        for ln in (self._output_lines or []):
+            if "ERROR" in ln or ln.strip().startswith("Error:"):
+                tail = ln.strip()[:160]
+        return tail
+
     def _attempt_timeout(self, attempt):
         """سقف زمانی هر تلاش. پلهٔ کشوری گرم سریع است (اندازه‌گیری
         4.4s؛ سقف 60s حاشیهٔ کافی دارد) ولی ثبت سرد هویت gool
@@ -1545,12 +1630,16 @@ class TunnelManager:
             if self._stop_event.is_set():
                 self._kill_proc()
                 return {"ok": False, "error": "cancelled"}
-            time.sleep(1.5)
+            # 3.5.8: مرگ فوری (خطای محلی) در نیم ثانیه دیده شود،
+            # نه بعد از ۱٫۵ ثانیه + کشتن؛ هر اسلات مرده ارزان‌تر.
+            time.sleep(0.5)
             if current.poll() is not None:
                 # پروسس مرده (مثلاً سایفون با datastore timeout بیرون
                 # رفت): verify را روی پروسس مرده شروع نکن.
                 self._kill_proc()
-                return {"ok": False, "error": "process exited"}
+                time.sleep(0.3)  # ترد drain خط خطا را برساند
+                return {"ok": False, "error": "process exited",
+                        "detail": self._last_error_line()}
             if not saw_port:
                 saw_port = self._port_open(verify_port)
                 if saw_port:
@@ -1613,7 +1702,9 @@ class TunnelManager:
                 saw_port = False
             elif current.poll() is not None:
                 self._kill_proc()
-                return {"ok": False, "error": "process exited"}
+                time.sleep(0.3)
+                return {"ok": False, "error": "process exited",
+                        "detail": self._last_error_line()}
         self._kill_proc()
         return {"ok": False, "error": fail_error}
 
@@ -1626,8 +1717,9 @@ class TunnelManager:
 
         حالت‌ها دقیقاً مثل کمند: auto (اول اتصال خود کاربر، تونل فقط
         وقتی لازم است)، tunnel (همیشه تونل)، direct (همیشه مستقیم).
-        budget_s سقف کلی ثانیه برای کل نردبان است (None یعنی بدون
-        سقف، رفتار قبلی)؛ on_attempt(label, index, total) بعد از هر
+        budget_s سقف کلی ثانیه برای کل نردبان است (None یعنی سقف
+        پیش‌فرض 3.5.8: LADDER_BUDGET_S، یا سقف سرد وقتی هویت gool
+        هنوز نیست)؛ on_attempt(label, index, total) بعد از هر
         تلاش ناموفق صدا زده می‌شود تا UI پیشرفت را نشان بدهد.
         """
         with self._lock:
@@ -1644,9 +1736,13 @@ class TunnelManager:
             self.last_error = "cancelled"
             return self._emit({"state": "error"})
         self._clear_stop()
-        deadline = None
-        if budget_s is not None:
-            deadline = time.monotonic() + max(0, budget_s)
+        if budget_s is None:
+            # 3.5.8: هیچ ensureای بدون سقف نمی‌ماند (مانیتور و تست
+            # اتصال بودجه نمی‌دادند و نردبان شکست‌خورده ~۸٫۵ دقیقه
+            # «در حال بررسی» نگه می‌داشت).
+            budget_s = (LADDER_BUDGET_S if self._gool_identity_ready()
+                        else LADDER_COLD_BUDGET_S)
+        deadline = time.monotonic() + max(0, budget_s)
         if tunnel_cfg is not None:
             self._settings = normalize_tunnel(tunnel_cfg)
         self._emit({"state": "checking"})
@@ -1798,6 +1894,11 @@ class TunnelManager:
             self._log("Aether core missing - cannot open alternate route.")
             return self._emit({"state": "error"})
 
+        # 3.5.8: هویت غیرقابل‌دسترسی (مالک Administrators از اجرای
+        # elevated قبلی) پیش از اولین تلاش کنار برود تا اتر هویت
+        # تازه بسازد؛ وگرنه هر تلاش MASQUE با Access is denied
+        # می‌میرد و نردبان بیهوده کل اسلات‌ها را می‌سوزاند.
+        self._repair_identity_access()
         self.using_tunnel = False
         self._direct_ok_route = None
         self.last_ladder = []
@@ -1815,6 +1916,7 @@ class TunnelManager:
                            and any(a["id"] == "psiphon"
                                    for a in ladder))
                        else 0)
+        local_errors = 0
         for idx, attempt in enumerate(ladder, start=1):
             if self._stop_event.is_set():
                 self.last_error = "cancelled"
@@ -1875,10 +1977,8 @@ class TunnelManager:
                 if result.get("error") == "cancelled":
                     self.last_error = "cancelled"
                     return self._emit({"state": "error"})
-                err_tail = ""
-                for ln in (self._output_lines or []):
-                    if "ERROR" in ln or ln.strip().startswith("Error:"):
-                        err_tail = ln.strip()[:160]
+                err_tail = (result.get("detail")
+                            or self._last_error_line())
                 self._log(f"{attempt['label']}{tag} did not work"
                           + (f" ({result.get('error')})"
                              if result.get("error") else "")
@@ -1888,6 +1988,26 @@ class TunnelManager:
                         on_attempt(attempt["label"], idx, len(ladder))
                     except Exception:
                         pass
+                # 3.5.8 توقف سریع: مرگ پیاپی با همان خطای محلی
+                # (Access is denied) یعنی فایل/مجوز محلی خراب است،
+                # نه شبکه؛ گونه‌های دیگر هم همان را می‌خواهند.
+                # نردبان همین‌جا با خطای روشن تمام می‌شود تا نشان
+                # از «در حال بررسی» بیرون بیاید.
+                if (result.get("error") == "process exited"
+                        and any(m in err_tail.lower()
+                                for m in LOCAL_ERROR_MARKERS)):
+                    local_errors += 1
+                    if local_errors >= LOCAL_ERROR_FAIL_FAST:
+                        self._log(
+                            "Stopping the route ladder: repeated "
+                            "local error (Access is denied) - the "
+                            "tunnel identity files are not "
+                            "accessible to this user.")
+                        self.last_error = "tunnel-access-denied"
+                        self._last_failure_at = time.monotonic()
+                        return self._emit({"state": "error"})
+                else:
+                    local_errors = 0
                 if result.get("error") == "geo-blocked":
                     # خروجی این تلاش برای ارائه‌دهنده مسدود است؛
                     # چرخش SNI همان تلاش، خروجیِ WARP را عوض

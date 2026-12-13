@@ -466,6 +466,7 @@ STRINGS = {
         "tunnel_status_tip_connecting": "در حال برقراری اتصال امن…",
         "tunnel_status_tip_checking": "در حال بررسی وضعیت اتصال…",
         "tunnel_status_tip_error": "اتصال امن برقرار نشد؛ با «تلاش دوباره» دوباره امتحان کنید.",
+        "tunnel_status_tip_access_denied": "فایل‌های هویت اتصال امن برای این کاربر قابل دسترس نیستند؛ برنامه را ببندید و دوباره باز کنید، اگر ماند با «تلاش دوباره» امتحان کنید.",
         "tunnel_status_tip_offline": "به اینترنت وصل نیستید.",
         "tunnel_down": "تونل قطع شد؛ ترجمه متوقف شد — با «تلاش دوباره» تونل را دوباره بسازید.",
         "tunnel_last_check": "آخرین بررسی: {time}",
@@ -734,6 +735,7 @@ STRINGS = {
         "tunnel_status_tip_connecting": "Establishing the secure connection…",
         "tunnel_status_tip_checking": "Checking the connection status…",
         "tunnel_status_tip_error": "The secure connection failed; press Retry to try again.",
+        "tunnel_status_tip_access_denied": "The secure-connection identity files are not accessible to this user; close and reopen the app, then press Retry if it persists.",
         "tunnel_status_tip_offline": "You are offline.",
         "tunnel_down": "The tunnel went down; translation stopped — press Retry to rebuild the tunnel.",
         "tunnel_last_check": "Last check: {time}",
@@ -3624,6 +3626,9 @@ class ModernTranslatorApp(QMainWindow):
             "error": "tunnel_status_tip_error",
             "offline": "tunnel_status_tip_offline",
         }.get(state, "tunnel_status_tip_checking")
+        if status.get("error") == "tunnel-access-denied":
+            # 3.5.8: خطای محلی روشن، نه «نشد» کلی.
+            tip_key = "tunnel_status_tip_access_denied"
         self.lbl_tunnel.setText(S(key))
         self._style_tunnel_pill()
         self.btn_tunnel_retry.setVisible(state == "error")
