@@ -19,8 +19,9 @@ class TestCursor3512(unittest.TestCase):
         _app.processEvents()
 
     def test_readonly_panels_arrow(self):
+        # Owner contract 22:04: I-beam only in translation box.
         self.assertEqual(self.win.txt_output.viewport().cursor().shape(),
-                         Qt.CursorShape.ArrowCursor)
+                         Qt.CursorShape.IBeamCursor)
         self.assertEqual(self.win.txt_source.viewport().cursor().shape(),
                          Qt.CursorShape.ArrowCursor)
 
@@ -44,16 +45,21 @@ class TestCursor3512(unittest.TestCase):
     def test_cursor_filter_reasserts_arrow_after_qt_reset(self):
         # 3.5.13: Qt may reset the viewport to I-beam on hover; the
         # filter must bring Arrow back on the next mouse move.
-        for panel in (self.win.txt_output, self.win.txt_source):
+        for panel, want in ((self.win.txt_output,
+                             Qt.CursorShape.IBeamCursor),
+                            (self.win.txt_source,
+                             Qt.CursorShape.ArrowCursor)):
             vp = panel.viewport()
-            vp.setCursor(Qt.CursorShape.IBeamCursor)
+            vp.setCursor(Qt.CursorShape.ArrowCursor
+                         if want == Qt.CursorShape.IBeamCursor
+                         else Qt.CursorShape.IBeamCursor)
             ev = QMouseEvent(QEvent.Type.MouseMove, QPoint(10, 10).toPointF(),
                              QPoint(10, 10).toPointF(),
                              Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
                              Qt.KeyboardModifier.NoModifier)
             QApplication.sendEvent(vp, ev)
             _app.processEvents()
-            self.assertEqual(vp.cursor().shape(), Qt.CursorShape.ArrowCursor)
+            self.assertEqual(vp.cursor().shape(), want)
 
 
 if __name__ == "__main__":

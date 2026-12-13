@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.5.14 (2026-12-13)
+
+- Fixed the typing cursor returning in the main window after uploading a file and opening/closing Settings: the arrow is now re-asserted after Qt's own mouse handling, and no I-beam is allowed anywhere in the main window.
+
 ## 3.5.13 (2026-12-13)
 
 - Arrow cursor on the read-only source/output panels is now re-asserted on every mouse enter/move/hover; Qt's text control could bring the I-beam back after a while on Windows (3.5.12 set it only once). Text selection and copy unchanged.

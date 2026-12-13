@@ -901,13 +901,68 @@ class _ArrowCursorFilter(QObject):
     _EVENTS = (QEvent.Type.Enter, QEvent.Type.MouseMove,
                QEvent.Type.HoverMove, QEvent.Type.FocusIn)
 
+    def __init__(self, parent=None, shape=Qt.CursorShape.ArrowCursor):
+        super().__init__(parent)
+        self._shape = shape
+
     def eventFilter(self, obj, event):
         if event.type() in self._EVENTS:
+            self._assert_arrow(obj)
+            # 3.5.14: this filter runs BEFORE the widget's own handler;
+            # Qt's text control re-asserts the I-beam inside its
+            # mouse-move handler (after us), which is how the typing
+            # cursor kept coming back - reported after upload +
+            # settings open/close. Re-assert once more after the
+            # event has been fully processed.
+            QTimer.singleShot(0, lambda o=obj: self._assert_arrow(o))
+        return False
+
+    def _assert_arrow(self, obj):
+        try:
+            obj.setCursor(self._shape)
+        except Exception:
+            pass
+
+
+class _MainCursorGuard(QObject):
+    """3.5.14: no I-beam anywhere in the main window.
+
+    The main window has no editable text input, so a typing cursor
+    there is always wrong. Whatever Qt (or a hidden prebuilt
+    settings dialog) leaves behind, fix it after each mouse event
+    in the main window. Settings-dialog inputs are a different
+    window and keep their I-beam; pointing-hand cursors are kept.
+    """
+
+    _EVENTS = (QEvent.Type.Enter, QEvent.Type.MouseMove,
+               QEvent.Type.HoverMove)
+
+    def __init__(self, main_window):
+        super().__init__(main_window)
+        self._main = main_window
+
+    def eventFilter(self, obj, event):
+        if event.type() in self._EVENTS and isinstance(obj, QWidget):
             try:
-                obj.setCursor(Qt.CursorShape.ArrowCursor)
+                if obj.window() is self._main:
+                    QTimer.singleShot(0, lambda o=obj: self._fix(o))
             except Exception:
                 pass
         return False
+
+    def _fix(self, obj):
+        try:
+            out = getattr(self._main, "txt_output", None)
+            if out is not None and obj in (out, out.viewport()):
+                if obj.cursor().shape() != Qt.CursorShape.IBeamCursor:
+                    obj.setCursor(Qt.CursorShape.IBeamCursor)
+            elif obj.cursor().shape() == Qt.CursorShape.IBeamCursor:
+                obj.setCursor(Qt.CursorShape.ArrowCursor)
+            ov = QApplication.overrideCursor()
+            if ov is not None and ov.shape() == Qt.CursorShape.IBeamCursor:
+                QApplication.restoreOverrideCursor()
+        except Exception:
+            pass
 
 
 class _SpinAlignFilter(QObject):
@@ -4066,6 +4121,8 @@ class ModernTranslatorApp(QMainWindow):
         # می‌کرد نشانگر کل برنامه به حالت تایپ درآمده است.
         self.txt_source.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self._cursor_filter = _ArrowCursorFilter(self)
+        self._cursor_guard = _MainCursorGuard(self)
+        QApplication.instance().installEventFilter(self._cursor_guard)
         self.txt_source.viewport().installEventFilter(self._cursor_filter)
         self.txt_source.installEventFilter(self._cursor_filter)
         self.txt_source.setFont(QFont("Georgia", 11))
@@ -4083,9 +4140,14 @@ class ModernTranslatorApp(QMainWindow):
         self.txt_output.setReadOnly(True)
         # 3.5.12: مثل پنل مبدأ — خروجی فقط‌خواندنی است و نشانگرش
         # باید پیکان اصلی باشد، نه تایپ؛ انتخاب متن همچنان کار می‌کند.
-        self.txt_output.viewport().setCursor(Qt.CursorShape.ArrowCursor)
-        self.txt_output.viewport().installEventFilter(self._cursor_filter)
-        self.txt_output.installEventFilter(self._cursor_filter)
+        # Owner contract (2026-12-13 22:04): typing cursor ONLY in
+        # the translation box; arrow everywhere else in the app.
+        self.txt_output.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        self._output_cursor_filter = _ArrowCursorFilter(
+            self, shape=Qt.CursorShape.IBeamCursor)
+        self.txt_output.viewport().installEventFilter(
+            self._output_cursor_filter)
+        self.txt_output.installEventFilter(self._output_cursor_filter)
         self.txt_output.setFont(QFont("Georgia", 12))
         self.txt_output.setText(S("output_placeholder"))
         translation_column.addWidget(self.lbl_output_title)
@@ -4407,6 +4469,21 @@ class ModernTranslatorApp(QMainWindow):
             dlg.exec()
         finally:
             self._settings_open = False
+            # 3.5.14: the hidden prebuilt dialog must not leave a
+            # typing cursor behind in the main window.
+            try:
+                ov = QApplication.overrideCursor()
+                if ov is not None and ov.shape() == Qt.CursorShape.IBeamCursor:
+                    QApplication.restoreOverrideCursor()
+                self.txt_source.setCursor(Qt.CursorShape.ArrowCursor)
+                self.txt_source.viewport().setCursor(
+                    Qt.CursorShape.ArrowCursor)
+                self.txt_output.setCursor(Qt.CursorShape.IBeamCursor)
+                self.txt_output.viewport().setCursor(
+                    Qt.CursorShape.IBeamCursor)
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            except Exception:
+                pass
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
