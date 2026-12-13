@@ -121,6 +121,17 @@ DARK_STYLESHEET = """
     QDialog#settingsDialog { background-color: #171713; color: #ede9df; }
     QWidget#settingsContent { background-color: #171713; color: #ede9df; }
     QScrollArea#settingsScroll, QScrollArea#settingsScroll QWidget#settingsContent { background-color: #171713; border: none; }
+    QTabWidget::pane { background-color: #171713; border: 1px solid #37362c; border-radius: 8px; top: -1px; }
+    QTabWidget QWidget { background-color: #171713; }
+    QTabBar::tab { background-color: #201f1a; color: #a09c8f; border: 1px solid #37362c; border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; padding: 7px 18px; font-family: 'Segoe UI', 'Tahoma', sans-serif; font-size: 10pt; }
+    QTabBar::tab:selected { background-color: #171713; color: #ede9df; font-weight: bold; }
+    QTabBar::tab:hover:!selected { background-color: #26261f; color: #ede9df; }
+    QFrame#advGroup { background-color: #1c1b16; border: 1px solid #37362c; border-radius: 8px; }
+    QWidget#advHeader { background: transparent; border-radius: 8px; }
+    QWidget#advHeader:hover { background-color: #26261f; }
+    QWidget#advHeader:focus { border: 1px solid #5b8def; }
+    QLabel#advHeaderText { background: transparent; font-weight: bold; font-size: 11pt; color: #ede9df; }
+    QToolButton#advArrow { background: transparent; border: none; color: #a09c8f; }
 """
 
 LIGHT_STYLESHEET = """
@@ -158,6 +169,17 @@ LIGHT_STYLESHEET = """
     QDialog#settingsDialog { background-color: #f3f0e8; color: #2b2723; }
     QWidget#settingsContent { background-color: #f3f0e8; color: #2b2723; }
     QScrollArea#settingsScroll, QScrollArea#settingsScroll QWidget#settingsContent { background-color: #f3f0e8; border: none; }
+    QTabWidget::pane { background-color: #f3f0e8; border: 1px solid #b3a888; border-radius: 8px; top: -1px; }
+    QTabWidget QWidget { background-color: #f3f0e8; }
+    QTabBar::tab { background-color: #e7dfc9; color: #7d7462; border: 1px solid #b3a888; border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; padding: 7px 18px; font-family: 'Segoe UI', 'Tahoma', sans-serif; font-size: 10pt; }
+    QTabBar::tab:selected { background-color: #f3f0e8; color: #2b2723; font-weight: bold; }
+    QTabBar::tab:hover:!selected { background-color: #f7f1de; color: #2b2723; }
+    QFrame#advGroup { background-color: #fdfcf8; border: 1px solid #b3a888; border-radius: 8px; }
+    QWidget#advHeader { background: transparent; border-radius: 8px; }
+    QWidget#advHeader:hover { background-color: #f7f1de; }
+    QWidget#advHeader:focus { border: 1px solid #2563eb; }
+    QLabel#advHeaderText { background: transparent; font-weight: bold; font-size: 11pt; color: #2b2723; }
+    QToolButton#advArrow { background: transparent; border: none; color: #7d7462; }
 """
 
 
@@ -1654,6 +1676,79 @@ class BatchWorker(QThread):
 
 # ============================== دیالوگ تنظیمات ==============================
 
+class _AdvGroupHeader(QWidget):
+    """سرگروه تاشوی تب پیشرفته (3.5.2).
+
+    قبلاً یک QToolButton با متن و فلش بود؛ در چیدمان راست‌به‌چپ فلش
+    روی متن می‌افتاد و جهتش هم برعکس بود. حالا فلش و عنوان دو ویجت
+    جدا در یک ردیف‌اند: فلش در خانهٔ ثابت خودش، عنوان کنارش، بدون
+    هیچ هم‌پوشانی در هر دو جهت. کل ردیف قابل کلیک و با صفحه‌کلید
+    (Space/Enter) قابل باز و بسته کردن است.
+    """
+
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.setObjectName("advHeader")
+        self.setAccessibleName(title)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._checked = False
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 10, 12, 10)
+        row.setSpacing(8)
+        self._arrow = QToolButton()
+        self._arrow.setObjectName("advArrow")
+        self._arrow.setFixedSize(20, 20)
+        self._arrow.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._arrow.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._arrow.clicked.connect(lambda: self.setChecked(not self._checked))
+        self._title = QLabel(title)
+        self._title.setObjectName("advHeaderText")
+        row.addWidget(self._arrow)
+        row.addWidget(self._title)
+        row.addStretch(1)
+        self._sync_arrow()
+
+    def _sync_arrow(self):
+        if self._checked:
+            self._arrow.setArrowType(Qt.ArrowType.DownArrow)
+        elif QApplication.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+            self._arrow.setArrowType(Qt.ArrowType.LeftArrow)
+        else:
+            self._arrow.setArrowType(Qt.ArrowType.RightArrow)
+
+    def isChecked(self):
+        return self._checked
+
+    def setChecked(self, on):
+        on = bool(on)
+        if on == self._checked:
+            return
+        self._checked = on
+        self._sync_arrow()
+        self.toggled.emit(on)
+
+    def text(self):
+        return self._title.text()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setChecked(not self._checked)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return,
+                           Qt.Key.Key_Enter):
+            self.setChecked(not self._checked)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class SettingsDialog(QDialog):
     saved = pyqtSignal(dict)
 
@@ -1706,8 +1801,8 @@ class SettingsDialog(QDialog):
         self._lay_keys.setSpacing(12)
         self._tab_advanced = QWidget()
         self._lay_adv = QVBoxLayout(self._tab_advanced)
-        self._lay_adv.setContentsMargins(4, 4, 4, 4)
-        self._lay_adv.setSpacing(12)
+        self._lay_adv.setContentsMargins(8, 8, 8, 8)
+        self._lay_adv.setSpacing(10)
         # ترتیب تب‌ها از پرکاربرد به کم‌کاربرد: ترجمه، کلید، اتصال، پیشرفته
         self._tabs.addTab(self._tab_general, S("settings_tab_general"))
         self._tabs.addTab(self._tab_keys, S("settings_tab_keys"))
@@ -1735,30 +1830,27 @@ class SettingsDialog(QDialog):
         self._adv_groups = {}
 
         def _adv_group(name, title_key):
-            header = QToolButton()
-            header.setText(S(title_key))
-            header.setCheckable(True)
-            header.setChecked(False)
-            header.setToolButtonStyle(
-                Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            header.setArrowType(Qt.ArrowType.RightArrow)
-            header.setStyleSheet(
-                "QToolButton { font-weight: bold; font-size: 11pt;"
-                " border: none; padding: 4px 0; }")
+            # هر گروه یک قاب جدا با سرگروه تمام‌عرض است؛ بدنه زیر
+            # عنوان و با تورفتگی از سمت شروع (راست در فارسی) می‌نشیند.
+            frame = QFrame()
+            frame.setObjectName("advGroup")
+            frame_lay = QVBoxLayout(frame)
+            frame_lay.setContentsMargins(0, 0, 0, 0)
+            frame_lay.setSpacing(0)
+            header = _AdvGroupHeader(S(title_key))
             body = QWidget()
             body_lay = QVBoxLayout(body)
-            body_lay.setContentsMargins(18, 2, 0, 6)
+            rtl = (QApplication.layoutDirection()
+                   == Qt.LayoutDirection.RightToLeft)
+            body_lay.setContentsMargins(
+                14, 2, 40, 14) if rtl else body_lay.setContentsMargins(
+                40, 2, 14, 14)
             body_lay.setSpacing(8)
             body.setVisible(False)
-
-            def _toggle(on, h=header, b=body):
-                b.setVisible(on)
-                h.setArrowType(Qt.ArrowType.DownArrow if on
-                               else Qt.ArrowType.RightArrow)
-
-            header.toggled.connect(_toggle)
-            self._lay_adv.addWidget(header)
-            self._lay_adv.addWidget(body)
+            header.toggled.connect(body.setVisible)
+            frame_lay.addWidget(header)
+            frame_lay.addWidget(body)
+            self._lay_adv.addWidget(frame)
             self._adv_groups[name] = header
             return body_lay
 
@@ -1924,11 +2016,15 @@ class SettingsDialog(QDialog):
         addr_row = QHBoxLayout()
         addr_row.addWidget(QLabel(S("tunnel_browser_addr_label")))
         self.lbl_tunnel_browser_addr = QLabel(S("tunnel_browser_addr_none"))
+        self.lbl_tunnel_browser_addr.setWordWrap(True)
         self.lbl_tunnel_browser_addr.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         addr_row.addWidget(self.lbl_tunnel_browser_addr, 1)
         self.btn_copy_browser_addr = QPushButton(S("tunnel_browser_addr_copy"))
+        # تا وقتی نشانی واقعی نیامده دکمه خاموش است؛ تازه‌سازی بعد از
+        # نمایش (3.5.2: با تأخیر) اگر تونل بالا بود روشنش می‌کند.
+        self.btn_copy_browser_addr.setEnabled(False)
         self.btn_copy_browser_addr.clicked.connect(self._on_copy_browser_address)
         addr_row.addWidget(self.btn_copy_browser_addr)
         self._advconn_tail.addLayout(addr_row)
@@ -2027,6 +2123,8 @@ class SettingsDialog(QDialog):
 
         data_row = QHBoxLayout()
         self.lbl_data_dir = QLabel(core.config_dir())
+        # مسیر طولانی نباید عرض تب پیشرفته را از پنجره بزرگ‌تر کند.
+        self.lbl_data_dir.setWordWrap(True)
         dir_color = "#b3aea0" if self._theme_mode == "dark" else "#57534a"
         self.lbl_data_dir.setStyleSheet(
             f"color: {dir_color}; font-size: 9pt; font-family: Consolas, monospace;"
@@ -2229,6 +2327,12 @@ class SettingsDialog(QDialog):
         outer.addLayout(btn_row)
 
         self._on_provider_changed()
+        # چیدمان و استایل پیش از نمایش نهایی می‌شود تا پنجره یک‌باره
+        # و کامل باز شود، نه اول قاب خالی و بعد محتوا.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.ensurePolished()
+        if self.layout() is not None:
+            self.layout().activate()
 
 
     # ------------------------------------------------ آپدیت هسته‌های متصل
@@ -2434,10 +2538,13 @@ class SettingsDialog(QDialog):
         # (بدون بالا آوردن تونل). کار سنگین (وضعیت هسته‌ها) فقط یک بار
         # و بعد از نمایش، در ترد جدا انجام می‌شود تا باز شدن سکته نکند.
         super().showEvent(event)
-        QTimer.singleShot(0, self._refresh_browser_address)
+        # کارهای معوق بعد از اولین نقاشی کامل پنجره شروع می‌شوند؛
+        # اجرای فوری‌شان وسط باز شدن، چیدمان را دوباره می‌چید و
+        # پنجره را دو مرحله‌ای نشان می‌داد (گزارش 3.5.1).
+        QTimer.singleShot(300, self._refresh_browser_address)
         if not self._deferred_done:
             self._deferred_done = True
-            QTimer.singleShot(0, self._start_upd_status)
+            QTimer.singleShot(300, self._start_upd_status)
 
     def _start_upd_status(self):
         if self._upd_worker is not None and self._upd_worker.isRunning():
@@ -3860,6 +3967,9 @@ class ModernTranslatorApp(QMainWindow):
         dlg = SettingsDialog(self.cfg, self, job=self.job)
         self._settings_dlg = dlg
         dlg.saved.connect(self.on_settings_saved)
+        # پنجرهٔ بومی ویندوز همین‌جا و در حالت پنهان ساخته می‌شود تا
+        # هزینه‌اش وسط نمایش نیفتد و تنظیمات یک‌باره باز شود.
+        dlg.winId()
         try:
             dlg.exec()
         finally:
