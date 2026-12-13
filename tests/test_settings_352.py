@@ -63,8 +63,8 @@ class Settings352TestCase(unittest.TestCase):
             self.assertIn("QTabBar::tab:selected", sheet)
             self.assertIn("QFrame#advGroup", sheet)
 
-    def test_version_is_352(self):
-        self.assertEqual(core.APP_VERSION, "3.5.2")
+    def test_version_is_current(self):
+        self.assertEqual(core.APP_VERSION, "3.5.3")
 
 
 if __name__ == "__main__":

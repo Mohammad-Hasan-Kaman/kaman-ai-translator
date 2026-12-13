@@ -59,7 +59,10 @@ from PyQt6.QtWidgets import (
     QRadioButton, QMenu, QTabWidget, QButtonGroup, QToolButton,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEvent, QObject, QTimer, QUrl
-from PyQt6.QtGui import QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices
+from PyQt6.QtGui import (
+    QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices,
+    QColor, QPalette,
+)
 import pymupdf  # PyMuPDF (نام جدید؛ بدون هشدار قدیمی fitz)
 
 import kaman_core as core
@@ -233,6 +236,41 @@ def effective_theme(cfg):
     if theme == "system":
         return "dark" if system_scheme_is_dark() else "light"
     return "light" if theme == "light" else "dark"
+
+
+# رنگ پس‌زمینهٔ پنجره در هر تم؛ با استایل‌شیت‌ها یکی است تا قاب و
+# حاشیهٔ پنجره هیچ‌وقت از بدنه جدا نیفتد.
+WINDOW_BG = {"dark": "#171713", "light": "#f3f0e8"}
+WINDOW_FG = {"dark": "#ede9df", "light": "#2b2723"}
+
+
+def apply_native_frame_theme(widget, mode):
+    """قاب بومی ویندوز (نوار عنوان و حاشیه) را با تم برنامه هماهنگ
+    می‌کند؛ وگرنه در تم روشن برنامه و تم تیرهٔ ویندوز، دور پنجره
+    حاشیهٔ سیاه می‌ماند (گزارش 3.5.2). روی ویندوز ۱۰ فقط حالت
+    تیره/روشن نوار عنوان اعمال می‌شود و رنگ‌ها بی‌اثر می‌مانند."""
+    if sys.platform != "win32":
+        return
+    try:
+        hwnd = int(widget.winId())
+        dwm = ctypes.windll.dwmapi
+
+        def _set(attr, value):
+            dwm.DwmSetWindowAttribute(
+                hwnd, attr, ctypes.byref(ctypes.c_int(value)), 4)
+
+        def _colorref(hex_color):
+            r = int(hex_color[1:3], 16)
+            g = int(hex_color[3:5], 16)
+            b = int(hex_color[5:7], 16)
+            return r | (g << 8) | (b << 16)
+
+        _set(20, 1 if mode == "dark" else 0)   # DWMWA_USE_IMMERSIVE_DARK_MODE
+        _set(34, _colorref(WINDOW_BG[mode]))   # DWMWA_BORDER_COLOR
+        _set(35, _colorref(WINDOW_BG[mode]))   # DWMWA_CAPTION_COLOR
+        _set(36, _colorref(WINDOW_FG[mode]))   # DWMWA_TEXT_COLOR
+    except Exception:
+        pass
 
 
 def section_label(text, dark=True):
@@ -2327,9 +2365,20 @@ class SettingsDialog(QDialog):
         outer.addLayout(btn_row)
 
         self._on_provider_changed()
+        # پس‌زمینهٔ خود پنجره از پالت می‌آید، نه فقط استایل‌شیت:
+        # حاشیهٔ دور محتوا را هیچ ویجتی نقاشی نمی‌کند و با
+        # WA_OpaquePaintEvent همان حاشیه سیاه می‌ماند (در تم روشن
+        # قاب سیاه دور تنظیمات، گزارش 3.5.2). پالت + پرکردن خودکار
+        # یعنی هر پیکسل پنجره از اول رنگ تم را دارد.
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window,
+                         QColor(WINDOW_BG[self._theme_mode]))
+        palette.setColor(QPalette.ColorRole.WindowText,
+                         QColor(WINDOW_FG[self._theme_mode]))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
         # چیدمان و استایل پیش از نمایش نهایی می‌شود تا پنجره یک‌باره
         # و کامل باز شود، نه اول قاب خالی و بعد محتوا.
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.ensurePolished()
         if self.layout() is not None:
             self.layout().activate()
@@ -2979,6 +3028,15 @@ class BatchDialog(QDialog):
         self._total = total_pages
         self.job = job
         self._theme_mode = effective_theme(parent.cfg if parent else {})
+        # پس‌زمینهٔ پنجره از پالت تم می‌آید تا حاشیهٔ دور محتوا
+        # رنگ تم را داشته باشد، مثل دیالوگ تنظیمات (3.5.3).
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window,
+                         QColor(WINDOW_BG[self._theme_mode]))
+        palette.setColor(QPalette.ColorRole.WindowText,
+                         QColor(WINDOW_FG[self._theme_mode]))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -3345,6 +3403,30 @@ class ModernTranslatorApp(QMainWindow):
         except RuntimeError:
             pass  # پنجره بسته شده؛ وضعیت دیگر شنونده‌ای ندارد
 
+    def _style_tunnel_pill(self):
+        # همهٔ رنگ‌های نشان اتصال (پس‌زمینه، حاشیه، نقطه و متن) از
+        # تم جاری می‌آید و با هر تغییر تم دوباره اعمال می‌شود؛ پیش
+        # از این پس‌زمینه فقط موقع ساخته‌شدن پنجره رنگ می‌گرفت و در
+        # تم روشن همان قرص تیره می‌ماند (گزارش 3.5.2). رنگ متن در
+        # هر دو تم کنتراست دست‌کم 4.5:1 با پس‌زمینه دارد (WCAG AA).
+        dark = effective_theme(self.cfg) == "dark"
+        bg = "#26261f" if dark else "#eef2f7"
+        border = "#37362c" if dark else "#dbe2ea"
+        self._tunnel_pill.setStyleSheet(
+            f"background-color: {bg}; "
+            f"border: 1px solid {border}; border-radius: 10px;")
+        state = getattr(self, "_tunnel_last_state", "checking")
+        color = {
+            "tunnel": "#16a34a" if dark else "#15803d",
+            "direct": "#a39e93" if dark else "#64748b",
+            "checking": "#d97706" if dark else "#b45309",
+            "error": "#f87171" if dark else "#dc2626",
+            "offline": "#a39e93" if dark else "#64748b",
+        }.get(state, "#a39e93" if dark else "#64748b")
+        self.lbl_tunnel.setStyleSheet(f"color: {color}; font-weight: bold;")
+        self.lbl_tunnel_dot.setStyleSheet(
+            f"color: {color}; font-size: 10pt;")
+
     def _on_tunnel_status(self, status):
         state = status.get("state", "checking")
         # 3.4.18 (مورد ۲): زمانِ آخرین انتشار را ثبت کن تا نگهبانِ
@@ -3367,20 +3449,7 @@ class ModernTranslatorApp(QMainWindow):
             "offline": "tunnel_status_tip_offline",
         }.get(state, "tunnel_status_tip_checking")
         self.lbl_tunnel.setText(S(key))
-        # رنگ‌ها به تم وابسته‌اند تا در هر دو تم روشن و تیره کنتراست
-        # متن با پس‌زمینه دست‌کم 4.5:1 باشد (WCAG AA) — رنگ ثابت
-        # روی یک تم می‌خواند و روی تم دیگر محو می‌شود.
-        dark = effective_theme(self.cfg) == "dark"
-        color = {
-            "tunnel": "#16a34a" if dark else "#15803d",
-            "direct": "#a39e93" if dark else "#64748b",
-            "checking": "#d97706" if dark else "#b45309",
-            "error": "#f87171" if dark else "#dc2626",
-            "offline": "#a39e93" if dark else "#64748b",
-        }.get(state, "#a39e93" if dark else "#64748b")
-        self.lbl_tunnel.setStyleSheet(f"color: {color}; font-weight: bold;")
-        self.lbl_tunnel_dot.setStyleSheet(
-            f"color: {color}; font-size: 10pt;")
+        self._style_tunnel_pill()
         self.btn_tunnel_retry.setVisible(state == "error")
         self.btn_tunnel_retry.setEnabled(state == "error")
         tip_parts = [S(tip_key)]
@@ -3867,6 +3936,20 @@ class ModernTranslatorApp(QMainWindow):
                 "QPushButton:disabled { background-color: #1c1b16; color: #6f6c60; border-color: #2b2a22; }"
             )
 
+        # نشان اتصال و قاب بومی هم با تم تازه می‌شوند؛ وگرنه قرص
+        # اتصال و حاشیهٔ پنجره رنگ تم قبلی را نگه می‌دارند.
+        if hasattr(self, "_tunnel_pill"):
+            self._style_tunnel_pill()
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window,
+                         QColor(WINDOW_BG[mode]))
+        palette.setColor(QPalette.ColorRole.WindowText,
+                         QColor(WINDOW_FG[mode]))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
+        if self.isVisible():
+            apply_native_frame_theme(self, mode)
+
     def refresh_ui_language(self, previous_language=None):
         """Refresh all main-window labels without discarding the open book."""
         self.lbl_file.setText(
@@ -3919,6 +4002,17 @@ class ModernTranslatorApp(QMainWindow):
         paused = self.batch_worker is not None and self.batch_worker.is_paused()
         self.btn_pause.setText(S("resume_btn") if paused else S("pause"))
         self.btn_cancel_batch.setText(S("cancel_btn"))
+        # نشان اتصال هم با زبان تازه نوشته می‌شود؛ پیش از این تا
+        # انتشار بعدی وضعیت، متن زبان قبلی می‌ماند.
+        _state = getattr(self, "_tunnel_last_state", "checking")
+        self.lbl_tunnel.setText(S({
+            "tunnel": "tunnel_status_tunnel",
+            "direct": "tunnel_status_direct",
+            "checking": "tunnel_status_checking",
+            "error": "tunnel_status_error",
+            "offline": "tunnel_status_offline",
+        }.get(_state, "tunnel_status_checking")))
+        self.btn_tunnel_retry.setText(S("tunnel_retry"))
         if self.job and self.job.count():
             self.lbl_status.setText(S("resume_hint", n=num(self.job.count())))
         else:
@@ -3967,9 +4061,30 @@ class ModernTranslatorApp(QMainWindow):
         dlg = SettingsDialog(self.cfg, self, job=self.job)
         self._settings_dlg = dlg
         dlg.saved.connect(self.on_settings_saved)
+        # جای نهایی پیش از نمایش: QDialog در showEvent خودش را وسط
+        # پنجرهٔ اصلی می‌گذارد، یعنی پنجره اول گوشهٔ صفحه باز و بعد
+        # جابه‌جا می‌شود — همان «یه چیزی قبلش باز میشه و سریع
+        # جایگزین میشه» (لاگ رویداد 3.5.2: Show در 0,0 و بعد Move).
+        # move پیش از نمایش آن جابه‌جایی را حذف می‌کند.
+        center = self.frameGeometry().center()
+        geo = dlg.frameGeometry()
+        geo.moveCenter(center)
+        screen = dlg.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            geo.moveLeft(max(avail.left(),
+                             min(geo.left(), avail.right() - geo.width())))
+            geo.moveTop(max(avail.top(),
+                            min(geo.top(), avail.bottom() - geo.height())))
+        dlg.move(geo.topLeft())
         # پنجرهٔ بومی ویندوز همین‌جا و در حالت پنهان ساخته می‌شود تا
-        # هزینه‌اش وسط نمایش نیفتد و تنظیمات یک‌باره باز شود.
+        # هزینه‌اش وسط نمایش نیفتد و تنظیمات یک‌باره باز شود؛ قاب
+        # بومی هم همان‌جا با تم هماهنگ می‌شود تا حاشیهٔ سیاه نیاید.
         dlg.winId()
+        apply_native_frame_theme(dlg, effective_theme(self.cfg))
+        dlg.ensurePolished()
+        if dlg.layout() is not None:
+            dlg.layout().activate()
         try:
             dlg.exec()
         finally:
