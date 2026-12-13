@@ -2361,6 +2361,7 @@ class SettingsDialog(QDialog):
 
         # --- مونتاژ نهایی: محتوای اسکرول‌دار + وضعیت و دکمه‌های ثابت ---
         scroll = QScrollArea()
+        self._scroll = scroll
         scroll.setObjectName("settingsScroll")
         scroll.setWidgetResizable(True)
         scroll.setWidget(content)
@@ -2402,6 +2403,98 @@ class SettingsDialog(QDialog):
         if self.layout() is not None:
             self.layout().activate()
 
+
+    def refresh_from_config(self, cfg, job=None):
+        """3.5.5: نمونهٔ آمادهٔ دیالوگ هنگام هر نمایش از تنظیمات
+        فعلی تازه می‌شود تا هیچ مقدار کهنه یا ویرایش ذخیره‌نشده‌ای
+        از نمایش قبلی نماند. تم و زبان در برچسب‌ها و رنگ‌های
+        ساخته‌شده پخته‌اند؛ عوض‌شدن آن‌ها را پنجرهٔ اصلی با ساخت
+        نمونهٔ تازه پاسخ می‌دهد، نه اینجا."""
+        self.cfg = core.switch_provider(
+            dict(cfg), cfg.get("provider", "gemini"))
+        self.job = job
+        self._provider = self.cfg.get("provider", "gemini")
+        self._anthropic_custom_url = ""
+        if self._provider == "anthropic":
+            stored = (self.cfg.get("base_url") or "").strip()
+            if stored and stored.rstrip("/") != core.ANTHROPIC_API_BASE_URL:
+                self._anthropic_custom_url = stored
+        self._close_pending = False
+        self._upd_close_pending = False
+        self._key_page_cancelled = False
+        self._key_page_provider = None
+
+        def _set_combo(combo, value):
+            combo.blockSignals(True)
+            for i in range(combo.count()):
+                if combo.itemData(i) == value:
+                    combo.setCurrentIndex(i)
+                    break
+            combo.blockSignals(False)
+
+        _set_combo(self.combo_provider, self._provider)
+        _set_combo(self.combo_anthropic_base,
+                   self.cfg.get("anthropic_base_mode", "default"))
+        self.txt_base.setText(self.cfg.get("base_url", ""))
+        self.txt_api.setText(self.cfg.get("api_key", ""))
+        self.txt_model.setText(self.cfg.get("model", ""))
+        self.txt_gemini_proxy.setText(self.cfg.get("gemini_proxy", ""))
+        self.txt_key_url.setText(self.cfg.get("key_url", ""))
+        self.chk_show.setChecked(False)
+        self.txt_api.setEchoMode(QLineEdit.EchoMode.Password)
+
+        tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
+        self.chk_tunnel.setChecked(tunnel_cfg["mode"] != "direct")
+        _set_combo(self.combo_tunnel_mode, tunnel_cfg["mode"])
+        self.chk_tunnel_psiphon.setChecked(bool(tunnel_cfg["psiphon"]))
+        self.txt_tunnel_region.setText(tunnel_cfg["region"])
+        self.chk_tunnel_local.setChecked(bool(tunnel_cfg["local_tunnel"]))
+        self._apply_tunnel_advanced_enabled()
+
+        _set_combo(self.combo_theme, self.cfg.get("theme", "system"))
+        _set_combo(self.combo_ui_lang, self.cfg.get("ui_lang", "fa"))
+        _set_combo(self.combo_quality, core.quality_mode_of(self.cfg))
+        self.chk_gemini_fallback.setChecked(
+            bool(self.cfg.get("gemini_fallback", True)))
+        self.chk_struct_auto.setChecked(
+            bool(self.cfg.get("structure_auto", True)))
+        self.chk_struct_ai.setChecked(
+            bool(self.cfg.get("structure_ai", True)))
+        self.chk_struct_editor.setChecked(
+            bool(self.cfg.get("structure_editor", True)))
+        if self.job and self.job.structure:
+            self.txt_headings.setPlainText(
+                "\n".join(self.job.structure.get("headings", [])))
+            self.txt_labels.setPlainText(
+                "\n".join(self.job.structure.get("labels", [])))
+        else:
+            self.txt_headings.setPlainText("")
+            self.txt_labels.setPlainText("")
+        if self.job:
+            self.lbl_editor_hint.setText(S("editor_hint_job"))
+            self.txt_headings.setEnabled(True)
+            self.txt_labels.setEnabled(True)
+        else:
+            self.lbl_editor_hint.setText(S("editor_hint_nojob"))
+            self.txt_headings.setEnabled(False)
+            self.txt_labels.setEnabled(False)
+        self.editor_widget.setVisible(self.chk_struct_editor.isChecked())
+
+        # وضعیت‌های گذرای نمایش قبلی پاک می‌شوند؛ آپدیتر و نشانی
+        # اتصال امن در showEvent دوباره تازه می‌شوند.
+        self.lbl_status.setText("")
+        self.btn_test.setEnabled(True)
+        self.btn_get_key.setEnabled(True)
+        self.btn_cancel_key_page.setVisible(False)
+        self.btn_cancel_key_page.setEnabled(True)
+        for header in self._adv_groups.values():
+            if header.isChecked():
+                header.setChecked(False)
+        self._tabs.setCurrentIndex(0)
+        if getattr(self, "_scroll", None) is not None:
+            self._scroll.verticalScrollBar().setValue(0)
+            self._scroll.horizontalScrollBar().setValue(0)
+        self._on_provider_changed()
 
     # ------------------------------------------------ آپدیت هسته‌های متصل
 
@@ -2630,9 +2723,10 @@ class SettingsDialog(QDialog):
         # اجرای فوری‌شان وسط باز شدن، چیدمان را دوباره می‌چید و
         # پنجره را دو مرحله‌ای نشان می‌داد (گزارش 3.5.1).
         QTimer.singleShot(300, self._refresh_browser_address)
-        if not self._deferred_done:
-            self._deferred_done = True
-            QTimer.singleShot(300, self._start_upd_status)
+        # 3.5.5: نمونهٔ دیالوگ نگه داشته می‌شود، پس وضعیت هسته‌ها
+        # با هر نمایش (در ترد جدا و بعد از اولین نقاشی) تازه می‌شود.
+        self._deferred_done = True
+        QTimer.singleShot(300, self._start_upd_status)
 
     def _start_upd_status(self):
         if self._upd_worker is not None and self._upd_worker.isRunning():
@@ -3331,6 +3425,8 @@ class ModernTranslatorApp(QMainWindow):
         self._local_router_worker = None
         self._startup_router_worker = None
         self._settings_dlg = None
+        self._settings_dlg_key = None
+        self._settings_open = False
         if not _local_router_disabled():
             self._startup_router_worker = _LocalRouterWorker("startup")
             self._startup_router_worker.done.connect(
@@ -3360,6 +3456,11 @@ class ModernTranslatorApp(QMainWindow):
 
         self.init_ui()
         self.apply_theme()
+        # 3.5.5: دیالوگ تنظیمات یک بار در پس‌زمینه و بعد از بالا
+        # آمدن برنامه پیش‌ساخته می‌شود تا کلیک روی «تنظیمات» فقط
+        # نمایش نمونهٔ آماده باشد، نه ساخت صدها ویجت وسط کلیک —
+        # همان سکته‌ای که سه اصلاح قبلی روی دسکتاپ واقعی نگرفتند.
+        QTimer.singleShot(1500, self._prebuild_settings)
         try:
             QApplication.styleHints().colorSchemeChanged.connect(
                 lambda *_a: _SCHEME_CACHE.update(dark=None))
@@ -4080,31 +4181,68 @@ class ModernTranslatorApp(QMainWindow):
             self.apply_theme()
 
     # ----------------------------- تنظیمات -----------------------------
+    def _settings_cache_key(self):
+        # تم و زبان در برچسب‌ها و رنگ‌های دیالوگ پخته‌اند؛ نمونهٔ
+        # آماده فقط وقتی معتبر است که هر دو همان باشند.
+        return (effective_theme(self.cfg), self.cfg.get("ui_lang", "fa"))
+
+    def _ensure_settings_dialog(self):
+        key = self._settings_cache_key()
+        dlg = getattr(self, "_settings_dlg", None)
+        if dlg is not None and self._settings_dlg_key == key:
+            return dlg
+        if dlg is not None:
+            dlg.deleteLater()
+        dlg = SettingsDialog(self.cfg, self, job=self.job)
+        dlg.saved.connect(self.on_settings_saved)
+        self._settings_dlg = dlg
+        self._settings_dlg_key = key
+        # پنجرهٔ بومی و نقاشی کامل همین‌جا و در حالت پنهان انجام
+        # می‌شود تا هزینه‌اش وسط نمایش نیفتد.
+        dlg.winId()
+        apply_native_frame_theme(dlg, effective_theme(self.cfg),
+                                 disable_transitions=True)
+        dlg.ensurePolished()
+        if dlg.layout() is not None:
+            dlg.layout().activate()
+        dlg.grab()
+        return dlg
+
+    def _prebuild_settings(self):
+        if getattr(self, "_settings_open", False):
+            return
+        try:
+            self._ensure_settings_dialog()
+        except Exception:
+            # پیش‌ساخت نباید برنامه را بیندازد؛ کلیک روی تنظیمات
+            # در آن صورت همان لحظه نمونه را می‌سازد.
+            self._settings_dlg = None
+            self._settings_dlg_key = None
+
     def open_settings(self):
-        # 3.4.18: دیالوگ همیشه از وضعیتِ فعلی شروع می‌شود — کانفیگ
-        # را از روی دیسک تازه می‌خوانیم تا اگر بیرون از برنامه عوض
-        # شده باشد، دیالوگ مقدار کهنه نشان ندهد و ذخیره‌اش مقدار
-        # کهنه را برنگرداند (3.4.17). دیالوگِ بازِ دوم ساخته
-        # نمی‌شود؛ اگر دیالوگی باز است همان بالا می‌آید.
-        if getattr(self, "_settings_dlg", None) is not None:
-            try:
-                self._settings_dlg.raise_()
-                self._settings_dlg.activateWindow()
-            except Exception:
-                pass
+        # 3.5.5: نمونهٔ آمادهٔ دیالوگ فقط نمایش داده می‌شود و با
+        # بستن پنهان می‌شود، نابود نمی‌شود. وضعیت گزینه‌ها هنگام
+        # هر نمایش از کانفیگ تازهٔ روی دیسک تازه می‌شود تا مقدار
+        # کهنه یا ویرایش ذخیره‌نشده نماند (3.4.17/3.4.18). دیالوگ
+        # بازِ دوم ساخته نمی‌شود؛ اگر باز است همان بالا می‌آید.
+        if getattr(self, "_settings_open", False):
+            dlg = getattr(self, "_settings_dlg", None)
+            if dlg is not None:
+                try:
+                    dlg.raise_()
+                    dlg.activateWindow()
+                except Exception:
+                    pass
             return
         try:
             self.cfg = load_config()
         except Exception:
             pass
-        dlg = SettingsDialog(self.cfg, self, job=self.job)
-        self._settings_dlg = dlg
-        dlg.saved.connect(self.on_settings_saved)
+        dlg = self._ensure_settings_dialog()
+        dlg.refresh_from_config(self.cfg, job=self.job)
         # جای نهایی پیش از نمایش: QDialog در showEvent خودش را وسط
         # پنجرهٔ اصلی می‌گذارد، یعنی پنجره اول گوشهٔ صفحه باز و بعد
-        # جابه‌جا می‌شود — همان «یه چیزی قبلش باز میشه و سریع
-        # جایگزین میشه» (لاگ رویداد 3.5.2: Show در 0,0 و بعد Move).
-        # move پیش از نمایش آن جابه‌جایی را حذف می‌کند.
+        # جابه‌جا می‌شود. move پیش از نمایش آن را حذف می‌کند.
         center = self.frameGeometry().center()
         geo = dlg.frameGeometry()
         geo.moveCenter(center)
@@ -4116,28 +4254,19 @@ class ModernTranslatorApp(QMainWindow):
             geo.moveTop(max(avail.top(),
                             min(geo.top(), avail.bottom() - geo.height())))
         dlg.move(geo.topLeft())
-        # پنجرهٔ بومی ویندوز همین‌جا و در حالت پنهان ساخته می‌شود تا
-        # هزینه‌اش وسط نمایش نیفتد و تنظیمات یک‌باره باز شود؛ قاب
-        # بومی هم همان‌جا با تم هماهنگ می‌شود تا حاشیهٔ سیاه نیاید.
-        dlg.winId()
         apply_native_frame_theme(dlg, effective_theme(self.cfg),
                                  disable_transitions=True)
         dlg.ensurePolished()
         if dlg.layout() is not None:
             dlg.layout().activate()
-        # پیش‌نقاشی کامل پیش از نمایش: چیدمان و نقاشی همهٔ تب‌ها
-        # همین‌جا انجام می‌شود تا اولین فریمِ دیده‌شده کامل باشد،
-        # نه قاب خالی که بعد محتوا جایش را بگیرد (ویدیوی 3.5.3:
-        # پنجرهٔ کوچک خالی حدود ۱۰۰ میلی‌ثانیه پیش از تنظیمات).
         dlg.grab()
+        self._settings_open = True
         try:
-            # نمایش + نقاشی همزمان در همان نوبت رویداد؛ exec روی
-            # پنجرهٔ دیده‌شده همان حلقهٔ مودال را ادامه می‌دهد.
             dlg.show()
             dlg.repaint()
             dlg.exec()
         finally:
-            self._settings_dlg = None
+            self._settings_open = False
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
