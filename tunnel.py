@@ -153,6 +153,27 @@ IDENTITY_FILES = (
     "aether-masque-lastconn.toml",
 )
 
+# مسیر هویت جایگزین (3.5.10): اصلاح 3.5.8 فایل غیرقابل‌دسترس را
+# کنار می‌گذاشت، ولی وقتی مالک فایل Administrators است کاربر عادی
+# حتی جابه‌جایش هم نمی‌تواند بکند (اثبات زنده 2026-12-13 ساعت
+# 18:58: هر دو تلاش gool و MASQUE h2 با Access is denied مردند و
+# نردبان ایستاد). حالا اگر فایل هویتی نه باز شود نه کنار برود،
+# نردبان نمی‌میرد: همهٔ تلاش‌ها (gool و h3 و h2 و بقیه) به زیرپوشهٔ
+# هویتیِ متعلق به کاربر در همان پوشهٔ aether می‌روند و اتر آنجا
+# هویت تازه با مالکیت کاربر می‌سازد. انتخاب در identity-dir.txt
+# ثبت می‌شود تا اجرای بعدی همان هویت گرم جایگزین را ادامه دهد،
+# نه اینکه هر بار ثبت سرد تازه بسازد. فایل‌های قفل‌شدهٔ اصلی دست
+# نمی‌خورند و حذف نمی‌شوند.
+IDENTITY_FALLBACK_DIRS = (
+    "identity-user",
+    "identity-user-2",
+    "identity-user-3",
+    "identity-user-4",
+    "identity-user-5",
+)
+IDENTITY_DIR_MARKER = "identity-dir.txt"
+_IDENTITY_FALLBACK_RE = re.compile(r"identity-user(?:-[a-z0-9]+)*")
+
 BLOCKED_COUNTRIES = ["IR"]
 
 TUNNEL_DEFAULTS = {"mode": "auto", "psiphon": True, "region": "",
@@ -555,6 +576,10 @@ class TunnelManager:
         # سایفونِ همان aether را با والدش پیدا کنیم، حتی وقتی aether
         # مرده و سایفون یتیم شده است.
         self._last_aether_pid = 0
+        # پوشهٔ هویتی که _repair_identity_access برای این اجرا حل
+        # کرده است (اصلی یا جایگزین کاربر، 3.5.10)؛ None یعنی هنوز
+        # حل نشده و identity_dir() پوشهٔ اصلی را می‌دهد.
+        self._identity_dir = None
 
     def _set_route(self, provider, base_url, mode):
         """ثبت تصمیمِ مسیر برای ارائه‌دهنده/آدرس/حالتِ داده‌شده."""
@@ -1366,24 +1391,61 @@ class TunnelManager:
                     break
         return attempts
 
-    def _gool_identity_ready(self):
-        return os.path.isfile(
-            os.path.join(self.data_dir(), GOOL_IDENTITY_FILE))
-
-    def _repair_identity_access(self):
-        """هویت‌های غیرقابل‌دسترسی را پیش از نردبان کنار بگذار (3.5.8).
-
-        فایل هویتی که اجرای عادی برنامه نمی‌تواند بازش کند (مالک
-        Administrators از یک اجرای elevated قبلی + ACL محدود اتر)
-        هر تلاش MASQUE را با Access is denied می‌کشد. پوشهٔ داده
-        مال کاربر است، پس فایل را می‌شود تغییر نام داد حتی وقتی
-        خودش خواندنی نیست؛ اتر بعد هویت تازه با مالکیت کاربر
-        می‌سازد و مشکل برای همیشه حل می‌شود. فایل کنارگذاشته‌شده
-        حذف نمی‌شود. برمی‌گرداند فهرست فایل‌هایی که نه باز شدند
-        نه کنار رفتند (مثلاً قفل نمونهٔ زندهٔ دیگری) — نردبان با
-        توقف سریع روی خطای محلی آن حالت را هم محدود می‌کند.
+    def identity_dir(self):
+        """پوشه‌ای که فایل‌های هویت این اجرا در آن‌اند: اصلی، یا
+        جایگزینِ متعلق به کاربر وقتی اصلی قفل است (3.5.10). همهٔ
+        تلاش‌های نردبان (gool و h3 و h2 و بقیه) از همین پوشه
+        می‌خوانند، چون --masque-config/--wg-config و cwd اتر از
+        اینجا می‌آیند و بقیهٔ فایل‌های هویت از آن دو مشتق می‌شوند.
         """
-        folder = self.data_dir()
+        return self._identity_dir or self.data_dir()
+
+    def _marked_identity_dir(self):
+        """زیرپوشهٔ هویت جایگزینی که اجرای قبلی انتخاب و در
+        identity-dir.txt ثبت کرده است، یا None. نام اعتبارسنجی
+        می‌شود تا نشان خراب/دستکاری‌شده مسیر را از پوشهٔ داده
+        بیرون نبرد."""
+        try:
+            with open(os.path.join(self.data_dir(),
+                                   IDENTITY_DIR_MARKER),
+                      encoding="utf-8") as fh:
+                name = fh.read().strip()
+        except OSError:
+            return None
+        if not _IDENTITY_FALLBACK_RE.fullmatch(name):
+            return None
+        return os.path.join(self.data_dir(), name)
+
+    def _identity_candidate_dirs(self):
+        """نامزدهای پوشهٔ هویت به ترتیب اولویت: جایگزینِ ثبت‌شدهٔ
+        اجرای قبلی (هویت گرمش ادامه پیدا کند)، پوشهٔ اصلی، بعد
+        زیرپوشه‌های جایگزین کاربر."""
+        base = self.data_dir()
+        candidates = []
+        marked = self._marked_identity_dir()
+        if marked:
+            candidates.append(marked)
+        candidates.append(base)
+        for name in IDENTITY_FALLBACK_DIRS:
+            path = os.path.join(base, name)
+            if path not in candidates:
+                candidates.append(path)
+        return candidates
+
+    def _identity_candidate_usable(self, folder):
+        """این پوشه برای هویت این اجرا قابل استفاده است؟
+
+        فایل هویتی غیرقابل‌دسترس اول کنار گذاشته می‌شود (3.5.8؛
+        حذف نمی‌شود)؛ اگر کنار هم نرود — مالک Administrators و
+        کاربر عادی حق جابه‌جایی ندارد (3.5.10) — پوشه نامزد
+        رد می‌شود تا نردبان به جایگزین برود، نه اینکه بمیرد.
+        نوشتن‌پذیری خود پوشه هم آزموده می‌شود، چون اتر باید
+        هویت تازه و lastconn را همین‌جا بسازد.
+        برمی‌گرداند (usable, stuck_names)."""
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError:
+            return False, []
         stuck = []
         for name in IDENTITY_FILES:
             path = os.path.join(folder, name)
@@ -1408,7 +1470,103 @@ class TunnelManager:
                 self._log(
                     f"Identity file {name} is not accessible and "
                     "could not be moved aside.")
-        return stuck
+        if stuck:
+            return False, stuck
+        probe = os.path.join(
+            folder,
+            f".identity-write-probe-{os.getpid()}-"
+            f"{threading.get_ident()}")
+        try:
+            with open(probe, "wb") as fh:
+                fh.write(b"")
+        except OSError:
+            return False, []
+        try:
+            os.remove(probe)
+        except OSError:
+            # ساخت موفق یعنی اتر می‌تواند هویت بسازد؛ حذف نشدن
+            # فایل آزمایشی (مثلاً ACL بدون حق حذف فرزند) پوشه را
+            # رد نمی‌کند.
+            pass
+        return True, []
+
+    def _gool_identity_ready(self):
+        folder = (self._identity_dir
+                  or self._marked_identity_dir()
+                  or self.data_dir())
+        path = os.path.join(folder, GOOL_IDENTITY_FILE)
+        if not os.path.isfile(path):
+            return False
+        try:
+            with open(path, "r+b"):
+                pass
+        except OSError:
+            # هست ولی این کاربر نمی‌تواند بازش کند: برای نردبان
+            # آماده نیست و ثبت هویت جایگزین سرد حساب می‌شود.
+            return False
+        return True
+
+    def _repair_identity_access(self):
+        """پوشهٔ هویت این اجرا را پیش از نردبان حل کن (3.5.8+3.5.10).
+
+        فایل هویتی که اجرای عادی برنامه نمی‌تواند بازش کند (مالک
+        Administrators از یک اجرای elevated قبلی + ACL محدود اتر)
+        هر تلاش MASQUE را با Access is denied می‌کشد. اول کنار
+        گذاشتنش آزموده می‌شود (3.5.8)؛ اگر آن هم ممکن نبود
+        (3.5.10، اثبات زنده 2026-12-13) نردبان نمی‌میرد: همهٔ
+        تلاش‌ها به زیرپوشهٔ هویتیِ متعلق به کاربر می‌روند و اتر
+        آنجا هویت تازه می‌سازد. انتخاب جایگزین در نشان ثبت
+        می‌شود تا اجرای بعدی همان هویت گرم را ادامه دهد.
+        برمی‌گرداند [] وقتی پوشه‌ای قابل استفاده پیدا شد؛ فقط
+        وقتی هیچ نامزدی کار نکرد فهرست فایل‌های گیرکرده را
+        برمی‌گرداند و توقف سریع روی خطای محلی آن را محدود می‌کند.
+        """
+        base = self.data_dir()
+        stuck_all = []
+        for folder in self._identity_candidate_dirs():
+            usable, stuck = self._identity_candidate_usable(folder)
+            stuck_all.extend(stuck)
+            if usable:
+                return self._adopt_identity_dir(base, folder)
+        # آخرین چاره: زیرپوشهٔ تازه با نام یکتا، تا حتی اگر هر
+        # پنج جایگزین ثابت هم قفل بودند نردبان به اتصال برسد؛
+        # نشان آن را برای اجرای بعدی نگه می‌دارد.
+        for extra in range(3):
+            name = (f"identity-user-{int(time.time() * 1000):x}-"
+                    f"{os.getpid():x}-{extra}")
+            folder = os.path.join(base, name)
+            usable, stuck = self._identity_candidate_usable(folder)
+            stuck_all.extend(stuck)
+            if usable:
+                return self._adopt_identity_dir(base, folder)
+        self._identity_dir = base
+        return stuck_all
+
+    def _adopt_identity_dir(self, base, folder):
+        changed = self._identity_dir != folder
+        self._identity_dir = folder
+        marker = os.path.join(base, IDENTITY_DIR_MARKER)
+        if folder == base:
+            # پوشهٔ اصلی سالم است؛ نشان جایگزین کهنه (اگر بود و
+            # نامزدش رد شده بود) دیگر لازم نیست.
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
+        else:
+            if changed:
+                self._log(
+                    "Tunnel identity files in the main folder are "
+                    "not accessible to this user - using the "
+                    f"alternate identity folder "
+                    f"{os.path.basename(folder)} so the secure "
+                    "connection can still be established…")
+            try:
+                with open(marker, "w", encoding="utf-8") as fh:
+                    fh.write(os.path.basename(folder) + "\n")
+            except OSError:
+                pass
+        return []
 
     def _last_error_line(self):
         """آخرین خط خطای اتر از خروجی تلاش جاری (برای گزارش و
@@ -1475,16 +1633,20 @@ class TunnelManager:
             "--bind", f"127.0.0.1:{self.socks_port}",
             "--http-proxy", f"127.0.0.1:{self.http_port}",
             "--masque-config",
-            os.path.join(self.data_dir(), "aether-masque.toml"),
+            os.path.join(self.identity_dir(), "aether-masque.toml"),
             "--wg-config",
-            os.path.join(self.data_dir(), "aether.toml"),
+            os.path.join(self.identity_dir(), "aether.toml"),
         ]
         return args
 
     def _spawn_attempt(self, attempt, sni=None):
-        os.makedirs(self.data_dir(), exist_ok=True)
+        os.makedirs(self.identity_dir(), exist_ok=True)
         args = self.build_args(attempt, sni)
-        kwargs = {"cwd": self.data_dir(), "stdin": subprocess.DEVNULL,
+        # cwd همان پوشهٔ هویت حل‌شده است (3.5.10): هر فایل نسبی
+        # دیگری هم که اتر بسازد در جایگزین کاربر می‌نشیند، نه
+        # کنار فایل‌های قفل‌شدهٔ اصلی.
+        kwargs = {"cwd": self.identity_dir(),
+                  "stdin": subprocess.DEVNULL,
                   "stdout": subprocess.PIPE,
                   "stderr": subprocess.STDOUT,
                   "env": self._aether_env()}
@@ -1516,7 +1678,7 @@ class TunnelManager:
             pass
 
     def _archive_identity(self):
-        folder = self.data_dir()
+        folder = self.identity_dir()
         stamp = time.strftime("%Y-%m-%dT%H-%M-%S", time.gmtime())
         dead = os.path.join(folder, f".dead-{stamp}")
         try:
@@ -1738,6 +1900,7 @@ class TunnelManager:
             self.last_error = "cancelled"
             return self._emit({"state": "error"})
         self._clear_stop()
+        budget_was_default = budget_s is None
         if budget_s is None:
             # 3.5.8: هیچ ensureای بدون سقف نمی‌ماند (مانیتور و تست
             # اتصال بودجه نمی‌دادند و نردبان شکست‌خورده ~۸٫۵ دقیقه
@@ -1900,7 +2063,16 @@ class TunnelManager:
         # elevated قبلی) پیش از اولین تلاش کنار برود تا اتر هویت
         # تازه بسازد؛ وگرنه هر تلاش MASQUE با Access is denied
         # می‌میرد و نردبان بیهوده کل اسلات‌ها را می‌سوزاند.
+        # 3.5.10: اگر کنار هم نرفت، پوشهٔ هویت جایگزین کاربر
+        # انتخاب می‌شود و همهٔ تلاش‌ها از همان‌جا می‌روند.
         self._repair_identity_access()
+        if budget_was_default:
+            # بودجهٔ پیش‌فرض با هویت حل‌شده دوباره سنجیده شود:
+            # هویت اصلی قفل و جایگزین خالی یعنی ثبت سرد gool و
+            # سقف سرد، نه سقف گرمِ هویت غیرقابل‌دسترس.
+            budget_s = (LADDER_BUDGET_S if self._gool_identity_ready()
+                        else LADDER_COLD_BUDGET_S)
+            deadline = time.monotonic() + max(0, budget_s)
         self.using_tunnel = False
         self._direct_ok_route = None
         self.last_ladder = []

@@ -15,6 +15,7 @@ kaman ai translator v3 — ترجمهٔ کتاب‌های PDF/EPUB با هوش �
     سازگار با OpenAI (Ollama/LM Studio/…)، تم سیستم/دارک/لایت
 """
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -5198,8 +5199,157 @@ class ModernTranslatorApp(QMainWindow):
         self.btn_copy.setText(S("copy"))
 
 
+# ============================== تک‌نمونه‌ای ==============================
+# 3.5.10: اجرای دوم برنامه — حتی نسخهٔ دیگری با نام exe متفاوت —
+# نباید نمونهٔ دوم با تونل دوم بسازد (اثبات زنده 2026-12-13: نمونهٔ
+# 3.5.7 از 17:20 و نمونهٔ 3.5.9 از 18:57 هم‌زمان باز بودند و دومی
+# روی فایل‌های هویت قفل‌شده مرد). موتکس نام‌دار ویندوز مستقل از نام
+# exe و نسخه است و به پوشهٔ پروفایل (تنظیمات/هویت تونل) گره خورده:
+# دو اجرا با یک پروفایل یکی می‌شوند، پروفایل جدا عمداً جداست.
+# اجرای دوم پنجرهٔ موجود را جلو می‌آورد؛ اگر پنجره‌ای پیدا نشد با
+# پیام روشن بسته می‌شود و هیچ تونلی نمی‌سازد.
+_SINGLE_INSTANCE_HANDLE = None
+_SINGLE_INSTANCE_PID_FILE = "single-instance.pid"
+
+
+def _single_instance_mutex_name(profile_dir=None):
+    folder = profile_dir or core.config_dir()
+    key = os.path.normcase(os.path.abspath(folder))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    return f"Local\\KamanAITranslator.SingleInstance.{digest}"
+
+
+def _acquire_single_instance():
+    """True یعنی این اجرا نمونهٔ اصلی است و ادامه می‌دهد؛ False
+    یعنی نمونه‌ای با همین پروفایل از قبل باز است. روی غیرویندوز
+    و وقتی ساخت موتکس خودش شکست بخورد، برنامه قفل نمی‌شود."""
+    global _SINGLE_INSTANCE_HANDLE
+    if sys.platform != "win32":
+        return True
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [
+            ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        handle = kernel32.CreateMutexW(
+            None, False, _single_instance_mutex_name())
+        if not handle:
+            return True
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+            return False
+        # دسته تا پایان پروسس زنده می‌ماند؛ بستنش موتکس را آزاد
+        # می‌کرد و نمونهٔ دوم راه می‌افتاد.
+        _SINGLE_INSTANCE_HANDLE = handle
+    except Exception:
+        return True
+    try:
+        pid_path = os.path.join(
+            core.config_dir(), _SINGLE_INSTANCE_PID_FILE)
+        with open(pid_path, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    except OSError:
+        pass
+    return True
+
+
+def _release_single_instance_pid():
+    try:
+        pid_path = os.path.join(
+            core.config_dir(), _SINGLE_INSTANCE_PID_FILE)
+        with open(pid_path, encoding="utf-8") as fh:
+            if fh.read().strip() != str(os.getpid()):
+                return
+        os.remove(pid_path)
+    except OSError:
+        pass
+
+
+def _activate_existing_instance():
+    """پنجرهٔ نمونهٔ موجود را جلو بیاور؛ True یعنی پیدا و فعال شد.
+    اول پنجرهٔ همان پروسسی که pidش ثبت شده، وگرنه هر پنجرهٔ
+    مترجم؛ چند ثانیه صبر می‌کند تا نمونه‌ای که تازه در حال بالا
+    آمدن است پنجره‌اش را بسازد."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        want_pid = 0
+        try:
+            pid_path = os.path.join(
+                core.config_dir(), _SINGLE_INSTANCE_PID_FILE)
+            with open(pid_path, encoding="utf-8") as fh:
+                want_pid = int(fh.read().strip() or 0)
+        except (OSError, ValueError):
+            want_pid = 0
+        enum_proc = ctypes.WINFUNCTYPE(
+            ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def find_window():
+            found = []
+
+            def callback(hwnd, _lparam):
+                if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+                    return True
+                pid = ctypes.c_ulong(0)
+                user32.GetWindowThreadProcessId(
+                    ctypes.c_void_p(hwnd), ctypes.byref(pid))
+                if want_pid and pid.value == want_pid:
+                    found.append(hwnd)
+                    return False
+                length = user32.GetWindowTextLengthW(
+                    ctypes.c_void_p(hwnd))
+                if length:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(
+                        ctypes.c_void_p(hwnd), buf, length + 1)
+                    if buf.value.lower().startswith(
+                            "kaman ai translator v"):
+                        found.append(hwnd)
+                        return False
+                return True
+
+            user32.EnumWindows(enum_proc(callback), None)
+            return found[0] if found else None
+
+        for _ in range(30):
+            hwnd = find_window()
+            if hwnd:
+                user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
+                user32.BringWindowToTop(ctypes.c_void_p(hwnd))
+                user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+                return True
+            time.sleep(0.1)
+    except Exception:
+        return False
+    return False
+
+
+def _show_already_running_message():
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MessageBoxW(
+            None,
+            "مترجم هوش مصنوعی کمن از قبل باز است؛ نمونهٔ دوم "
+            "ساخته نشد.\n"
+            "Kaman AI Translator is already running; a second "
+            "instance was not started.",
+            "Kaman AI Translator",
+            0x00000040 | 0x00010000,  # MB_ICONINFORMATION | MB_SETFOREGROUND
+        )
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
     import atexit
+    if not _acquire_single_instance():
+        if not _activate_existing_instance():
+            _show_already_running_message()
+        sys.exit(0)
+    atexit.register(_release_single_instance_pid)
     app = QApplication(sys.argv)
     window = ModernTranslatorApp()
     window.show()
