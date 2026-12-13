@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""3.5.3: settings window has no black frame in light theme (palette
+"""3.5.4: settings window has no black frame in light theme (palette
 background, no WA_OpaquePaintEvent), dialog opens already centered
 (no post-show move), tunnel pill restyles with theme and language.
 Qt offscreen."""
@@ -104,7 +104,7 @@ class Settings353TestCase(unittest.TestCase):
         self.app.processEvents()
 
     def test_version_is_353(self):
-        self.assertEqual(core.APP_VERSION, "3.5.3")
+        self.assertEqual(core.APP_VERSION, "3.5.4")
 
 
 if __name__ == "__main__":

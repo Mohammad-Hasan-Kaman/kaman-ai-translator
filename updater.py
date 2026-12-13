@@ -85,14 +85,24 @@ class CoreUpdater:
     """
 
     def __init__(self, vendor_dir, data_dir, tunnel_manager=None,
-                 fetcher=None, on_log=None):
+                 fetcher=None, on_log=None, on_progress=None):
         self.vendor_dir = vendor_dir
         self.data_dir = data_dir
         self.manager = tunnel_manager
         self._fetcher = fetcher
         self.on_log = on_log
+        self.on_progress = on_progress
 
     # ------------------------------------------------------------ ابزار
+
+    def _progress(self, stage):
+        # مرحلهٔ جاری آپدیت برای نمایش زنده در رابط (3.5.4): کاربر
+        # باید همان‌جا ببیند نصب در چه مرحله‌ای است، نه دکمهٔ خاموش.
+        if self.on_progress:
+            try:
+                self.on_progress(stage)
+            except Exception:
+                pass
 
     def _log(self, text):
         if self.on_log:
@@ -407,6 +417,7 @@ class CoreUpdater:
             self._stop_manager_for_update()
 
     def update_aether(self, force=False):
+        self._progress("checking")
         latest = self._aether_latest()
         current = self.aether_current_version()
         if not force and current and latest["version"] <= current:
@@ -415,6 +426,7 @@ class CoreUpdater:
                     "latest": version_str(latest["version"])}
         if not os.access(self.vendor_dir, os.W_OK):
             raise UpdateError("vendor-not-writable")
+        self._progress("downloading")
         zip_bytes, verification = self._download_verified_zip(latest)
         staging = os.path.join(
             self.data_dir, "vendor-staging",
@@ -435,8 +447,10 @@ class CoreUpdater:
             if was_tunnel_up and not self._stop_manager_for_update():
                 raise UpdateError("tunnel-stop-failed")
             swap_started = True
+            self._progress("installing")
             self._swap_files(staging, backup, swapped)
             health_started = True
+            self._progress("health")
             self._aether_health(latest["version"], was_tunnel_up)
         except Exception as exc:
             if not swap_started:
@@ -470,6 +484,7 @@ class CoreUpdater:
     # ------------------------------------------------- آپدیت لیست سایفون
 
     def update_psiphon_servers(self, force=False):
+        self._progress("downloading")
         state = psiphon_servers.list_state(self.vendor_dir, self.active_dir)
         headers = {}
         if state["published_at"] and not force:
@@ -483,6 +498,7 @@ class CoreUpdater:
         if status != 200 or not body:
             raise UpdateError(f"psiphon-download-http-{status}")
         # امضا + حداقل ورودی پیش از هر جایگزینی بررسی می‌شود
+        self._progress("verifying")
         try:
             _entries, count = psiphon_servers.verify(body)
         except psiphon_servers.PsiphonListError as exc:
@@ -502,6 +518,7 @@ class CoreUpdater:
             shutil.copy2(active, os.path.join(
                 backup, psiphon_servers.LIST_FILE))
         try:
+            self._progress("installing")
             psiphon_servers.install_list(
                 body, active, published_at or time.time())
             # سلامت: ورودی‌ها از لیست تازه باز شوند و کافی باشند
@@ -511,6 +528,7 @@ class CoreUpdater:
                 os.remove(mark)
             except OSError:
                 pass
+            self._progress("health")
             entries_path = psiphon_servers.entries_file(self.active_dir)
             if not entries_path:
                 raise UpdateError("health-entries-missing")

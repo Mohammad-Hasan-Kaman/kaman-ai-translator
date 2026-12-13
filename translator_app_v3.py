@@ -244,7 +244,7 @@ WINDOW_BG = {"dark": "#171713", "light": "#f3f0e8"}
 WINDOW_FG = {"dark": "#ede9df", "light": "#2b2723"}
 
 
-def apply_native_frame_theme(widget, mode):
+def apply_native_frame_theme(widget, mode, disable_transitions=False):
     """قاب بومی ویندوز (نوار عنوان و حاشیه) را با تم برنامه هماهنگ
     می‌کند؛ وگرنه در تم روشن برنامه و تم تیرهٔ ویندوز، دور پنجره
     حاشیهٔ سیاه می‌ماند (گزارش 3.5.2). روی ویندوز ۱۰ فقط حالت
@@ -269,6 +269,12 @@ def apply_native_frame_theme(widget, mode):
         _set(34, _colorref(WINDOW_BG[mode]))   # DWMWA_BORDER_COLOR
         _set(35, _colorref(WINDOW_BG[mode]))   # DWMWA_CAPTION_COLOR
         _set(36, _colorref(WINDOW_FG[mode]))   # DWMWA_TEXT_COLOR
+        if disable_transitions:
+            # انیمیشن باز شدن ویندوز پنجره را اول کوچک و خالی نشان
+            # می‌دهد و بعد به اندازهٔ نهایی می‌رساند؛ همان «یه چیزی
+            # قبلش باز میشه» (ویدیوی کاربر، 3.5.3). برای دیالوگ
+            # تنظیمات خاموشش می‌کنیم تا یک‌باره باز شود.
+            _set(3, 1)   # DWMWA_TRANSITIONS_FORCEDISABLED
     except Exception:
         pass
 
@@ -537,6 +543,11 @@ STRINGS = {
         "upd_checking": "در حال بررسی…",
         "upd_updating": "در حال آپدیت…",
         "upd_done": "آپدیت انجام شد",
+        "upd_stage_checking": "در حال بررسی آخرین نسخه…",
+        "upd_stage_downloading": "در حال دانلود…",
+        "upd_stage_verifying": "در حال بررسی درستی فایل…",
+        "upd_stage_installing": "در حال نصب…",
+        "upd_stage_health": "در حال تست سلامت…",
         "upd_failed": "آپدیت انجام نشد: {detail}",
         "upd_disruption_title": "اختلال در آپدیت هسته",
         "upd_disruption": "آپدیت هسته باعث اختلال در برنامه شد و نسخهٔ قبلی برگردانده شد. لطفاً آخرین نسخهٔ برنامه را دانلود و نصب کنید.",
@@ -805,6 +816,11 @@ STRINGS = {
         "upd_checking": "Checking…",
         "upd_updating": "Updating…",
         "upd_done": "Update complete",
+        "upd_stage_checking": "Checking for the latest version…",
+        "upd_stage_downloading": "Downloading…",
+        "upd_stage_verifying": "Verifying the download…",
+        "upd_stage_installing": "Installing…",
+        "upd_stage_health": "Running health check…",
         "upd_failed": "Update failed: {detail}",
         "upd_disruption_title": "Core update disruption",
         "upd_disruption": "Updating the core disrupted the program and the previous version was restored. Please download and install the latest version of the program.",
@@ -1436,6 +1452,7 @@ class UpdaterWorker(QThread):
 
     done = pyqtSignal(object)          # نتیجهٔ check یا update
     failed = pyqtSignal(str, bool)     # پیام، اختلال؟
+    progress = pyqtSignal(str)         # مرحلهٔ جاری نصب (3.5.4)
 
     def __init__(self, action, engine_id=None):
         super().__init__()
@@ -1450,6 +1467,7 @@ class UpdaterWorker(QThread):
                 data_dir=core.config_dir(),
                 tunnel_manager=manager,
                 on_log=_log_monitor,
+                on_progress=lambda stage: self.progress.emit(stage),
             )
             if self.action == "status":
                 self.done.emit({"action": "status",
@@ -2330,6 +2348,7 @@ class SettingsDialog(QDialog):
         upd_btn_row.addWidget(self.lbl_upd_status, 1)
         self._grp_updater.addLayout(upd_btn_row)
         self._upd_worker = None
+        self._upd_stage = None
         self._deferred_done = False
         # وضعیت هسته‌ها (اجرای aether --version و خواندن لیست سایفون)
         # دیگر در سازنده نیست؛ بعد از نمایش پنجره و در ترد جدا می‌آید
@@ -2434,6 +2453,7 @@ class SettingsDialog(QDialog):
         self._upd_set_busy(
             True, S("upd_checking") if action == "check" else S("upd_updating"))
         worker = UpdaterWorker(action, engine_id)
+        worker.progress.connect(self._upd_progress)
         worker.done.connect(self._upd_done)
         worker.failed.connect(self._upd_failed)
         worker.finished.connect(self._upd_worker_finished)
@@ -2446,8 +2466,15 @@ class SettingsDialog(QDialog):
     def _upd_update(self, engine_id):
         self._upd_start("update", engine_id)
 
+    def _upd_progress(self, stage):
+        # پیشرفت نصب همان‌جا و زنده دیده می‌شود و با تعویض تب هم
+        # می‌ماند، چون وضعیت در خود دیالوگ نگه داشته می‌شود (3.5.4).
+        self._upd_stage = stage
+        self.lbl_upd_status.setText(S(f"upd_stage_{stage}"))
+
     def _upd_done(self, payload):
         self._upd_set_busy(False)
+        self._upd_stage = None
         if payload.get("action") == "update":
             self.lbl_upd_status.setText(S("upd_done"))
         else:
@@ -2456,7 +2483,19 @@ class SettingsDialog(QDialog):
             self.lbl_upd_failure.setVisible(bool(payload["failure"]))
             if payload["failure"]:
                 self._expand_adv_group("updater")
-        self._upd_refresh_status(payload.get("rows"))
+        rows = payload.get("rows")
+        if payload.get("action") == "update" and rows:
+            # بعد از نصب موفق همان لحظه «به‌روز است» و نسخهٔ تازه
+            # نشان داده می‌شود؛ status() به‌تنهایی update_available
+            # را نامعلوم می‌گذارد و کاربر مجبور به بررسی دستی می‌شد.
+            result = payload.get("result") or {}
+            for row in rows:
+                if row.get("id") == result.get("id"):
+                    row["update_available"] = False
+                    if result.get("to"):
+                        row["current"] = result["to"]
+                        row["latest"] = result["to"]
+        self._upd_refresh_status(rows)
 
     def _upd_failed(self, message, disruption):
         self._upd_set_busy(False)
@@ -4081,11 +4120,21 @@ class ModernTranslatorApp(QMainWindow):
         # هزینه‌اش وسط نمایش نیفتد و تنظیمات یک‌باره باز شود؛ قاب
         # بومی هم همان‌جا با تم هماهنگ می‌شود تا حاشیهٔ سیاه نیاید.
         dlg.winId()
-        apply_native_frame_theme(dlg, effective_theme(self.cfg))
+        apply_native_frame_theme(dlg, effective_theme(self.cfg),
+                                 disable_transitions=True)
         dlg.ensurePolished()
         if dlg.layout() is not None:
             dlg.layout().activate()
+        # پیش‌نقاشی کامل پیش از نمایش: چیدمان و نقاشی همهٔ تب‌ها
+        # همین‌جا انجام می‌شود تا اولین فریمِ دیده‌شده کامل باشد،
+        # نه قاب خالی که بعد محتوا جایش را بگیرد (ویدیوی 3.5.3:
+        # پنجرهٔ کوچک خالی حدود ۱۰۰ میلی‌ثانیه پیش از تنظیمات).
+        dlg.grab()
         try:
+            # نمایش + نقاشی همزمان در همان نوبت رویداد؛ exec روی
+            # پنجرهٔ دیده‌شده همان حلقهٔ مودال را ادامه می‌دهد.
+            dlg.show()
+            dlg.repaint()
             dlg.exec()
         finally:
             self._settings_dlg = None
