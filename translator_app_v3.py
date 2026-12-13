@@ -2148,6 +2148,7 @@ class SettingsDialog(QDialog):
         self.lbl_tunnel_browser_addr.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        self.lbl_tunnel_browser_addr.setCursor(Qt.CursorShape.ArrowCursor)
         addr_row.addWidget(self.lbl_tunnel_browser_addr, 1)
         self.btn_copy_browser_addr = QPushButton(S("tunnel_browser_addr_copy"))
         # تا وقتی نشانی واقعی نیامده دکمه خاموش است؛ تازه‌سازی بعد از
@@ -2260,6 +2261,7 @@ class SettingsDialog(QDialog):
         self.lbl_data_dir.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        self.lbl_data_dir.setCursor(Qt.CursorShape.ArrowCursor)
         data_row.addWidget(self.lbl_data_dir, 1)
         self.btn_open_data = QPushButton(S("open_folder"))
         self.btn_open_data.setToolTip(S("open_folder_tip"))
@@ -4038,6 +4040,10 @@ class ModernTranslatorApp(QMainWindow):
 
         self.txt_source = QTextEdit()
         self.txt_source.setReadOnly(True)
+        # 3.5.12: پنل فقط‌خواندنی ورودی متنی نیست؛ نشانگر تایپ
+        # (I-beam) پیش‌فرض Qt روی viewport آن می‌نشست و کاربر حس
+        # می‌کرد نشانگر کل برنامه به حالت تایپ درآمده است.
+        self.txt_source.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self.txt_source.setFont(QFont("Georgia", 11))
         self.txt_source.setVisible(False)
         self.txt_source.setPlaceholderText(S("source_placeholder"))
@@ -4051,6 +4057,9 @@ class ModernTranslatorApp(QMainWindow):
         self.lbl_output_title.setStyleSheet("font-weight: bold;")
         self.txt_output = QTextEdit()
         self.txt_output.setReadOnly(True)
+        # 3.5.12: مثل پنل مبدأ — خروجی فقط‌خواندنی است و نشانگرش
+        # باید پیکان اصلی باشد، نه تایپ؛ انتخاب متن همچنان کار می‌کند.
+        self.txt_output.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self.txt_output.setFont(QFont("Georgia", 12))
         self.txt_output.setText(S("output_placeholder"))
         translation_column.addWidget(self.lbl_output_title)
