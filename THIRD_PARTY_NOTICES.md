@@ -5,7 +5,7 @@ projects. Their licenses are reproduced below, and the unmodified source
 for each project is available at the linked repository. No source code of
 these projects was modified; the distributed executables are the official
 release binaries, executed as external processes. The translator's own
-code stays under the MIT License (see `LICENSE`).
+code is licensed under the GNU General Public License v3.0 (see `LICENSE`).
 
 ---
 
@@ -31,7 +31,7 @@ code stays under the MIT License (see `LICENSE`).
 ## PattN — patterniha/PattN (reference only, no code used)
 - **License:** GNU General Public License v3.0 (GPL-3.0)
 - **Repository:** https://github.com/patterniha/PattN
-- **Used for:** nothing is bundled or copied. PattN (a fork of 2dust/v2rayN) was studied as a user-experience reference for the secure-connection settings only — ideas and patterns, no code entered this MIT-licensed codebase.
+- **Used for:** nothing is bundled or copied. PattN (a fork of 2dust/v2rayN) was studied as a user-experience reference for the secure-connection settings only — ideas and patterns, no code entered this codebase.
 
 ---
 

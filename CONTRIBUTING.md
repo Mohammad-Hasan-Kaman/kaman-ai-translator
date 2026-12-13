@@ -131,4 +131,4 @@ Feature ideas are welcome too — please describe the *problem* you are solving,
 
 ## License
 
-By contributing you agree that your contributions are licensed under the [MIT License](LICENSE), the same license as the project.
+By contributing you agree that your contributions are licensed under the [GNU General Public License v3.0](LICENSE), the same license as the project.

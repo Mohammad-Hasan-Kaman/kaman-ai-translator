@@ -23,7 +23,7 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-orange?logo=python" alt="Python">
   <img src="https://img.shields.io/badge/UI-PyQt6%20·%20FA%2FEN-3b82f6" alt="UI: PyQt6, Persian/English">
   <img src="https://img.shields.io/badge/tests-488%20offline%20checks-brightgreen" alt="488 offline tests">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-green" alt="GPL-3.0 License">
 </p>
 
 ---
@@ -405,7 +405,7 @@ Issues, bug reports and pull requests are welcome — please read [CONTRIBUTING.
 
 ## License
 
-Distributed under the [MIT License](LICENSE).
+Distributed under the [GNU General Public License v3.0](LICENSE). Copyright (c) 2026 Mohammad Hasan Kaman.
 Free to use, modify and share — even commercially.
 
 ---

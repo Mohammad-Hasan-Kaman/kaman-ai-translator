@@ -58,7 +58,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "E:\translator-build\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 ; Secure-connection tunnel (Aether core v2.5.0 + Psiphon), shipped
-; untouched beside the MIT-licensed app. The executable also carries
+; untouched beside the GPL-3.0-licensed app. The executable also carries
 ; these files inside itself; the installed copies keep the bundle
 ; auditable and its licenses readable next to the app.
 Source: "vendor\aether\aether.exe"; DestDir: "{app}\vendor\aether"; Flags: ignoreversion; Check: ShouldInstallAetherCore
