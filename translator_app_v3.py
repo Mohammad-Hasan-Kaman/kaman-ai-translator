@@ -24,6 +24,7 @@ import sys
 import copy
 import ctypes
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 import socket
 import urllib.parse
@@ -2073,6 +2074,7 @@ class BatchWorker(QThread):
         self._cancel = False
         self._paused = False
         self._cfg_dirty = False   # تنظیمات ویرایش‌شده حین توقف
+        self._stop_event = threading.Event()  # 3.5.21: سهمیه/خطا در حالت موازی
 
     # --- کنترل ---
     def is_paused(self):
@@ -2113,95 +2115,156 @@ class BatchWorker(QThread):
                 raise CancelledError()
             time.sleep(0.1)
 
+    def _page_continue(self):
+        return self._continue() and not self._stop_event.is_set()
+
+    def _one_page(self, page, engine, doc, context):
+        """ترجمهٔ یک صفحه؛ (متن، دنبالهٔ کانتکست) برمی‌گرداند."""
+        page_obj = doc.load_page(page)
+        self.page_started.emit(page)
+        req_count = {"n": 0}
+        req_lock = threading.Lock()
+
+        def req_suffix():
+            return (" — " + S("wk_requests", n=num(req_count["n"]))) \
+                if req_count["n"] else ""
+
+        def on_prog(i, n, page=page):
+            self.page_status.emit(
+                S("wk_page_chunk", p=page + 1, i=i, n=n) + req_suffix())
+
+        def on_requests(n, page=page):
+            with req_lock:
+                req_count["n"] = n
+            self.page_status.emit(
+                S("wk_page_working", p=page + 1) + req_suffix())
+
+        streamed_chars = {"n": 0}
+
+        def on_partial(text, page=page):
+            with req_lock:
+                streamed_chars["n"] += len(text or "")
+                count = streamed_chars["n"]
+            self.page_status.emit(S(
+                "wk_page_streaming", p=page + 1,
+                n=num(count)) + req_suffix())
+
+        (text, tail, source), _engine = _call_with_location_retry(
+            self.cfg, engine,
+            lambda eng: translate_page(
+                eng, page_obj, self.cfg, self.direction,
+                context_tail=context,
+                structure_block=self.structure_block,
+                on_progress=on_prog, on_partial=on_partial,
+                on_requests=on_requests,
+                should_continue=self._page_continue,
+                source_path=self.source_path,
+                rich_context=self.rich_context,
+            ),
+            should_continue=self._page_continue,
+        )
+        notice = core.pop_fallback_notice(engine)
+        if notice:
+            self.page_status.emit("⚠️ " + notice)
+        # در حالت حداکثری بازبینی داخل translate_page انجام شده؛
+        # QC جدا فقط برای حالت سریع است تا درخواست سوم ساخته نشود.
+        if (self.qc and source
+                and core.quality_mode_of(self.cfg) == "fast"):
+            if not self._page_continue():
+                raise CancelledError()
+            self.page_status.emit(S("wk_qc", p=page + 1))
+            text = review_translation(
+                engine, source, text, self.direction, self.cfg)
+        return text, tail
+
     def run(self):
         done_this_run = 0
         try:
-            engine = _make_engine_with_route(self.cfg)
             todo = self.job.missing_pages(self.start_page, self.end_page)
             total_todo = len(todo)
             if total_todo == 0:
                 self.finished_batch.emit(S("wk_all_done"))
                 return
-
-            context = self.job.context_tail
+            initial_context = self.job.context_tail
             self.page_progress.emit(0, total_todo)
 
-            for page in todo:
-                if not self._continue():
-                    raise CancelledError()
-                if self._cfg_dirty:
-                    engine = _make_engine_with_route(self.cfg)  # تنظیمات جدید (کلید/مدل/آدرس) اعمال شد
-                    self._cfg_dirty = False
-                page_obj = self.doc.load_page(page)
-                self.page_started.emit(page)
+            # 3.5.21: صفحه‌های کل کتاب موازی (سقف امن ۳ صفحه و سقف
+            # سراسری ۳ درخواست هم‌زمان در هسته)، وقتی فاصلهٔ عمدی
+            # بین درخواست‌ها صفر است. هر صفحه موتور و سند خودش را
+            # دارد؛ ذخیره زیر قفل است؛ سهمیه/خطا بقیه را متوقف
+            # می‌کند و صفحه‌های تمام‌شده ذخیره می‌مانند.
+            parallel = (self.delay <= 0 and total_todo > 1
+                        and bool(self.source_path))
+            if parallel:
+                job_lock = threading.Lock()
+                tails = {}
+                state = {"done": 0, "error": None}
 
-                req_count = {"n": 0}
+                def task(page):
+                    if not self._page_continue():
+                        raise CancelledError()
+                    doc = pymupdf.open(self.source_path)
+                    try:
+                        engine = _make_engine_with_route(self.cfg)
+                        text, tail = self._one_page(
+                            page, engine, doc, initial_context)
+                    finally:
+                        doc.close()
+                    with job_lock:
+                        self.job.set(page, text)
+                        tails[page] = tail
+                        self.job.save()
+                        state["done"] += 1
+                        done_now = state["done"]
+                    self.page_done.emit(page, text)
+                    self.page_progress.emit(done_now, total_todo)
+                    return page
 
-                def req_suffix():
-                    return (" — " + S("wk_requests", n=num(req_count["n"]))) \
-                        if req_count["n"] else ""
-
-                def on_prog(i, n, page=page):
-                    self.page_status.emit(
-                        S("wk_page_chunk", p=page + 1, i=i, n=n)
-                        + req_suffix())
-
-                def on_requests(n, page=page):
-                    req_count["n"] = n
-                    self.page_status.emit(
-                        S("wk_page_working", p=page + 1) + req_suffix())
-
-                streamed_chars = {"n": 0}
-
-                def on_partial(text, page=page):
-                    # 3.4.19: پیشرفت زندهٔ استریم در خط وضعیت — سکوتِ
-                    # طولانی دیگر با «در حال ترجمه» تنها دیده نمی‌شود.
-                    streamed_chars["n"] += len(text or "")
-                    self.page_status.emit(S(
-                        "wk_page_streaming", p=page + 1,
-                        n=num(streamed_chars["n"])) + req_suffix())
-
-                (text, context, source), engine = _call_with_location_retry(
-                    self.cfg, engine,
-                    lambda eng: translate_page(
-                        eng, page_obj, self.cfg, self.direction,
-                        context_tail=context,
-                        structure_block=self.structure_block,
-                        on_progress=on_prog, on_partial=on_partial,
-                        on_requests=on_requests,
-                        should_continue=self._continue,
-                        source_path=self.source_path,
-                        rich_context=self.rich_context,
-                    ),
-                    should_continue=self._continue,
-                )
-                notice = core.pop_fallback_notice(engine)
-                if notice:
-                    self.page_status.emit("⚠️ " + notice)
-
-                # در حالت حداکثری بازبینی داخل translate_page انجام شده؛
-                # QC جدا فقط برای حالت سریع است تا درخواست سوم ساخته نشود.
-                if (self.qc and source
-                        and core.quality_mode_of(self.cfg) == "fast"):
+                workers = min(core.MAX_PARALLEL_REQUESTS, total_todo)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = {pool.submit(task, p): p for p in todo}
+                    for fut in as_completed(futures):
+                        try:
+                            fut.result()
+                        except CancelledError:
+                            if state["error"] is None and not self._cancel:
+                                continue
+                            self._stop_event.set()
+                            if state["error"] is None:
+                                state["error"] = CancelledError()
+                        except BaseException as exc:  # noqa: BLE001
+                            self._stop_event.set()
+                            if state["error"] is None:
+                                state["error"] = exc
+                done_this_run = state["done"]
+                if tails:
+                    with job_lock:
+                        self.job.context_tail = tails[max(tails)]
+                        self.job.save()
+                if state["error"] is not None:
+                    raise state["error"]
+            else:
+                engine = _make_engine_with_route(self.cfg)
+                context = initial_context
+                for page in todo:
                     if not self._continue():
                         raise CancelledError()
-                    self.page_status.emit(S("wk_qc", p=page + 1))
-                    text = review_translation(
-                        engine, source, text, self.direction, self.cfg
-                    )
+                    if self._cfg_dirty:
+                        engine = _make_engine_with_route(self.cfg)
+                        self._cfg_dirty = False
+                    text, context = self._one_page(
+                        page, engine, self.doc, context)
+                    self.job.set(page, text)
+                    self.job.context_tail = context
+                    self.job.save()
+                    self.page_done.emit(page, text)
+                    done_this_run += 1
+                    self.page_progress.emit(done_this_run, total_todo)
+                    if self.delay > 0:
+                        self._sleep(self.delay)
 
-                self.job.set(page, text)
-                self.job.context_tail = context
-                self.job.save()
-                self.page_done.emit(page, text)
-
-                done_this_run += 1
-                self.page_progress.emit(done_this_run, total_todo)
-
-                if self.delay > 0:
-                    self._sleep(self.delay)
-
-            remaining = len(self.job.missing_pages(self.start_page, self.end_page))
+            remaining = len(self.job.missing_pages(
+                self.start_page, self.end_page))
             msg = S("wk_done", n=done_this_run)
             if remaining:
                 msg += S("wk_remaining", n=remaining)
@@ -2215,7 +2278,6 @@ class BatchWorker(QThread):
             self.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(S("unexpected", detail=exc))
-
 
 # ============================== دیالوگ تنظیمات ==============================
 

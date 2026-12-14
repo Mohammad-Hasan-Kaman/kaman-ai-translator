@@ -26,13 +26,22 @@ import zipfile
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی است و هشدار می‌دهد)
 
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.20"
+APP_VERSION = "3.5.21"
+
+# 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
+# صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
+# انتظارها روی هم می‌افتند؛ سقف ۳ تا نرخ درخواست سهمیه را نسوزاند.
+MAX_PARALLEL_REQUESTS = 3
+_REQUEST_SEMAPHORE = threading.BoundedSemaphore(MAX_PARALLEL_REQUESTS)
+_REQUEST_COUNT_LOCK = threading.Lock()
+_STATS_LOCK = threading.Lock()
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -2172,10 +2181,12 @@ class BaseEngine:
     should_continue = None
 
     def _note_request(self):
-        self.request_count = getattr(self, "request_count", 0) + 1
+        with _REQUEST_COUNT_LOCK:
+            self.request_count = getattr(self, "request_count", 0) + 1
+            count = self.request_count
         callback = getattr(self, "on_request", None)
         if callback:
-            callback(self.request_count)
+            callback(count)
 
     def _check_cancel(self):
         callback = getattr(self, "should_continue", None)
@@ -3379,30 +3390,50 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
     engine.last_run_stats = stats
     base_requests = getattr(engine, "request_count", 0) or 0
 
+    stats_lock = threading.Lock()
+    quota_stop = threading.Event()
+
     def _on_request(total):
-        stats["requests"] = total - base_requests
+        with stats_lock:
+            stats["requests"] = total - base_requests
+            current = stats["requests"]
         if on_requests:
-            on_requests(stats["requests"])
+            on_requests(current)
 
     engine.on_request = _on_request
 
     def generate(*args, **kwargs):
         if should_continue and not should_continue():
             raise CancelledError()
+        if quota_stop.is_set():
+            raise QuotaExhaustedError(msg("server_quota", detail=""))
+        # 3.5.21: سقف هم‌زمانی سراسری؛ انتظار برای جا لغوپذیر است.
+        while not _REQUEST_SEMAPHORE.acquire(timeout=0.1):
+            if should_continue and not should_continue():
+                raise CancelledError()
+            if quota_stop.is_set():
+                raise QuotaExhaustedError(msg("server_quota", detail=""))
         before = getattr(engine, "request_count", 0) or 0
         try:
             result = engine.generate(*args, **kwargs)
             if should_continue and not should_continue():
                 raise CancelledError()
             return result
+        except QuotaExhaustedError:
+            # سهمیه تمام شد: تکه‌های موازی دیگر درخواست تازه ندهند.
+            quota_stop.set()
+            raise
         finally:
+            _REQUEST_SEMAPHORE.release()
             after = getattr(engine, "request_count", 0) or 0
             if after == before:
                 # Engine without real counting (tests/fakes): one
                 # generate call still counts as one request.
-                stats["requests"] += 1
+                with stats_lock:
+                    stats["requests"] += 1
+                    current = stats["requests"]
                 if on_requests:
-                    on_requests(stats["requests"])
+                    on_requests(current)
 
     d = DIRECTIONS[direction]
     system = d["system"]
@@ -3456,9 +3487,97 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
     if on_progress:
         on_progress(0, total)
 
+    delay = float(cfg.get("request_delay_sec", 0) or 0)
+
+    def _translate_chunk(text, chunk_tail, partial_sink,
+                         depth=0, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + 480
+        prompt = build_prompt(text, direction, chunk_tail, rich_context)
+        streamed = {"sent": 0, "any": False}
+
+        def _delta(raw_so_far):
+            body = _partial_body_text(raw_so_far)
+            upto = max(0, len(body) - 8)
+            if upto > streamed["sent"]:
+                suffix = body[streamed["sent"]:upto]
+                streamed["sent"] = upto
+                streamed["any"] = True
+                partial_sink(suffix)
+
+        waits = (5, 15, 30)
+        for retry_index in range(len(waits) + 1):
+            try:
+                raw = generate(prompt, system=system,
+                               on_delta=_delta if partial_sink else None)
+                break
+            except TransientServerError:
+                if should_continue and not should_continue():
+                    raise CancelledError()
+                if time.monotonic() > deadline:
+                    raise
+                if len(text) > 1200 and depth < 3:
+                    halves = split_into_chunks(
+                        text, max(1200, len(text) // 2))
+                    if len(halves) > 1:
+                        with stats_lock:
+                            stats["chunk_splits"] = \
+                                stats.get("chunk_splits", 0) + 1
+                        outs = []
+                        sub_tail = chunk_tail
+                        for half in halves:
+                            if should_continue and not should_continue():
+                                raise CancelledError()
+                            half_out = _translate_chunk(
+                                half, sub_tail, partial_sink,
+                                depth + 1, deadline)
+                            outs.append(half_out)
+                            sub_tail = rolling_context(half_out, cfg)
+                        return "\n\n".join(outs)
+                if retry_index >= len(waits):
+                    raise
+                if should_continue and not should_continue():
+                    raise CancelledError()
+                _wait_end = time.monotonic() + waits[retry_index]
+                while time.monotonic() < _wait_end:
+                    if should_continue and not should_continue():
+                        raise CancelledError()
+                    time.sleep(min(
+                        0.1, _wait_end - time.monotonic()))
+        out = response_to_output(raw, direction)
+        if mode == "max":
+            out = _review_pass(generate, text, out, direction, cfg,
+                               rich_context, stats)
+        if partial_sink and not streamed["any"]:
+            partial_sink(out)
+        return out
+
+    # 3.5.21: تکه‌های صفحه موازی ترجمه می‌شوند (پیش‌نویس+بازبینی هر
+    # تکه با هم)، وقتی کاربر فاصلهٔ عمدی بین درخواست‌ها نگذاشته است.
+    # هر تکه همان کانتکست ورودی صفحه و واژه‌نامهٔ کتاب را می‌گیرد؛
+    # ترتیب خروجی دقیقاً ترتیب تکه‌هاست. سقف هم‌زمانی سراسری و
+    # محافظ سهمیه و لغو فوری سر جایشان‌اند.
+    if total > 1 and delay <= 0:
+        results = [None] * total
+        done = 0
+        with ThreadPoolExecutor(
+                max_workers=min(MAX_PARALLEL_REQUESTS, total)) as pool:
+            futures = {
+                pool.submit(_translate_chunk, chunk, context_tail, None): i
+                for i, chunk in enumerate(chunks)
+            }
+            for fut in as_completed(futures):
+                results[futures[fut]] = fut.result()
+                done += 1
+                if on_progress:
+                    on_progress(done, total)
+        joined = "\n\n".join(results)
+        if on_partial:
+            on_partial(joined)
+        return finish(joined, rolling_context(results[-1], cfg), source)
+
     results = []
     tail = context_tail
-    delay = float(cfg.get("request_delay_sec", 0) or 0)
     for index, chunk in enumerate(chunks, start=1):
         if should_continue and not should_continue():
             raise CancelledError()
@@ -3470,77 +3589,13 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                 step = min(0.2, delay - waited)
                 time.sleep(step)
                 waited += step
-        def _translate_chunk(text, chunk_tail, depth=0, deadline=None):
-            if deadline is None:
-                deadline = time.monotonic() + 480
-            prompt = build_prompt(text, direction, chunk_tail, rich_context)
-            streamed = {"sent": 0, "any": False}
-
-            def _delta(raw_so_far):
-                body = _partial_body_text(raw_so_far)
-                upto = max(0, len(body) - 8)
-                if upto > streamed["sent"]:
-                    suffix = body[streamed["sent"]:upto]
-                    streamed["sent"] = upto
-                    streamed["any"] = True
-                    on_partial(suffix)
-
-            waits = (5, 15, 30)
-            for retry_index in range(len(waits) + 1):
-                try:
-                    raw = generate(prompt, system=system,
-                                   on_delta=_delta if on_partial else None)
-                    break
-                except TransientServerError:
-                    if should_continue and not should_continue():
-                        raise CancelledError()
-                    if time.monotonic() > deadline:
-                        raise
-                    if len(text) > 1200 and depth < 3:
-                        halves = split_into_chunks(
-                            text, max(1200, len(text) // 2))
-                        if len(halves) > 1:
-                            stats["chunk_splits"] = \
-                                stats.get("chunk_splits", 0) + 1
-                            outs = []
-                            sub_tail = chunk_tail
-                            for half in halves:
-                                if should_continue and not should_continue():
-                                    raise CancelledError()
-                                half_out = _translate_chunk(
-                                    half, sub_tail, depth + 1, deadline)
-                                outs.append(half_out)
-                                sub_tail = rolling_context(half_out, cfg)
-                            return "\n\n".join(outs)
-                    if retry_index >= len(waits):
-                        raise
-                    if should_continue and not should_continue():
-                        raise CancelledError()
-                    _wait_end = time.monotonic() + waits[retry_index]
-                    while time.monotonic() < _wait_end:
-                        if should_continue and not should_continue():
-                            raise CancelledError()
-                        time.sleep(min(
-                            0.1, _wait_end - time.monotonic()))
-            out = response_to_output(raw, direction)
-            if mode == "max":
-                out = _review_pass(generate, text, out, direction, cfg,
-                                   rich_context, stats)
-            if on_partial and not streamed["any"]:
-                on_partial(out)
-            return out
-
-        out = _translate_chunk(chunk, tail)
-        if mode == "max" and False:
-            # پاس دوم: بازبینی با منبع — حذف/اضافه/غلط معنایی/اصطلاح
-            pass
+        out = _translate_chunk(chunk, tail, on_partial)
         results.append(out)
         tail = rolling_context(out, cfg)
         if on_progress:
             on_progress(index, total)
 
     return finish("\n\n".join(results), tail, source)
-
 
 def _glossary_pairs_from_context(rich_context):
     pairs = []
@@ -3666,14 +3721,16 @@ def _review_pass(generate, source, translation, direction, cfg,
     suspicious, aligned = suspicious_paragraphs(
         source, translation, direction, rich_context)
     if stats is not None:
-        stats.setdefault("issues_before", []).extend(issues)
-        stats["review_paragraphs"] = len(suspicious)
+        with _STATS_LOCK:
+            stats.setdefault("issues_before", []).extend(issues)
+            stats["review_paragraphs"] = len(suspicious)
     src_paras = [p.strip() for p in re.split(r"\n\s*\n", source or "")
                  if p.strip()]
     if aligned and not suspicious and not issues:
         if stats is not None:
-            stats["review_skipped_clean"] = stats.get(
-                "review_skipped_clean", 0) + 1
+            with _STATS_LOCK:
+                stats["review_skipped_clean"] = stats.get(
+                    "review_skipped_clean", 0) + 1
         return translation
 
     suspicious_chars = sum(len(src_paras[i]) for i, _r in suspicious
@@ -3687,9 +3744,10 @@ def _review_pass(generate, source, translation, direction, cfg,
         prompt = build_qc_prompt(source, translation, direction,
                                  issues=issues, rich_context=rich_context)
     if stats is not None:
-        stats["review_prompt_chars"] = stats.get("review_prompt_chars", 0) \
-            + len(prompt)
-        stats["review_targeted"] = bool(targeted)
+        with _STATS_LOCK:
+            stats["review_prompt_chars"] = stats.get(
+                "review_prompt_chars", 0) + len(prompt)
+            stats["review_targeted"] = bool(targeted)
     try:
         raw = generate(prompt, system=QC_SYSTEM)
     except TranslationError:
