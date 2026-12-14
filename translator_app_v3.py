@@ -344,6 +344,7 @@ STRINGS = {
         "lang_en": "انگلیسی",
         "lang_fa": "فارسی",
         "lang_ar": "عربی",
+        "lang_fr": "فرانسوی",
         "lang_hint": "اگر مبدأ و مقصد یکی شود، دیگری خودکار جابه‌جا می‌شود و انتخابتان در همهٔ کتاب‌ها می‌ماند.",
         "view_source": "نمایش متن مبدأ",
         "view_image": "نمایش تصویر صفحه",
@@ -629,6 +630,7 @@ STRINGS = {
         "lang_en": "English",
         "lang_fa": "Persian",
         "lang_ar": "Arabic",
+        "lang_fr": "French",
         "lang_hint": "If source and target collide, the other one swaps automatically; your choice persists across all books.",
         "view_source": "Show source text",
         "view_image": "Show page image",
@@ -981,6 +983,7 @@ STRINGS = {
         'lang_changed_note': 'تغيّرت لغة واجهة التطبيق.',
         'lang_en': 'الإنجليزية',
         'lang_fa': 'الفارسية',
+        'lang_fr': 'الفرنسية',
         'lang_hint': 'إذا تطابقت لغة المصدر والهدف، تتبدل الأخرى تلقائياً؛ ويبقى اختيارك محفوظاً لكل الكتب.',
         'legacy_job_archived': '{n} من ترجمات الصفحات المحفوظة من إصدار أقدم لم تكن لها بيانات لغة الهدف. تم الاحتفاظ بها، لكن هذه اللغة ستُترجم من جديد لمنع اختلاط اللغات.',
         'local_hint': 'خادم محلي: النموذج الموصى به qwen2.5:14b أو أقوى. نافذة سياق Ollama الافتراضية صغيرة؛ للكتب الطويلة ارفع num_ctx (مثال: 16384) وإلا ستُقطع الردود.',
@@ -4545,6 +4548,7 @@ class ModernTranslatorApp(QMainWindow):
         self.combo_src.addItem(S("lang_en"), "en")
         self.combo_src.addItem(S("lang_fa"), "fa")
         self.combo_src.addItem(S("lang_ar"), "ar")
+        self.combo_src.addItem(S("lang_fr"), "fr")
 
         self.lbl_tgt_lang = QLabel(S("tgt_lang"))
         self.combo_tgt = QComboBox()
@@ -4553,6 +4557,7 @@ class ModernTranslatorApp(QMainWindow):
         self.combo_tgt.addItem(S("lang_en"), "en")
         self.combo_tgt.addItem(S("lang_fa"), "fa")
         self.combo_tgt.addItem(S("lang_ar"), "ar")
+        self.combo_tgt.addItem(S("lang_fr"), "fr")
 
         direction = self.cfg.get("direction", "en2fa")
         parts = direction.split("2")
@@ -4833,7 +4838,7 @@ class ModernTranslatorApp(QMainWindow):
         for combo in (self.combo_src, self.combo_tgt):
             for i in range(combo.count()):
                 lang = combo.itemData(i)
-                label_key = {"en": "lang_en", "fa": "lang_fa", "ar": "lang_ar"}.get(lang)
+                label_key = {"en": "lang_en", "fa": "lang_fa", "ar": "lang_ar", "fr": "lang_fr"}.get(lang)
                 if label_key:
                     combo.setItemText(i, S(label_key))
 

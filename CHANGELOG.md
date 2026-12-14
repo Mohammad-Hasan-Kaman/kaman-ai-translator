@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.0 (2026-12-15)
+
+- French added as a translation language: French to/from Persian, English and Arabic (12 directions in total), selectable in the source/target language menus.
+- Translation quality hardening for every direction: footnote and citation markers must be reproduced exactly once in the same form and position (never dropped, superscripted or rewritten as [^94]); raw [^n] and superscript markers are cleaned from the output. Arabic output re-checks verb meaning and pronouns against the source; Persian output from Arabic avoids Arabic loanword forms when a Persian word exists.
+
 ## 3.5.24 (2026-12-15)
 
 - Connection test can no longer hang the program: it has a hard 120-second cap, shows elapsed seconds while running, and the test button becomes a cancel button. Waiting for the tunnel ladder and the ladder itself are bounded for the test, so a stuck route ends with a clear message instead of a frozen-looking Settings dialog. Translation routes keep their full budgets.
