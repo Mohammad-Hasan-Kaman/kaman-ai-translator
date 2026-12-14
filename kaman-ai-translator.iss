@@ -17,10 +17,10 @@
 ; Output: installer-output\kaman-ai-translator-3.4.3-setup.exe
 
 #define MyAppName "Kaman AI Translator"
-#define MyAppVersion "3.5.14"
+#define MyAppVersion "3.5.15"
 #define MyAppPublisher "Mohammad Hasan Kaman"
 #define MyAppURL "https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator"
-#define MyAppExeName "kaman-ai-translator-3.5.14.exe"
+#define MyAppExeName "kaman-ai-translator-3.5.15.exe"
 
 [Setup]
 ; AppId uniquely identifies this application. Do not change it in later
