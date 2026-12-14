@@ -61,7 +61,12 @@ def test_small_chunk_retries_then_succeeds(monkeypatch):
         "source": "pdf-text"})
     monkeypatch.setattr(core, "page_route", lambda *a, **k: "text")
     sleeps = []
-    monkeypatch.setattr(core.time, "sleep", lambda s: sleeps.append(s))
+    clock = {"t": 0.0}
+    def fake_sleep(s):
+        sleeps.append(s)
+        clock["t"] += s
+    monkeypatch.setattr(core.time, "sleep", fake_sleep)
+    monkeypatch.setattr(core.time, "monotonic", lambda: clock["t"])
 
     calls = []
 
@@ -81,7 +86,9 @@ def test_small_chunk_retries_then_succeeds(monkeypatch):
         Engine(), _page("A short paragraph to translate."),
         {"quality_mode": "fast"}, "en2fa")
     assert "ترجمه شد" in out
-    assert sleeps == [5, 15]
+    # 3.5.20: retry waits are cancellable slices, same total
+    assert abs(sum(sleeps) - 20) < 0.2
+    assert all(step <= 0.1 + 1e-9 for step in sleeps)
 
 
 def test_final_message_is_simple_persian():

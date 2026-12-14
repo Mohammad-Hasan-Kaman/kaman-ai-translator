@@ -32,7 +32,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.19"
+APP_VERSION = "3.5.20"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -2167,12 +2167,63 @@ class BaseEngine:
     provider = "?"
     request_count = 0
     on_request = None
+    # 3.5.20: لغو فوری — translate_page این callback را می‌گذارد؛
+    # False یعنی کاربر لغو کرده و هیچ درخواست/تلاش تازه‌ای نباید شروع شود.
+    should_continue = None
 
     def _note_request(self):
         self.request_count = getattr(self, "request_count", 0) + 1
         callback = getattr(self, "on_request", None)
         if callback:
             callback(self.request_count)
+
+    def _check_cancel(self):
+        callback = getattr(self, "should_continue", None)
+        if callback is not None and not callback():
+            raise CancelledError()
+
+    def _sleep_cancellable(self, seconds):
+        """خواب بین تلاش‌ها که با لغو همان لحظه بیدار می‌شود
+        (قبلاً time.sleep تا ۲۰ ثانیه لغو را معطل می‌کرد)."""
+        end_at = time.monotonic() + seconds
+        while True:
+            self._check_cancel()
+            remaining = end_at - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.1, remaining))
+
+    def _run_cancellable(self, fn):
+        """درخواست مسدودکننده را در ترد دیمن اجرا کن؛ با لغو همان
+        لحظه رهایش کن و CancelledError بده تا رابط آزاد شود.
+        ترد رهاشده وقتی برگردد به چک لغوی بعدی می‌خورد و هیچ
+        تلاش تازه‌ای شروع نمی‌کند (سهمیه نمی‌سوزد)."""
+        self._check_cancel()
+        if getattr(self, "should_continue", None) is None:
+            return fn()
+        box = {}
+
+        def _target():
+            try:
+                box["result"] = fn()
+            except BaseException as exc:  # noqa: BLE001
+                box["error"] = exc
+
+        worker = threading.Thread(target=_target, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(timeout=0.1)
+            self._check_cancel()
+        if "error" in box:
+            raise box["error"]
+        return box.get("result")
+
+    def _open_read_cancellable(self, req, timeout):
+        def _do():
+            with self._opener.open(req, timeout=timeout) as resp:
+                return resp.read()
+
+        return self._run_cancellable(_do)
 
     def generate(self, prompt, system=None, image_png=None, json_mode=True,
                  on_delta=None):
@@ -2283,16 +2334,20 @@ class GeminiEngine(BaseEngine):
             delay = 5
             try_next_model = False
             for attempt in range(4):
+                self._check_cancel()
                 try:
                     self._note_request()
-                    response = self.client.models.generate_content(
-                        model=model, contents=contents, config=config
-                    )
+                    response = self._run_cancellable(
+                        lambda m=model: self.client.models.generate_content(
+                            model=m, contents=contents, config=config
+                        ))
                     self.last_used_model = model
                     if model != self.model:
                         self.fallback_notice = msg(
                             "gemini_fallback", model=model)
                     return response
+                except CancelledError:
+                    raise
                 except APIError as err:
                     last_err = err
                     detail = str(err)
@@ -2314,7 +2369,7 @@ class GeminiEngine(BaseEngine):
                         raise TranslationError(msg("gemini_model_error", model=model)) from err
                     max_attempts = 0 if err.code in (429, 504) else 3
                     if err.code in (429, 500, 502, 503, 504) and attempt < max_attempts:
-                        time.sleep(delay)
+                        self._sleep_cancellable(delay)
                         delay *= 2
                         continue
                     if err.code == 429:
@@ -2336,7 +2391,7 @@ class GeminiEngine(BaseEngine):
                 except Exception as err:  # noqa: BLE001
                     last_err = err
                     if attempt < 3:
-                        time.sleep(delay)
+                        self._sleep_cancellable(delay)
                         delay *= 2
                         continue
                     if model_index + 1 < len(models):
@@ -2436,8 +2491,10 @@ class OpenAICompatEngine(BaseEngine):
             url, headers={"Authorization": f"Bearer {self.api_key}"}, method="GET"
         )
         try:
-            with self._opener.open(req, timeout=20) as resp:
-                payload = _loads_first_json(resp.read().decode("utf-8"))
+            payload = _loads_first_json(
+                self._open_read_cancellable(req, 20).decode("utf-8"))
+        except CancelledError:
+            raise
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             raise TranslationError(
                 f"{msg('model_not_set')}\n{msg('model_empty')}\n"
@@ -2495,10 +2552,13 @@ class OpenAICompatEngine(BaseEngine):
         delay = 5
         last_error = None
         for attempt in range(4):
+            self._check_cancel()
             try:
                 self._note_request()
-                with self._opener.open(req, timeout=timeout) as resp:
-                    return _loads_first_json(resp.read().decode("utf-8"))
+                return _loads_first_json(
+                    self._open_read_cancellable(req, timeout).decode("utf-8"))
+            except CancelledError:
+                raise
             except urllib.error.HTTPError as exc:
                 body = ""
                 try:
@@ -2510,7 +2570,7 @@ class OpenAICompatEngine(BaseEngine):
                         msg("server_quota", detail=body)
                     ) from exc
                 if exc.code in (500, 502, 503) and attempt < 3:
-                    time.sleep(delay)
+                    self._sleep_cancellable(delay)
                     delay *= 2
                     last_error = exc
                     continue
@@ -2525,7 +2585,7 @@ class OpenAICompatEngine(BaseEngine):
                             detail=exc.reason)
                     ) from exc
                 if attempt < 3:
-                    time.sleep(delay)
+                    self._sleep_cancellable(delay)
                     delay *= 2
                     continue
                 raise TranslationError(
@@ -2544,7 +2604,7 @@ class OpenAICompatEngine(BaseEngine):
                 # URLError/Timeout دوباره تلاش می‌کنیم.
                 last_error = exc
                 if attempt < 3:
-                    time.sleep(delay)
+                    self._sleep_cancellable(delay)
                     delay *= 2
                     continue
                 raise TranslationError(
@@ -2609,6 +2669,7 @@ class OpenAICompatEngine(BaseEngine):
         delay = 5
         last_error = None
         for attempt in range(4):
+            self._check_cancel()
             rejected_all = True
             for variant in list(variants):
                 try:
@@ -2656,7 +2717,7 @@ class OpenAICompatEngine(BaseEngine):
             if rejected_all:
                 break
             if attempt < 3:
-                time.sleep(delay)
+                self._sleep_cancellable(delay)
                 delay *= 2
                 continue
             if isinstance(last_error, urllib.error.URLError):
@@ -2735,7 +2796,11 @@ class OpenAICompatEngine(BaseEngine):
         )
         try:
             self._note_request()
-            resp = self._opener.open(req, timeout=self.STREAM_FIRST_CONTENT_SEC)
+            resp = self._run_cancellable(
+                lambda: self._opener.open(
+                    req, timeout=self.STREAM_FIRST_CONTENT_SEC))
+        except CancelledError:
+            raise
         except urllib.error.HTTPError as exc:
             try:
                 body = exc.read().decode("utf-8", "replace")[:500]
@@ -2748,7 +2813,8 @@ class OpenAICompatEngine(BaseEngine):
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if "text/event-stream" not in ctype:
             try:
-                body = resp.read().decode("utf-8", "replace")
+                body = self._run_cancellable(
+                    lambda: resp.read()).decode("utf-8", "replace")
             finally:
                 resp.close()
             parsed = _loads_first_json(body)
@@ -2776,12 +2842,13 @@ class OpenAICompatEngine(BaseEngine):
         last_emit = 0.0
         try:
             while True:
+                self._check_cancel()
                 now = time.time()
                 if now - started > self.STREAM_TOTAL_CAP_SEC:
                     raise TranslationError(msg("server_timeout"))
                 budget = (self.STREAM_FIRST_CONTENT_SEC if not parts
                           else self.STREAM_STALL_SEC)
-                wait = min(5.0, budget - (now - last_data))
+                wait = min(0.2, budget - (now - last_data))
                 if wait <= 0:
                     raise TranslationError(msg("server_stall", sec=budget))
                 try:
@@ -2930,10 +2997,13 @@ class AnthropicEngine(BaseEngine):
         delay = 5
         last_error = None
         for attempt in range(4):
+            self._check_cancel()
             try:
                 self._note_request()
-                with self._opener.open(req, timeout=timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                return json.loads(
+                    self._open_read_cancellable(req, timeout).decode("utf-8"))
+            except CancelledError:
+                raise
             except urllib.error.HTTPError as exc:
                 body = ""
                 try:
@@ -2949,7 +3019,7 @@ class AnthropicEngine(BaseEngine):
                 if exc.code == 429:
                     raise QuotaExhaustedError(msg("anthropic_quota")) from exc
                 if exc.code in (500, 502, 503) and attempt < 3:
-                    time.sleep(delay)
+                    self._sleep_cancellable(delay)
                     delay *= 2
                     last_error = exc
                     continue
@@ -2959,7 +3029,7 @@ class AnthropicEngine(BaseEngine):
             except urllib.error.URLError as exc:
                 last_error = exc
                 if attempt < 3:
-                    time.sleep(delay)
+                    self._sleep_cancellable(delay)
                     delay *= 2
                     continue
                 raise TranslationError(
@@ -3300,6 +3370,10 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
     آمار اجرا در engine.last_run_stats ثبت می‌شود (درخواست/زمان/حالت/مسیر).
     """
     started = time.time()
+    try:
+        engine.should_continue = should_continue
+    except Exception:
+        pass
     stats = {"requests": 0, "mode": quality_mode_of(cfg), "route": "text",
              "health": None, "issues_before": [], "issues_after": []}
     engine.last_run_stats = stats
@@ -3313,9 +3387,14 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
     engine.on_request = _on_request
 
     def generate(*args, **kwargs):
+        if should_continue and not should_continue():
+            raise CancelledError()
         before = getattr(engine, "request_count", 0) or 0
         try:
-            return engine.generate(*args, **kwargs)
+            result = engine.generate(*args, **kwargs)
+            if should_continue and not should_continue():
+                raise CancelledError()
+            return result
         finally:
             after = getattr(engine, "request_count", 0) or 0
             if after == before:
@@ -3413,6 +3492,8 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                                    on_delta=_delta if on_partial else None)
                     break
                 except TransientServerError:
+                    if should_continue and not should_continue():
+                        raise CancelledError()
                     if time.monotonic() > deadline:
                         raise
                     if len(text) > 1200 and depth < 3:
@@ -3435,7 +3516,12 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                         raise
                     if should_continue and not should_continue():
                         raise CancelledError()
-                    time.sleep(waits[retry_index])
+                    _wait_end = time.monotonic() + waits[retry_index]
+                    while time.monotonic() < _wait_end:
+                        if should_continue and not should_continue():
+                            raise CancelledError()
+                        time.sleep(min(
+                            0.1, _wait_end - time.monotonic()))
             out = response_to_output(raw, direction)
             if mode == "max":
                 out = _review_pass(generate, text, out, direction, cfg,

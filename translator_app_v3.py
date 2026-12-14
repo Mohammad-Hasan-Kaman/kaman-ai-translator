@@ -1358,7 +1358,8 @@ def _tunnel_dead_now(manager):
     return status.get("state") == "error"
 
 
-def _run_with_tunnel_watch(cfg, engine, action, manager):
+def _run_with_tunnel_watch(cfg, engine, action, manager,
+                           should_continue=None):
     """action را در ترد دیمن اجرا کن و هم‌زمان مرگ تونل را بپا.
 
     3.4.18: وقتی تونل وسط یک درخواست می‌میرد (مسیر دادهٔ
@@ -1384,7 +1385,12 @@ def _run_with_tunnel_watch(cfg, engine, action, manager):
     worker = threading.Thread(target=_target, daemon=True)
     worker.start()
     while worker.is_alive():
-        worker.join(timeout=1.0)
+        worker.join(timeout=0.1)
+        if should_continue is not None and not should_continue():
+            # 3.5.20: لغو فوری — درخواست در جریان در ترد دیمن رها
+            # می‌شود و رابط همان لحظه آزاد می‌شود؛ ترد رهاشده به
+            # چک لغوی هسته می‌خورد و تلاش تازه‌ای شروع نمی‌کند.
+            raise CancelledError()
         if was_tunnel and (_tunnel_dead_now(manager)
                            or _tunnel_proc_dead(manager)):
             raise TranslationError(S("tunnel_down"))
@@ -1395,7 +1401,8 @@ def _run_with_tunnel_watch(cfg, engine, action, manager):
     return box["result"]
 
 
-def _call_with_location_retry(cfg, engine, action):
+def _call_with_location_retry(cfg, engine, action,
+                              should_continue=None):
     """action(engine) را اجرا کن؛ اگر خطای مکانی آمد، تونل را اجباری
     بالا بیاور و یک بار با موتور تازه تلاش کن. برمی‌گرداند
     (نتیجه، موتورِ استفاده‌شده) تا فراخوانِ بعدی با موتور تازه ادامه دهد.
@@ -1406,15 +1413,21 @@ def _call_with_location_retry(cfg, engine, action):
     """
     manager = tunnel.TunnelManager.get()
     try:
-        return _run_with_tunnel_watch(cfg, engine, action, manager), engine
+        return _run_with_tunnel_watch(
+            cfg, engine, action, manager,
+            should_continue=should_continue), engine
     except TranslationError as exc:
         if str(exc) != core.msg("gemini_location"):
             raise
+        if should_continue is not None and not should_continue():
+            raise CancelledError() from exc
         proxy = tunnel.ensure_tunnel_forced(cfg)
         if not proxy:
             raise
         new_engine = make_engine(cfg, proxy_url=proxy)
-        return _run_with_tunnel_watch(cfg, new_engine, action, manager), new_engine
+        return _run_with_tunnel_watch(
+            cfg, new_engine, action, manager,
+            should_continue=should_continue), new_engine
 
 
 class _TunnelRefreshWorker(QThread):
@@ -1954,6 +1967,7 @@ class SinglePageWorker(QThread):
     partial = pyqtSignal(str)
     result_ready = pyqtSignal(str, str)   # متن ترجمه، دنبالهٔ کانتکست جدید
     failed = pyqtSignal(str)
+    cancelled = pyqtSignal()
 
     def __init__(self, doc, page, cfg, direction, structure_block=None,
                  source_path=None, rich_context="", context_tail=""):
@@ -1966,6 +1980,13 @@ class SinglePageWorker(QThread):
         self.source_path = source_path
         self.rich_context = rich_context
         self.context_tail = context_tail
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def _continue(self):
+        return not self._cancel
 
     def run(self):
         try:
@@ -2000,14 +2021,18 @@ class SinglePageWorker(QThread):
                     structure_block=self.structure_block,
                     on_progress=on_prog, on_partial=self.partial.emit,
                     on_requests=on_requests,
+                    should_continue=self._continue,
                     source_path=self.source_path,
                     rich_context=self.rich_context,
                 ),
+                should_continue=self._continue,
             )
             notice = core.pop_fallback_notice(engine)
             if notice:
                 self.status.emit("⚠️ " + notice)
             self.result_ready.emit(text, tail)
+        except CancelledError:
+            self.cancelled.emit()
         except QuotaExhaustedError as exc:
             self.failed.emit(str(exc))
         except TranslationError as exc:
@@ -2148,6 +2173,7 @@ class BatchWorker(QThread):
                         source_path=self.source_path,
                         rich_context=self.rich_context,
                     ),
+                    should_continue=self._continue,
                 )
                 notice = core.pop_fallback_notice(engine)
                 if notice:
@@ -5276,7 +5302,8 @@ class ModernTranslatorApp(QMainWindow):
         self.set_busy(True)
         self._show_status(S("preparing"))
         self.btn_pause.setVisible(False)
-        self.btn_cancel_batch.setVisible(False)
+        self.btn_cancel_batch.setVisible(True)
+        self.btn_cancel_batch.setEnabled(True)
         self._set_progress_visible(True)
         self.progress_bar.setRange(0, 0)
         self.lbl_percent.setText("…")
@@ -5298,6 +5325,7 @@ class ModernTranslatorApp(QMainWindow):
         self.single_worker.partial.connect(self.on_single_partial)
         self.single_worker.result_ready.connect(self.on_single_result)
         self.single_worker.failed.connect(self.on_single_failed)
+        self.single_worker.cancelled.connect(self.on_single_cancelled)
         self.single_worker.finished.connect(self._cleanup_single)
         self.single_worker.start()
 
@@ -5342,6 +5370,11 @@ class ModernTranslatorApp(QMainWindow):
         self.update_ui_controls()
         self.update_stats()
         self.refresh_current_page()
+
+    def on_single_cancelled(self):
+        self._end_status(S("cancelled_status"))
+        self.set_busy(False)
+        self.update_ui_controls()
 
     def on_single_failed(self, message):
         self._end_status(S("page_failed"))
@@ -5574,7 +5607,13 @@ class ModernTranslatorApp(QMainWindow):
         w = self.batch_worker
         if w is not None and w.isRunning():
             self.lbl_status.setText(S("cancelling"))
+            self.btn_cancel_batch.setEnabled(False)
             w.cancel()
+        elif self.single_worker is not None \
+                and self.single_worker.isRunning():
+            self.lbl_status.setText(S("cancelling"))
+            self.btn_cancel_batch.setEnabled(False)
+            self.single_worker.cancel()
         else:
             self._idle_after_batch()
             self.lbl_status.setText(S("cancelled_status"))
