@@ -569,7 +569,12 @@ STRINGS = {
         "editor_hint_job": "این فهرست‌ها در پرامپت ترجمه استفاده می‌شوند تا هر سرفصل/برچسبِ تکرارشوندهٔ همین کتاب همیشه یک‌جور ترجمه شود. پس از باز کردن فایل به‌صورت خودکار پر می‌شوند (رایگان و محلی)؛ اینجا می‌توانید اصلاح یا افزایششان کنید و با «ذخیرهٔ تنظیمات» برای همین فایل ثبت کنید.",
         "editor_hint_nojob": "این فهرست‌ها بعد از باز کردن یک فایل به‌صورت خودکار تحلیل و پر می‌شوند (رایگان و محلی). برای ویرایش دستی، ابتدا فایلی باز کنید.",
         "testing": "در حال تست اتصال…",
+        "testing_elapsed": "در حال تست اتصال… ({n} ثانیه از {m} ثانیه)",
         "test_btn": "تست اتصال",
+        "test_cancel_btn": "لغو تست",
+        "test_cancelled": "تست اتصال لغو شد.",
+        "test_timeout": "تست اتصال در {n} ثانیه تمام نشد؛ اتصال یا تونل پاسخ نمی‌دهد. دوباره امتحان کنید.",
+        "test_busy": "اتصال امن هنوز در حال بررسی است؛ کمی صبر کنید و دوباره تست کنید.",
         "save_btn": "ذخیره",
         "reset_settings_btn": "بازنشانی به تنظیمات پیش‌فرض",
         "reset_settings_title": "بازنشانی تنظیمات",
@@ -849,7 +854,12 @@ STRINGS = {
         "editor_hint_job": "These lists are used in the translation prompt so every repeated heading/label in this book is always translated the same way. They are filled automatically after opening a file (free & local); you can edit or extend them here and press “Save settings” to store them for this file.",
         "editor_hint_nojob": "These lists are analysed and filled automatically after you open a file (free & local). To edit them manually, open a file first.",
         "testing": "Testing connection…",
+        "testing_elapsed": "Testing connection… ({n}s of {m}s)",
         "test_btn": "Test connection",
+        "test_cancel_btn": "Cancel test",
+        "test_cancelled": "Connection test cancelled.",
+        "test_timeout": "The connection test did not finish within {n} seconds; the connection or tunnel is not responding. Try again.",
+        "test_busy": "The secure connection is still being checked; wait a moment and test again.",
         "save_btn": "Save",
         "reset_settings_btn": "Reset to default settings",
         "reset_settings_title": "Reset settings",
@@ -1064,7 +1074,12 @@ STRINGS = {
         'structure_chk': 'تحليل بنية الكتاب وقالب خاص به (محلي ومجاني)',
         'structure_section': 'بنية الكتاب والقالب',
         'test_btn': 'اختبار الاتصال',
+        'test_busy': 'ما يزال الاتصال الآمن قيد الفحص؛ انتظر قليلاً ثم اختبر مجدداً.',
+        'test_cancel_btn': 'إلغاء الاختبار',
+        'test_cancelled': 'أُلغي اختبار الاتصال.',
+        'test_timeout': 'لم ينتهِ اختبار الاتصال خلال {n} ثانية؛ الاتصال أو النفق لا يستجيب. حاول مجدداً.',
         'testing': 'جارٍ اختبار الاتصال…',
+        'testing_elapsed': 'جارٍ اختبار الاتصال… ({n} من {m} ثانية)',
         'tgt_lang': 'لغة الهدف:',
         'theme_dark': 'داكن',
         'theme_label': 'سمة التطبيق:',
@@ -1280,9 +1295,13 @@ def align_spin_value_right(spin):
 
 # ============================== تردها ==============================
 
-def _make_engine_with_route(cfg):
-    """ساخت موتور با پروکسی مؤثر (دستی > تونل > مستقیم)."""
-    proxy_url, _route = tunnel.resolve_proxy(cfg)
+def _make_engine_with_route(cfg, budget_s=None, lock_timeout_s=None):
+    """ساخت موتور با پروکسی مؤثر (دستی > تونل > مستقیم).
+
+    budget_s/lock_timeout_s فقط برای تست اتصال‌اند (3.5.24) تا حل
+    مسیر سقف داشته باشد؛ ترجمه بدون سقف تازه می‌ماند."""
+    proxy_url, _route = tunnel.resolve_proxy(
+        cfg, budget_s=budget_s, lock_timeout_s=lock_timeout_s)
     return make_engine(cfg, proxy_url=proxy_url)
 
 
@@ -1386,7 +1405,8 @@ def _run_with_tunnel_watch(cfg, engine, action, manager,
 
 
 def _call_with_location_retry(cfg, engine, action,
-                              should_continue=None):
+                              should_continue=None, budget_s=None,
+                              lock_timeout_s=None):
     """action(engine) را اجرا کن؛ اگر خطای مکانی آمد، تونل را اجباری
     بالا بیاور و یک بار با موتور تازه تلاش کن. برمی‌گرداند
     (نتیجه، موتورِ استفاده‌شده) تا فراخوانِ بعدی با موتور تازه ادامه دهد.
@@ -1405,7 +1425,8 @@ def _call_with_location_retry(cfg, engine, action,
             raise
         if should_continue is not None and not should_continue():
             raise CancelledError() from exc
-        proxy = tunnel.ensure_tunnel_forced(cfg)
+        proxy = tunnel.ensure_tunnel_forced(
+            cfg, budget_s=budget_s, lock_timeout_s=lock_timeout_s)
         if not proxy:
             raise
         new_engine = make_engine(cfg, proxy_url=proxy)
@@ -1860,20 +1881,76 @@ def launch_key_page(provider, proxy_url, custom_url=""):
     return True, "ok"
 
 
+# 3.5.24: سقف سخت تست اتصال. پیش از این تست هیچ سقفی نداشت: انتظار
+# قفل نردبان (تا ۴۲۰ ثانیه) + نردبان خودش + تلاش‌های دوبارهٔ موتور
+# (هر درخواست تا ۹۰ ثانیه) روی هم دقیقه‌ها می‌شد، دکمه خاموش بود و
+# نه لغو بود نه شمارش؛ برنامه قفل به نظر می‌رسید.
+TEST_TIMEOUT_S = 120
+
+
 class ApiTestWorker(QThread):
     done = pyqtSignal(bool, str)
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, timeout_s=TEST_TIMEOUT_S):
         super().__init__()
         self.cfg = dict(cfg)
+        self.timeout_s = max(1, int(timeout_s))
+        self._cancel_event = threading.Event()
+        self._deadline = None
+
+    def cancel(self):
+        self._cancel_event.set()
+
+    def _continue(self):
+        return (not self._cancel_event.is_set()
+                and (self._deadline is None
+                     or time.monotonic() < self._deadline))
+
+    def _run_test(self, box):
+        try:
+            engine = _make_engine_with_route(
+                self.cfg, budget_s=self.timeout_s,
+                lock_timeout_s=self.timeout_s)
+            engine.should_continue = self._continue
+            (ok, msg), _engine = _call_with_location_retry(
+                self.cfg, engine, lambda e: e.test(),
+                should_continue=self._continue,
+                budget_s=self.timeout_s,
+                lock_timeout_s=self.timeout_s)
+            box["result"] = (ok, msg)
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
 
     def run(self):
-        try:
-            (ok, msg), _engine = _call_with_location_retry(
-                self.cfg, _make_engine_with_route(self.cfg),
-                lambda engine: engine.test())
-        except Exception as exc:  # noqa: BLE001
-            ok, msg = False, str(exc)
+        self._deadline = time.monotonic() + self.timeout_s
+        box = {}
+        # مثل لغو فوری ترجمه (3.5.20): کار واقعی در ترد دیمن است تا
+        # لغو/سقف همان لحظه رابط را آزاد کند؛ ترد رهاشده به چک لغوی
+        # موتور می‌خورد و تلاش تازه‌ای شروع نمی‌کند.
+        worker = threading.Thread(target=self._run_test, args=(box,),
+                                  daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(timeout=0.1)
+            if self._cancel_event.is_set():
+                self.done.emit(False, S("test_cancelled"))
+                return
+            if time.monotonic() >= self._deadline:
+                self.done.emit(False, S(
+                    "test_timeout", n=num(self.timeout_s)))
+                return
+        if "error" in box:
+            exc = box["error"]
+            if isinstance(exc, CancelledError) \
+                    or self._cancel_event.is_set():
+                self.done.emit(False, S("test_cancelled"))
+            elif isinstance(exc, TimeoutError) \
+                    and str(exc) == "tunnel-busy":
+                self.done.emit(False, S("test_busy"))
+            else:
+                self.done.emit(False, str(exc))
+            return
+        ok, msg = box.get("result", (False, S("test_busy")))
         self.done.emit(ok, msg)
 
 
@@ -3684,21 +3761,56 @@ class SettingsDialog(QDialog):
         self.lbl_status.setText(S("reset_settings_done"))
 
     def test_connection(self):
+        # 3.5.24: حین تست، همان دکمه لغو است؛ رابط قفل نمی‌شود و
+        # ثانیه‌های گذشته زنده دیده می‌شود.
+        worker = getattr(self, "_test_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.cancel()
+            return
         cfg = self._collect()
         err = validate_config(cfg)
         if err:
             self.lbl_status.setText(f"❌ {err}")
             return
-        self.btn_test.setEnabled(False)
-        self.lbl_status.setText(S("testing"))
+        self._test_started_at = time.monotonic()
+        self.btn_test.setText(S("test_cancel_btn"))
+        self.btn_test.setEnabled(True)
+        self._update_test_elapsed()
+        timer = getattr(self, "_test_elapsed_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setInterval(500)
+            timer.timeout.connect(self._update_test_elapsed)
+            self._test_elapsed_timer = timer
+        timer.start()
         self._test_worker = ApiTestWorker(cfg)
         self._test_worker.done.connect(self._on_test_done)
+        # مرجع فقط بعد از finished رها می‌شود (قانون کرش 3.4.17).
+        self._test_worker.finished.connect(
+            self._test_worker.deleteLater)
+        self._test_worker.finished.connect(self._on_test_finished)
         self._test_worker.start()
 
+    def _update_test_elapsed(self):
+        started = getattr(self, "_test_started_at", None)
+        if started is None:
+            return
+        elapsed = int(time.monotonic() - started)
+        self.lbl_status.setText(S(
+            "testing_elapsed", n=num(elapsed), m=num(TEST_TIMEOUT_S)))
+
     def _on_test_done(self, ok, message):
+        timer = getattr(self, "_test_elapsed_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._test_started_at = None
         self.lbl_status.setText(message)
+        self.btn_test.setText(S("test_btn"))
         self.btn_test.setEnabled(True)
-        self._test_worker = None
+
+    def _on_test_finished(self):
+        if self.sender() is getattr(self, "_test_worker", None):
+            self._test_worker = None
 
     def save(self):
         cfg = self._collect()

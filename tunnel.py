@@ -1882,7 +1882,7 @@ class TunnelManager:
 
     def ensure(self, mode="auto", provider="gemini", base_url="",
                tunnel_cfg=None, force=False, budget_s=None,
-               on_attempt=None):
+               on_attempt=None, lock_timeout_s=None):
         """مسیر را برای ارائه‌دهنده حل کن؛ برمی‌گرداند dict مسیر.
 
         حالت‌ها دقیقاً مثل کمند: auto (اول اتصال خود کاربر، تونل فقط
@@ -1892,10 +1892,22 @@ class TunnelManager:
         هنوز نیست)؛ on_attempt(label, index, total) بعد از هر
         تلاش ناموفق صدا زده می‌شود تا UI پیشرفت را نشان بدهد.
         """
-        with self._lock:
+        # 3.5.24: lock_timeout_s سقف انتظار برای قفل نردبان است.
+        # تست اتصال پشت نردبان مانیتور (تا ۴۲۰ ثانیه) بی‌سقف می‌ایستاد
+        # و بعد نردبان خودش را هم می‌رفت؛ برنامه قفل به نظر می‌رسید.
+        # مسیر ترجمه بدون این سقف می‌ماند (رفتار قبلی).
+        if lock_timeout_s is None:
+            acquired = self._lock.acquire()
+        else:
+            acquired = self._lock.acquire(timeout=max(0, lock_timeout_s))
+        if not acquired:
+            raise TimeoutError("tunnel-busy")
+        try:
             return self._ensure_locked(mode, provider, base_url,
                                        tunnel_cfg, force, budget_s,
                                        on_attempt)
+        finally:
+            self._lock.release()
 
     def _ensure_locked(self, mode, provider, base_url, tunnel_cfg, force,
                        budget_s=None, on_attempt=None):
@@ -2205,7 +2217,8 @@ class TunnelManager:
         return self._emit({"state": "error"})
 
     def ensure_forced(self, provider="gemini", base_url="",
-                      tunnel_cfg=None):
+                      tunnel_cfg=None, budget_s=None,
+                      lock_timeout_s=None):
         """تونل را بالا بیاور حتی وقتی حالت auto مستقیم را انتخاب کرده
         بود — برای وقتی که فراخوانی API با خطای مکانی رد شد (مسیر
         مستقیم برای این ارائه‌دهنده دیوار است ولی خروجی تونل نیست).
@@ -2216,7 +2229,8 @@ class TunnelManager:
             return True
         self._forced = True
         self.ensure(mode="tunnel", provider=provider, base_url=base_url,
-                    tunnel_cfg=tunnel_cfg, force=True)
+                    tunnel_cfg=tunnel_cfg, force=True, budget_s=budget_s,
+                    lock_timeout_s=lock_timeout_s)
         up = bool(self.using_tunnel and self.http_port)
         if not up:
             self._forced = False
@@ -2383,7 +2397,8 @@ class TunnelManager:
         return cls._MANAGER
 
 
-def resolve_proxy(cfg, manager=None):
+def resolve_proxy(cfg, manager=None, budget_s=None,
+                  lock_timeout_s=None):
     """پروکسی مؤثر برای موتور فعال را حل کن.
 
     برمی‌گرداند (proxy_url, route): proxy_url خالی یعنی مستقیم.
@@ -2415,7 +2430,9 @@ def resolve_proxy(cfg, manager=None):
             route = manager.ensure(mode=tunnel_cfg["mode"],
                                    provider=provider,
                                    base_url=effective_base_url(cfg),
-                                   tunnel_cfg=tunnel_cfg)
+                                   tunnel_cfg=tunnel_cfg,
+                                   budget_s=budget_s,
+                                   lock_timeout_s=lock_timeout_s)
             route = dict(route)
             route["via"] = ("tunnel" if route.get("using_tunnel")
                             else "direct")
@@ -2437,14 +2454,16 @@ def resolve_proxy(cfg, manager=None):
     # ۴) تونل طبق حالت تنظیم‌شده.
     route = manager.ensure(mode=tunnel_cfg["mode"], provider=provider,
                            base_url=effective_base_url(cfg),
-                           tunnel_cfg=tunnel_cfg)
+                           tunnel_cfg=tunnel_cfg, budget_s=budget_s,
+                           lock_timeout_s=lock_timeout_s)
     route = dict(route)
     route["via"] = "tunnel" if route.get("using_tunnel") else "direct"
     route["proxy"] = manager.http_proxy_url()
     return route["proxy"], route
 
 
-def ensure_tunnel_forced(cfg, manager=None):
+def ensure_tunnel_forced(cfg, manager=None, budget_s=None,
+                         lock_timeout_s=None):
     """بعد از خطای مکانی API: تونل را بالا بیاور و پروکسی‌اش را بده.
 
     برمی‌گرداند proxy_url یا "" اگر تونل بالا نیامد.
@@ -2458,7 +2477,8 @@ def ensure_tunnel_forced(cfg, manager=None):
         return (cfg.get("gemini_proxy") or "").strip()
     if manager.ensure_forced(provider=provider,
                              base_url=effective_base_url(cfg),
-                             tunnel_cfg=tunnel_cfg):
+                             tunnel_cfg=tunnel_cfg, budget_s=budget_s,
+                             lock_timeout_s=lock_timeout_s):
         return manager.http_proxy_url()
     return ""
 

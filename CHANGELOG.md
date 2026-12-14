@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.5.24 (2026-12-15)
+
+- Connection test can no longer hang the program: it has a hard 120-second cap, shows elapsed seconds while running, and the test button becomes a cancel button. Waiting for the tunnel ladder and the ladder itself are bounded for the test, so a stuck route ends with a clear message instead of a frozen-looking Settings dialog. Translation routes keep their full budgets.
+
 ## 3.5.23 (2026-12-15)
 
 - Mouse cursor, root fix: the typing cursor is now enforced inside the text panels themselves, synchronously on every mouse move, instead of by after-the-event repair timers that made the real cursor flicker while moving. I-beam only in the translation box, arrow in the source panel, settings inputs keep theirs.
