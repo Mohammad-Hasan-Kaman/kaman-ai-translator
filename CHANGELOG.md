@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.5.23 (2026-12-15)
+
+- Mouse cursor, root fix: the typing cursor is now enforced inside the text panels themselves, synchronously on every mouse move, instead of by after-the-event repair timers that made the real cursor flicker while moving. I-beam only in the translation box, arrow in the source panel, settings inputs keep theirs.
+- Whole-book parallel translation now delivers pages to the output strictly in page order. A page that finishes early (e.g. 95 while 93/94 are still translating) is saved immediately but shown only after the earlier pages, and progress counts delivered pages, so the numbers never claim a page that has not arrived yet. No page is lost: on error/cancel/quota every saved page is still delivered in order.
+
 ## 3.5.22 (2026-12-14)
 
 - Fixed the typing cursor returning in the main window again: the cursor guard now sweeps the whole main window on every relevant event and on a light timer, so a reset after Settings closes, a theme/language change, or opening a file cannot survive even with a stationary mouse. I-beam stays only in the translation box; settings inputs keep theirs.

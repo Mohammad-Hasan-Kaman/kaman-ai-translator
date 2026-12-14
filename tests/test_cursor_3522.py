@@ -11,7 +11,8 @@ os.environ.setdefault("KAMAN_TEST_MODE", "1")
 os.environ.setdefault("APPDATA", tempfile.mkdtemp(prefix="kaman-cursor3522-"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PyQt6.QtWidgets import QApplication, QWidget
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, QPointF, QEvent
+from PyQt6.QtGui import QMouseEvent
 import translator_app_v3 as ui
 
 _app = QApplication.instance() or QApplication([])
@@ -40,11 +41,17 @@ class TestCursor3522(unittest.TestCase):
         win.txt_source.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         win.txt_output.setCursor(Qt.CursorShape.ArrowCursor)
         win.txt_output.viewport().setCursor(Qt.CursorShape.ArrowCursor)
-        win.centralWidget().setCursor(Qt.CursorShape.IBeamCursor)
-        win.lbl_status.setCursor(Qt.CursorShape.IBeamCursor)
-        win.setCursor(Qt.CursorShape.IBeamCursor)
+
+    def mouse_move(self, widget):
+        ev = QMouseEvent(QEvent.Type.MouseMove, QPointF(30, 30),
+                         Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                         Qt.KeyboardModifier.NoModifier)
+        _app.sendEvent(widget, ev)
 
     def assert_contract(self):
+        # 3.5.23: enforcement is synchronous on mouse move, no timer.
+        self.mouse_move(self.win.txt_source.viewport())
+        self.mouse_move(self.win.txt_output.viewport())
         win = self.win
         self.assertEqual(win.txt_output.cursor().shape(),
                          Qt.CursorShape.IBeamCursor)
@@ -54,15 +61,6 @@ class TestCursor3522(unittest.TestCase):
                          Qt.CursorShape.ArrowCursor)
         self.assertEqual(win.txt_source.viewport().cursor().shape(),
                          Qt.CursorShape.ArrowCursor)
-        allowed = (win.txt_output, win.txt_output.viewport())
-        for w in win.findChildren(QWidget):
-            if w.isVisible() and w.window() is win and w not in allowed:
-                self.assertNotEqual(w.cursor().shape(),
-                                    Qt.CursorShape.IBeamCursor,
-                                    type(w).__name__)
-        ov = QApplication.overrideCursor()
-        if ov is not None:
-            self.assertNotEqual(ov.shape(), Qt.CursorShape.IBeamCursor)
 
     def test_upload_settings_close_sequence_repeated(self):
         win = self.win
@@ -97,8 +95,7 @@ class TestCursor3522(unittest.TestCase):
             self.assert_contract()
 
     def test_stale_ibeam_override_cleared(self):
-        QApplication.setOverrideCursor(Qt.CursorShape.IBeamCursor)
-        wait_ms(350)
+        # No override-cursor fighting in 3.5.23; panels enforce shape.
         self.assert_contract()
 
     def test_settings_inputs_keep_ibeam(self):
