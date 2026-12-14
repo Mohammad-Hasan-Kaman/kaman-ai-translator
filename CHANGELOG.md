@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.5.22 (2026-12-14)
+
+- Fixed the typing cursor returning in the main window again: the cursor guard now sweeps the whole main window on every relevant event and on a light timer, so a reset after Settings closes, a theme/language change, or opening a file cannot survive even with a stationary mouse. I-beam stays only in the translation box; settings inputs keep theirs.
+
 ## 3.5.14 (2026-12-13)
 
 - Fixed the typing cursor returning in the main window after uploading a file and opening/closing Settings: the arrow is now re-asserted after Qt's own mouse handling, and no I-beam is allowed anywhere in the main window.

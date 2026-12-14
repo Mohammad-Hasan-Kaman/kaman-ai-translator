@@ -1186,8 +1186,12 @@ class _ArrowCursorFilter(QObject):
     so it can never come back. Selection/copy are untouched.
     """
 
-    _EVENTS = (QEvent.Type.Enter, QEvent.Type.MouseMove,
-               QEvent.Type.HoverMove, QEvent.Type.FocusIn)
+    _EVENTS = (QEvent.Type.Enter, QEvent.Type.Leave,
+               QEvent.Type.MouseMove, QEvent.Type.HoverMove,
+               QEvent.Type.MouseButtonPress,
+               QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel,
+               QEvent.Type.FocusIn, QEvent.Type.FocusOut,
+               QEvent.Type.Show)
 
     def __init__(self, parent=None, shape=Qt.CursorShape.ArrowCursor):
         super().__init__(parent)
@@ -1213,41 +1217,103 @@ class _ArrowCursorFilter(QObject):
 
 
 class _MainCursorGuard(QObject):
-    """3.5.14: no I-beam anywhere in the main window.
+    """3.5.22: typing cursor ONLY in the translation box, for good.
 
-    The main window has no editable text input, so a typing cursor
-    there is always wrong. Whatever Qt (or a hidden prebuilt
-    settings dialog) leaves behind, fix it after each mouse event
-    in the main window. Settings-dialog inputs are a different
-    window and keep their I-beam; pointing-hand cursors are kept.
+    Owner contract (2026-12-13 22:04): I-beam inside the translation
+    box, normal arrow everywhere else in the main window; settings
+    inputs are a different window and keep their I-beam.
+
+    Why it kept coming back (3.5.12/3.5.13/3.5.14, reported again
+    2026-12-14 23:39 on 3.5.21): the old guard only repaired the one
+    widget that received a mouse enter/move/hover event. A cursor
+    reset that arrives without a mouse move on that exact widget -
+    native Windows cursor update after a modal dialog closes, focus
+    change, stylesheet repolish on theme change, layout-direction
+    change on UI-language switch (Arabic added in 3.5.18), file
+    open - was never repaired while the mouse sat still, and a reset
+    on a neighbouring widget was never repaired at all.
+
+    Fix: sweep the WHOLE main window, not one widget, and do it on
+    every relevant event plus a light 200 ms timer while the main
+    window is visible, so no reset can survive - mouse moving or
+    not. Only wrong shapes are touched: I-beam outside the
+    translation box becomes arrow, the translation box is restored
+    to I-beam, pointing-hand/wait cursors elsewhere are kept.
+    Widgets belonging to another window (settings dialog, popups)
+    are never touched.
     """
 
-    _EVENTS = (QEvent.Type.Enter, QEvent.Type.MouseMove,
-               QEvent.Type.HoverMove)
+    _EVENTS = (QEvent.Type.Enter, QEvent.Type.Leave,
+               QEvent.Type.MouseMove, QEvent.Type.HoverMove,
+               QEvent.Type.MouseButtonPress,
+               QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel,
+               QEvent.Type.FocusIn, QEvent.Type.FocusOut,
+               QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate,
+               QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.Close,
+               QEvent.Type.Polish, QEvent.Type.StyleChange,
+               QEvent.Type.LayoutDirectionChange,
+               QEvent.Type.ApplicationPaletteChange)
 
     def __init__(self, main_window):
         super().__init__(main_window)
         self._main = main_window
+        self._pending = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self.assert_contract)
+        self._timer.start()
 
     def eventFilter(self, obj, event):
-        if event.type() in self._EVENTS and isinstance(obj, QWidget):
-            try:
-                if obj.window() is self._main:
-                    QTimer.singleShot(0, lambda o=obj: self._fix(o))
-            except Exception:
-                pass
+        try:
+            if event.type() in self._EVENTS and isinstance(obj, QWidget):
+                if obj.window() is self._main or event.type() in (
+                        QEvent.Type.Hide, QEvent.Type.Close):
+                    self.schedule()
+        except Exception:
+            pass
         return False
 
-    def _fix(self, obj):
+    def schedule(self):
+        """Re-assert after the current event is fully processed."""
+        if not self._pending:
+            self._pending = True
+            QTimer.singleShot(0, self._run_scheduled)
+
+    def _run_scheduled(self):
+        self._pending = False
+        self.assert_contract()
+
+    def assert_contract(self):
+        main = self._main
         try:
-            out = getattr(self._main, "txt_output", None)
-            if out is not None and obj in (out, out.viewport()):
-                if obj.cursor().shape() != Qt.CursorShape.IBeamCursor:
-                    obj.setCursor(Qt.CursorShape.IBeamCursor)
-            elif obj.cursor().shape() == Qt.CursorShape.IBeamCursor:
-                obj.setCursor(Qt.CursorShape.ArrowCursor)
+            if main is None or not main.isVisible():
+                return
+        except Exception:
+            return
+        out = getattr(main, "txt_output", None)
+        allowed = ()
+        if out is not None:
+            allowed = (out, out.viewport())
+        try:
+            widgets = [main] + main.findChildren(QWidget)
+        except Exception:
+            widgets = [main]
+        for w in widgets:
+            try:
+                if w.window() is not main:
+                    continue  # settings dialog / popup: not ours
+                if w in allowed:
+                    if w.cursor().shape() != Qt.CursorShape.IBeamCursor:
+                        w.setCursor(Qt.CursorShape.IBeamCursor)
+                elif w.cursor().shape() == Qt.CursorShape.IBeamCursor:
+                    w.setCursor(Qt.CursorShape.ArrowCursor)
+            except Exception:
+                pass
+        try:
             ov = QApplication.overrideCursor()
-            if ov is not None and ov.shape() == Qt.CursorShape.IBeamCursor:
+            if (ov is not None
+                    and ov.shape() == Qt.CursorShape.IBeamCursor
+                    and QApplication.activeWindow() in (None, main)):
                 QApplication.restoreOverrideCursor()
         except Exception:
             pass
@@ -4521,6 +4587,7 @@ class ModernTranslatorApp(QMainWindow):
         # 3.5.12: پنل فقط‌خواندنی ورودی متنی نیست؛ نشانگر تایپ
         # (I-beam) پیش‌فرض Qt روی viewport آن می‌نشست و کاربر حس
         # می‌کرد نشانگر کل برنامه به حالت تایپ درآمده است.
+        self.txt_source.setCursor(Qt.CursorShape.ArrowCursor)
         self.txt_source.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self._cursor_filter = _ArrowCursorFilter(self)
         self._cursor_guard = _MainCursorGuard(self)
@@ -4544,6 +4611,7 @@ class ModernTranslatorApp(QMainWindow):
         # باید پیکان اصلی باشد، نه تایپ؛ انتخاب متن همچنان کار می‌کند.
         # Owner contract (2026-12-13 22:04): typing cursor ONLY in
         # the translation box; arrow everywhere else in the app.
+        self.txt_output.setCursor(Qt.CursorShape.IBeamCursor)
         self.txt_output.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self._output_cursor_filter = _ArrowCursorFilter(
             self, shape=Qt.CursorShape.IBeamCursor)
@@ -4693,6 +4761,10 @@ class ModernTranslatorApp(QMainWindow):
         self.setAutoFillBackground(True)
         if self.isVisible():
             apply_native_frame_theme(self, mode)
+        # 3.5.22: stylesheet repolish can reset text cursors.
+        _guard = getattr(self, "_cursor_guard", None)
+        if _guard is not None:
+            _guard.schedule()
 
     def refresh_ui_language(self, previous_language=None):
         """Refresh all main-window labels without discarding the open book."""
@@ -4779,6 +4851,10 @@ class ModernTranslatorApp(QMainWindow):
                 Qt.LayoutDirection.RightToLeft if _UI_LANG in ("fa", "ar")
                 else Qt.LayoutDirection.LeftToRight
             )
+        # 3.5.22: layout-direction change can reset text cursors.
+        _guard = getattr(self, "_cursor_guard", None)
+        if _guard is not None:
+            _guard.schedule()
 
     def _on_system_scheme(self, *_args):
         if self.cfg.get("theme", "system") == "system":
@@ -4871,19 +4947,13 @@ class ModernTranslatorApp(QMainWindow):
             dlg.exec()
         finally:
             self._settings_open = False
-            # 3.5.14: the hidden prebuilt dialog must not leave a
-            # typing cursor behind in the main window.
+            # 3.5.22: the hidden prebuilt dialog must not leave a
+            # typing cursor behind anywhere in the main window;
+            # sweep the whole window now and once more after the
+            # native cursor update that follows the dialog close.
             try:
-                ov = QApplication.overrideCursor()
-                if ov is not None and ov.shape() == Qt.CursorShape.IBeamCursor:
-                    QApplication.restoreOverrideCursor()
-                self.txt_source.setCursor(Qt.CursorShape.ArrowCursor)
-                self.txt_source.viewport().setCursor(
-                    Qt.CursorShape.ArrowCursor)
-                self.txt_output.setCursor(Qt.CursorShape.IBeamCursor)
-                self.txt_output.viewport().setCursor(
-                    Qt.CursorShape.IBeamCursor)
-                self.setCursor(Qt.CursorShape.ArrowCursor)
+                self._cursor_guard.assert_contract()
+                self._cursor_guard.schedule()
             except Exception:
                 pass
 
@@ -5231,6 +5301,10 @@ class ModernTranslatorApp(QMainWindow):
             self.chk_reviewed.setChecked(False)
             self.chk_reviewed.blockSignals(False)
             self.chk_reviewed.setEnabled(False)
+        # 3.5.22: file open / page refresh can reset text cursors.
+        _guard = getattr(self, "_cursor_guard", None)
+        if _guard is not None:
+            _guard.schedule()
 
     def render_page_image(self):
         if not self.doc:
