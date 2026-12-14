@@ -32,7 +32,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.16"
+APP_VERSION = "3.5.17"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -89,6 +89,14 @@ class TranslationError(Exception):
 
 class QuotaExhaustedError(TranslationError):
     """سهمیه/محدودیت نرخ API تمام شده — تردید موقت لازم است."""
+
+
+class TransientServerError(TranslationError):
+    """خطای گذرای سرور (504/5xx): بخش بزرگ نصف و دوباره تلاش می‌شود."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class CancelledError(Exception):
@@ -178,6 +186,7 @@ _MSGS = {
         "gemini_network_error": "ارتباط با Google Gemini برقرار نشد یا بیش از حد طول کشید. اینترنت، پراکسی/فایروال و دسترسی منطقه‌ای را بررسی کنید. اگر از IP ایران استفاده می‌کنید، ممکن است محدودیت دسترسی Google دخیل باشد. جزئیات: {detail}",
         "gemini_fallback": "مدل پیش‌فرض شلوغ بود؛ اتصال با مدل جایگزین {model} موفق شد.",
         "gemini_quota": "سهمیه یا محدودیت نرخ API گوگل پر شد (خطای 429). کمی بعد دوباره ادامه دهید.",
+        "gemini_server_busy": "سرور گوگل موقتاً پاسخ نداد و چند تلاش خودکار هم نتیجه نداد. صفحه‌های ترجمه‌شده ذخیره شده‌اند؛ کمی بعد ادامه دهید تا از همان‌جا ادامه پیدا کند.",
         "gemini_api_error": "خطای API جمینای ({code}): {detail}",
         "gemini_error": "خطای API جمینای: {detail}",
         "gemini_recitation": "مدل به دلیل گارد کپی‌رایت (finish_reason=RECITATION) پاسخی برنگرداند. این بخش برای بازبینی دستی علامت‌گذاری شد.",
@@ -254,6 +263,7 @@ _MSGS = {
         "gemini_network_error": "Could not reach Google Gemini before the request timed out. Check your internet connection, proxy/firewall, and regional availability. If you are using an Iran IP, Google access restrictions may be involved. Details: {detail}",
         "gemini_fallback": "The default model was busy; connection succeeded with fallback model {model}.",
         "gemini_quota": "Google API quota or rate limit reached (error 429). Wait a bit, then resume.",
+        "gemini_server_busy": "Google's server did not answer in time and automatic retries did not help. Finished pages are saved; resume in a bit to continue from the same place.",
         "gemini_api_error": "Gemini API error ({code}): {detail}",
         "gemini_error": "Gemini API error: {detail}",
         "gemini_recitation": "The model returned no text because of the copyright guard (finish_reason=RECITATION). This section was marked for manual review.",
@@ -2210,7 +2220,8 @@ class GeminiEngine(BaseEngine):
                         "model", "not found", "not supported for generatecontent",
                     )):
                         raise TranslationError(msg("gemini_model_error", model=model)) from err
-                    if err.code in (429, 500, 502, 503, 504) and attempt < 3:
+                    max_attempts = 1 if err.code == 504 else 3
+                    if err.code in (429, 500, 502, 503, 504) and attempt < max_attempts:
                         time.sleep(delay)
                         delay *= 2
                         continue
@@ -2223,8 +2234,8 @@ class GeminiEngine(BaseEngine):
                         if model_index + 1 < len(models):
                             try_next_model = True
                             break
-                        raise TranslationError(
-                            msg("gemini_network_error", detail=f"Gemini API returned HTTP {code}: {err}")
+                        raise TransientServerError(
+                            msg("gemini_server_busy"), code=err.code
                         ) from err
                     if code in ("400", "401", "403", "404"):
                         raise TranslationError(msg("gemini_http_error", code=code, detail=detail)) from err
@@ -3268,31 +3279,63 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                 step = min(0.2, delay - waited)
                 time.sleep(step)
                 waited += step
-        prompt = build_prompt(chunk, direction, tail, rich_context)
-        streamed = {"sent": 0, "any": False}
+        def _translate_chunk(text, chunk_tail, depth=0):
+            prompt = build_prompt(text, direction, chunk_tail, rich_context)
+            streamed = {"sent": 0, "any": False}
 
-        def _delta(raw_so_far):
-            body = _partial_body_text(raw_so_far)
-            upto = max(0, len(body) - 8)
-            if upto > streamed["sent"]:
-                suffix = body[streamed["sent"]:upto]
-                streamed["sent"] = upto
-                streamed["any"] = True
-                on_partial(suffix)
+            def _delta(raw_so_far):
+                body = _partial_body_text(raw_so_far)
+                upto = max(0, len(body) - 8)
+                if upto > streamed["sent"]:
+                    suffix = body[streamed["sent"]:upto]
+                    streamed["sent"] = upto
+                    streamed["any"] = True
+                    on_partial(suffix)
 
-        raw = generate(prompt, system=system,
-                       on_delta=_delta if on_partial else None)
-        out = response_to_output(raw, direction)
-        if mode == "max":
+            waits = (5, 15, 30)
+            for retry_index in range(len(waits) + 1):
+                try:
+                    raw = generate(prompt, system=system,
+                                   on_delta=_delta if on_partial else None)
+                    break
+                except TransientServerError:
+                    if len(text) > 1200 and depth < 3:
+                        halves = split_into_chunks(
+                            text, max(1200, len(text) // 2))
+                        if len(halves) > 1:
+                            stats["chunk_splits"] = \
+                                stats.get("chunk_splits", 0) + 1
+                            outs = []
+                            sub_tail = chunk_tail
+                            for half in halves:
+                                if should_continue and not should_continue():
+                                    raise CancelledError()
+                                half_out = _translate_chunk(
+                                    half, sub_tail, depth + 1)
+                                outs.append(half_out)
+                                sub_tail = rolling_context(half_out, cfg)
+                            return "\n\n".join(outs)
+                    if retry_index >= len(waits):
+                        raise
+                    if should_continue and not should_continue():
+                        raise CancelledError()
+                    time.sleep(waits[retry_index])
+            out = response_to_output(raw, direction)
+            if mode == "max":
+                out = _review_pass(generate, text, out, direction, cfg,
+                                   rich_context, stats)
+            if on_partial and not streamed["any"]:
+                on_partial(out)
+            return out
+
+        out = _translate_chunk(chunk, tail)
+        if mode == "max" and False:
             # پاس دوم: بازبینی با منبع — حذف/اضافه/غلط معنایی/اصطلاح
-            out = _review_pass(generate, chunk, out, direction, cfg,
-                               rich_context, stats)
+            pass
         results.append(out)
         tail = rolling_context(out, cfg)
         if on_progress:
             on_progress(index, total)
-        if on_partial and not streamed["any"]:
-            on_partial(out)
 
     return finish("\n\n".join(results), tail, source)
 
