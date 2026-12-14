@@ -298,6 +298,7 @@ def section_label(text, dark=True):
 
 
 _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+_AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 
 
 def fa_number(value):
@@ -400,6 +401,7 @@ STRINGS = {
         "wk_page_chunk": "صفحهٔ {p} — تکهٔ {i} از {n}",
         "wk_page_working": "صفحهٔ {p} — در حال ترجمه…",
         "wk_page_streaming": "صفحهٔ {p} — در حال ترجمه… ({n} نویسه رسیده)",
+        "wk_requests": "درخواست‌های این صفحه: {n}",
         "wk_qc": "صفحهٔ {p} — بازبینی و اصلاح کیفیت (QC)…",
         "wk_all_done": "همهٔ صفحات این محدوده قبلاً ترجمه شده‌اند.",
         "wk_done": "ترجمهٔ {n} صفحه با موفقیت تمام شد.",
@@ -679,6 +681,7 @@ STRINGS = {
         "wk_page_chunk": "Page {p} — chunk {i} of {n}",
         "wk_page_working": "Page {p} — translating…",
         "wk_page_streaming": "Page {p} — translating… ({n} chars received)",
+        "wk_requests": "Requests for this page: {n}",
         "wk_qc": "Page {p} — quality review (QC)…",
         "wk_all_done": "All pages in this range are already translated.",
         "wk_done": "Translated {n} pages successfully.",
@@ -868,13 +871,293 @@ STRINGS = {
         "estimate": "Pages in this run: {count} | Untranslated: {remaining}",
         "start_btn": "▶ Start translation",
     },
+    "ar": {
+        'adv_connection_section': 'الاتصال المتقدم',
+        'adv_hint': 'الخيارات قليلة الاستخدام موجودة هنا؛ لا تحتاجها في العمل اليومي.',
+        'all_pages': 'الكتاب كاملاً ({n} صفحة) — ستُترجم الصفحات غير المترجمة فقط (تبقى {m})',
+        'anthropic_base_custom': 'عنوان أساسي مخصص',
+        'anthropic_base_default': 'Anthropic (الافتراضي)',
+        'anthropic_base_label': 'عنوان خادم Anthropic:',
+        'anthropic_base_mode_label': 'خادم Anthropic:',
+        'anthropic_base_ph': 'https://api.anthropic.com',
+        'anthropic_cost_body': 'ترجمة الصفحات {a} إلى {b} بالنموذج {model} ستستخدم نحو {tokens} رمزاً ({in_tokens} إدخال، {out_tokens} إخراج) وتكلف نحو ${usd}.{unknown}\n\nهذا تقدير تقريبي؛ التكلفة الحقيقية تعتمد على الاستخدام الفعلي. متابعة؟',
+        'anthropic_cost_title': 'تقدير تكلفة Claude',
+        'anthropic_cost_unknown': '\nالنموذج غير موجود في جدول الأسعار؛ يستخدم التقدير أسعار Sonnet.',
+        'anthropic_hint': 'Claude واجهة مدفوعة؛ ترجمة كتاب كامل به تكلف مالاً حقيقياً. يظهر تقدير للتكلفة قبل بدء ترجمة طويلة. وإذا لم ترد الوصول إلى Anthropic مباشرة، وجّه العنوان الأساسي إلى بوابة متوافقة مع Anthropic.',
+        'api_label': 'المفتاح:',
+        'appearance_section': 'مظهر التطبيق',
+        'base_label': 'عنوان الخادم:',
+        'batch_done_title': 'ترجمة الكتاب كاملاً',
+        'batch_failed_status': '❌ توقفت الترجمة',
+        'batch_header': '📚 ترجمة تلقائية — الصفحات {a} إلى {b}',
+        'batch_starting': 'جارٍ بدء الترجمة التلقائية…',
+        'batch_title': 'الترجمة التلقائية للكتاب كاملاً',
+        'browser_profile_clear': 'مسح تسجيلات دخول النافذة الآمنة',
+        'browser_profile_clear_busy': 'تعذر مسح تسجيلات الدخول؛ أغلق نافذة المتصفح الآمن أولاً ثم حاول من جديد.',
+        'browser_profile_clear_confirm': 'مسح تسجيلات الدخول المحفوظة في النافذة الآمنة (بما فيها تسجيل دخول Google)؟',
+        'browser_profile_clear_nothing': 'مجلد تسجيلات الدخول فارغ؛ لا شيء لمسحه.',
+        'browser_profile_cleared': 'مُسحت تسجيلات دخول النافذة الآمنة.',
+        'cancel_btn': '■ إلغاء',
+        'cancel_plain': 'إلغاء',
+        'cancelled_status': 'أُلغيت الترجمة',
+        'cancelling': 'جارٍ الإلغاء…',
+        'click_translate': 'انقر «ترجمة هذه الصفحة» لترجمة هذه الصفحة.',
+        'copied': '📋 تم النسخ',
+        'copy': 'نسخ',
+        'copy_tip': 'ينسخ ترجمة الصفحة الحالية كاملة.\nيُفعَّل فقط عندما تكون هذه الصفحة مترجمة؛ الرمادي يعني معطّلاً.',
+        'data_section': 'بيانات التطبيق',
+        'delay_label': 'التأخير بين الطلبات:',
+        'delay_suffix': ' ثانية',
+        'editor_hint_job': 'تُستخدم هذه القوائم في مطالبة الترجمة ليُترجم كل عنوان/ملصق متكرر في هذا الكتاب دائماً بالطريقة نفسها. تُملأ تلقائياً بعد فتح ملف (مجاني ومحلي)؛ يمكنك تحريرها أو توسيعها هنا ثم الضغط على «حفظ الإعدادات» لتخزينها لهذا الملف.',
+        'editor_hint_nojob': 'تُحلَّل هذه القوائم وتُملأ تلقائياً بعد فتح ملف (مجاني ومحلي). لتحريرها يدوياً، افتح ملفاً أولاً.',
+        'encrypt_note': 'مفتاحك محفوظ مشفراً. إعداداتك وترجماتك تعيش فقط في هذا المجلد على حاسوبك:',
+        'engine_label': 'محرك الترجمة:',
+        'engine_section': 'المحرك والنموذج',
+        'error_title': 'خطأ في الترجمة',
+        'estimate': 'صفحات هذه الجولة: {count} | غير المترجمة: {remaining}',
+        'export_busy': 'غير متاح أثناء الترجمة؛ حاول بعد انتهائها أو إيقافها مؤقتاً.',
+        'extract_error': 'خطأ في استخراج النص:\n{detail}',
+        'file_error': 'خطأ في فتح الملف:\n{detail}',
+        'file_error_title': 'خطأ في فتح الملف',
+        'file_no_pages': 'هذا الملف بلا صفحات ولم يُفتح؛ ربما تالف أو فارغ.',
+        'from_page': 'من الصفحة:',
+        'gemini_endpoint_hint': 'إذا فشل الوصول المباشر إلى Google على شبكتك، أدخل عنوان بوابة Gemini هنا.',
+        'gemini_endpoint_label': 'بوابة Gemini (اختياري):',
+        'gemini_endpoint_ph': 'فارغ = اتصال مباشر بـ Google؛ أو أدخل عنوان بوابة Gemini',
+        'gemini_fallback_chk': 'إذا كان نموذج Gemini الافتراضي مشغولاً، المتابعة بنموذج بديل (يُبلَّغ لك دائماً)',
+        'gemini_proxy_hint': 'إذا كان للوكيل/VPN لديك عنوان محلي، أدخله هنا. وإذا تُرك فارغاً يستخدم التطبيق متغير HTTPS_PROXY في النظام.',
+        'gemini_proxy_label': 'عنوان وكيل الشبكة (اختياري):',
+        'gemini_proxy_ph': 'مثال: http://127.0.0.1:7890',
+        'get_key_anthropic': 'الحصول على مفتاح Claude',
+        'get_key_bad_proxy': 'عنوان الاتصال اليدوي غير صالح؛ تحقق منه.',
+        'get_key_bad_url': 'عنوان صفحة المفتاح غير صالح؛ يجب أن يبدأ بـ https.',
+        'get_key_browser_stale': 'نافذة صفحة المفتاح السابقة ما تزال مفتوحة باتصال قديم؛ أغلق تلك النافذة وانقر الحصول على المفتاح من جديد لتُفتح الصفحة عبر الاتصال الآمن الجديد.',
+        'get_key_browser_unknown': 'لم يُتعرف على متصفحك. أدخل العنوان أدناه في إعدادات شبكة المتصفح.',
+        'get_key_cancel': 'إلغاء الاتصال',
+        'get_key_cancelled': 'أُلغي الاتصال.',
+        'get_key_cancelling': 'جارٍ إلغاء الاتصال…',
+        'get_key_closing_wait': 'الاتصال في مراحله الأخيرة؛ ستُغلق النافذة بعد ذلك…',
+        'get_key_connecting': 'جارٍ إنشاء الاتصال الآمن…',
+        'get_key_custom': 'الحصول على المفتاح',
+        'get_key_enable_tunnel': 'تشغيل الاتصال الآمن',
+        'get_key_firefox': 'لا يستطيع Firefox أخذ العنوان بنفسه. أدخل العنوان أدناه في إعدادات شبكة Firefox: الإعدادات ← عام ← إعدادات الشبكة.',
+        'get_key_gemini': 'الحصول على مفتاح Google',
+        'get_key_hint': 'تُفتح صفحة المفتاح في متصفحك عبر الاتصال الآمن لهذا التطبيق؛ ثم الصق المفتاح هنا.',
+        'get_key_launch_failed': 'لم يُفتح المتصفح؛ حاول من جديد.',
+        'get_key_open_direct': 'الفتح دون اتصال آمن',
+        'get_key_opened': 'فُتحت صفحة المفتاح في متصفحك؛ الصق المفتاح هنا.',
+        'get_key_trying': 'المحاولة {i} من {n}: لم يجب {label}؛ جارٍ تجربة التالي…',
+        'get_key_tunnel_failed': 'تعذر إنشاء الاتصال الآمن. يمكنك فتح الصفحة بدونه أو المحاولة لاحقاً.',
+        'get_key_tunnel_off': 'الاتصال الآمن متوقف. شغّله أولاً لفتح الصفحة بأمان.',
+        'headings_label': 'العناوين (واحد في كل سطر):',
+        'headings_ph': 'مثال: الفصل 1: مقدمة',
+        'html_busy': 'غير متاح أثناء ترجمة الكتاب كاملاً (وصول متزامن إلى PDF). يمكنك حفظ Markdown الآن.',
+        'html_dir_title': 'مجلد مخرجات كتاب HTML',
+        'html_done': 'تم إنشاء الكتاب كاملاً مع الصور:\n{path}\n\nكل الصور مضمّنة في هذا الملف الواحد — لا يوجد مجلد جانبي، فيمكنك نقل الملف أو إرساله وحده.\nلصنع PDF: افتح الملف في المتصفح واستخدم الطباعة ← حفظ بصيغة PDF.',
+        'html_title': 'تصدير HTML',
+        'image_placeholder': 'ستظهر صورة الصفحة هنا بعد تحميل كتاب.',
+        'keep_radio': 'المتابعة من أول صفحة غير مكتملة (يبقى التقدم السابق — أسرع)',
+        'key_page_url_hint': 'عنوان الصفحة التي تحصل منها على مفتاحك؛ أدخله مرة واحدة ليتمكن زر «الحصول على المفتاح» من فتحه.',
+        'key_page_url_label': 'عنوان صفحة المفتاح:',
+        'key_page_url_ph': 'مثال: https://example.com/keys',
+        'key_ph_anthropic': 'مفتاح Anthropic (sk-ant-...)',
+        'key_ph_gemini': 'مفتاح Google AI Studio',
+        'key_ph_local': 'المفتاح (للخوادم المحلية عادة أي قيمة)',
+        'key_section': 'مفتاح الوصول',
+        'labels_label': 'الملصقات المتكررة (واحد في كل سطر):',
+        'labels_ph': 'مثال: مصطلحات أساسية / هل تعلم',
+        'lang_ar': 'العربية',
+        'lang_changed_note': 'تغيّرت لغة واجهة التطبيق.',
+        'lang_en': 'الإنجليزية',
+        'lang_fa': 'الفارسية',
+        'lang_hint': 'إذا تطابقت لغة المصدر والهدف، تتبدل الأخرى تلقائياً؛ ويبقى اختيارك محفوظاً لكل الكتب.',
+        'legacy_job_archived': '{n} من ترجمات الصفحات المحفوظة من إصدار أقدم لم تكن لها بيانات لغة الهدف. تم الاحتفاظ بها، لكن هذه اللغة ستُترجم من جديد لمنع اختلاط اللغات.',
+        'local_hint': 'خادم محلي: النموذج الموصى به qwen2.5:14b أو أقوى. نافذة سياق Ollama الافتراضية صغيرة؛ للكتب الطويلة ارفع num_ctx (مثال: 16384) وإلا ستُقطع الردود.',
+        'model_label': 'النموذج:',
+        'model_ph_anthropic': 'claude-sonnet-5-5',
+        'model_ph_gemini': 'gemini-4-hydrogen',
+        'model_ph_openai': 'اتركه فارغاً لاكتشاف نموذج من الخادم؛ مثال: qwen2.5:14b',
+        'next_page': '◀ الصفحة التالية',
+        'no_file': 'لم يتم اختيار أي ملف',
+        'no_text_page': '(هذه الصفحة بلا نص قابل للاستخراج — إنها صورة ممسوحة)',
+        'open_book': 'فتح كتاب (PDF / EPUB)',
+        'open_folder': 'فتح المجلد',
+        'open_folder_tip': 'يفتح المجلد الذي يحوي إعداداتك ومفتاحك المشفر وترجماتك في مستكشف Windows.',
+        'open_title': 'فتح كتاب',
+        'options_section': '٢. الخيارات',
+        'output_placeholder': 'ستظهر الترجمة هنا بعد بدء الترجمة.',
+        'output_title': '📝 الترجمة',
+        'page_done': 'تمت ترجمة هذه الصفحة ✅',
+        'page_failed': 'توقفت الترجمة ❌',
+        'page_image_title': 'صورة الصفحة الحالية',
+        'page_label': 'الصفحة: {cur} / {total}',
+        'page_sep': '── الصفحة {p} ──',
+        'page_text_title': 'نص مصدر الصفحة الحالية',
+        'pause': '⏸ إيقاف مؤقت',
+        'paused_status': '⏸ متوقف مؤقتاً — توقفت الترجمة (محفوظة)',
+        'percent': '{n}%',
+        'preparing': 'جارٍ التحضير…',
+        'prev_page': 'الصفحة السابقة ▶',
+        'provider_anthropic': 'Anthropic Claude',
+        'provider_gemini': 'Google Gemini',
+        'provider_openai': 'خادم متوافق مع OpenAI (محلي/سحابي)',
+        'qc_chk': 'مراجعة وتصحيح تلقائي للترجمة (حلقة ضبط الجودة) — موصى به؛ يضاعف تكلفة الواجهة',
+        'qc_on': ' | ضبط الجودة: مفعّل',
+        'quality_fast': 'سريع — مرور واحد (أسرع، حصة أقل)',
+        'quality_fast_on': ' | الجودة السريعة',
+        'quality_hint': 'يستخدم الوضع الأقصى نموذجك الحالي — لا نموذج أغلى: يجري تحقق حتمي رخيص أولاً ولا تحصل إلا الفقرات المشبوهة على مطالبة مراجعة مدمجة؛ الصفحة النظيفة لا تحتاج طلباً ثانياً. يُبنى مسرد/بنية الكتاب مرة واحدة ويُخزَّن.',
+        'quality_label': 'وضع الجودة:',
+        'quality_max': 'القصوى — استخراج منظم + مسرد + مراجعة موجهة (الافتراضي)',
+        'quality_max_on': ' | الجودة القصوى',
+        'quality_section': 'جودة الترجمة',
+        'quota_status': '⏳ نفدت الحصة — اضغط «استئناف» للمتابعة',
+        'quota_title': 'حصة واجهة البرمجة',
+        'range_radio': 'نطاق صفحات محدد',
+        'range_section': '١. نطاق الترجمة',
+        'ready': 'جاهز',
+        'render_error': 'خطأ في عرض صورة الصفحة:\n{detail}',
+        'reset_settings_btn': 'إعادة تعيين الإعدادات الافتراضية',
+        'reset_settings_confirm': 'إعادة كل إعداد إلى افتراضيه؟\n\nتُحفظ مفاتيح واجهة البرمجة وعناوين الخوادم وملفات المحركات. تعود السمة واللغة أيضاً إلى افتراضيهما، ويُضبط نموذج Gemini على gemini-4-hydrogen.',
+        'reset_settings_done': 'أُعيد تعيين الإعدادات إلى الافتراضي؛ وحُفظت المفاتيح وعناوين الخوادم.',
+        'reset_settings_title': 'إعادة تعيين الإعدادات',
+        'restart_cleared': '🗑 تم مسح التقدم السابق — تبدأ الترجمة من البداية',
+        'restart_radio': 'البدء من البداية (يُحذف التقدم المحفوظ وتُترجم من جديد)',
+        'resume_btn': '▶ استئناف',
+        'resume_from_missing': 'جارٍ الاستئناف من الصفحة غير المكتملة…',
+        'resume_hint': '🔄 {n} صفحة مترجمة مسبقاً — اضغط «ترجمة الكتاب كاملاً» للمتابعة.',
+        'resume_text': '{n} صفحة مترجمة ومحفوظة مسبقاً — اختر:',
+        'resumed_status': '▶ جارٍ استئناف الترجمة…',
+        'reviewed': '✓ تمت مراجعته (معتمد بشرياً)',
+        'reviewed_tip': '✓ ضع علامة هنا بعد أن تقرأ ترجمة هذه الصفحة وتعتمدها بنفسك.\nيُحتسب في الإحصاءات (تمت مراجعته) وفي مخرجات الكتاب النهائية.',
+        'save': 'حفظ',
+        'save_book_title': 'حفظ الكتاب كاملاً',
+        'save_btn': 'حفظ',
+        'save_error': 'فشل الحفظ:\n{detail}',
+        'save_first_page': 'ترجم هذه الصفحة أولاً.',
+        'save_html_act': 'الكتاب كاملاً مع الصور (HTML)…',
+        'save_md_act': 'الكتاب كاملاً (Markdown)…',
+        'save_none': 'لم تُترجم أي صفحة بعد.',
+        'save_page_act': 'ترجمة الصفحة الحالية (TXT)…',
+        'save_page_title': 'حفظ ترجمة الصفحة',
+        'save_title': 'حفظ',
+        'saved_msg': 'تم الحفظ:\n{path}',
+        'service_section': 'عنوان الخدمة',
+        'settings': '⚙️ الإعدادات',
+        'settings_applied': '⚙️ ستُطبَّق الإعدادات الجديدة على بقية الترجمة',
+        'settings_tab_advanced': 'متقدم',
+        'settings_tab_connection': 'الاتصال',
+        'settings_tab_general': 'الترجمة',
+        'settings_tab_keys': 'المفتاح',
+        'settings_title': 'الإعدادات',
+        'show_key': 'إظهار',
+        'source_placeholder': 'سيظهر نص المصدر المستخرج من هذه الصفحة هنا.',
+        'src_lang': '🌐 لغة المصدر:',
+        'start_btn': '▶ بدء الترجمة',
+        'stats': 'المترجم: {done} من {total} | تمت مراجعته: {rev}',
+        'struct_ai': 'كشف البنية العميق بالذكاء الاصطناعي (طلب واحد لكل ملف)',
+        'struct_auto': 'تحليل البنية تلقائياً عند فتح ملف (محلي ومجاني)',
+        'struct_editor': 'إظهار محرر القالب (تحرير العناوين/الملصقات يدوياً)',
+        'structure_ai_done': '🧩 تم حفظ البنية العميقة بالذكاء الاصطناعي ✅',
+        'structure_ai_failed': '⚠️ فشل تحليل البنية العميق بالذكاء الاصطناعي (يمكن إيقافه من الإعدادات)',
+        'structure_ai_running': '🧩 جارٍ تحليل البنية العميق بالذكاء الاصطناعي…',
+        'structure_chk': 'تحليل بنية الكتاب وقالب خاص به (محلي ومجاني)',
+        'structure_section': 'بنية الكتاب والقالب',
+        'test_btn': 'اختبار الاتصال',
+        'testing': 'جارٍ اختبار الاتصال…',
+        'tgt_lang': 'لغة الهدف:',
+        'theme_dark': 'داكن',
+        'theme_label': 'سمة التطبيق:',
+        'theme_light': 'فاتح',
+        'theme_system': 'النظام (تلقائي)',
+        'to_page': 'إلى الصفحة:',
+        'translate_book': 'ترجمة الكتاب كاملاً',
+        'translate_page': 'ترجمة هذه الصفحة',
+        'tunnel_advanced': 'إعدادات الاتصال المتقدمة',
+        'tunnel_browser_addr_copied': 'تم نسخ العنوان.',
+        'tunnel_browser_addr_copy': 'نسخ العنوان',
+        'tunnel_browser_addr_label': 'عنوان الاتصال الآمن:',
+        'tunnel_browser_addr_none': '—',
+        'tunnel_down': 'سقط النفق؛ توقفت الترجمة — اضغط إعادة المحاولة لإعادة بناء النفق.',
+        'tunnel_fallback_notice': 'فشل الاتصال الآمن؛ المتابعة مباشرة.',
+        'tunnel_last_check': 'آخر تحقق: {time}',
+        'tunnel_local': 'نفق للخادم المحلي',
+        'tunnel_local_hint': 'عند التفعيل يبقى النفق قائماً حتى مع محرك محلي، وتمر الخدمات المحلية (مثل 9Router) عبره؛ وتظهر شارة الاتصال الآمن أيضاً. متوقف افتراضياً.',
+        'tunnel_local_router_direct': 'عادت الخدمة المحلية إلى الاتصال المباشر.',
+        'tunnel_local_router_missing': 'لم يُعثر على 9Router؛ النفق قائم لكن لم تُبدَّل أي خدمة محلية.',
+        'tunnel_local_router_switched': 'بُدّلت الخدمة المحلية إلى النفق.',
+        'tunnel_mode_auto': 'تلقائي (موصى به)',
+        'tunnel_mode_direct': 'مباشر دائماً (إيقاف)',
+        'tunnel_mode_label': 'وضع الاتصال:',
+        'tunnel_mode_tunnel': 'آمن دائماً',
+        'tunnel_psiphon': 'استخدام Psiphon لخروج أجنبي',
+        'tunnel_psiphon_hint': 'إذا كان مخرج النفق المعتاد محجوباً لدى المزوّد، يُستخدم Psiphon للحصول على عنوان خروج من بلد آخر.',
+        'tunnel_region_label': 'بلد خروج Psiphon (اختياري):',
+        'tunnel_region_ph': 'مثال: DE — فارغ يعني تلقائي',
+        'tunnel_reset': 'استعادة الافتراضي',
+        'tunnel_retry': 'إعادة المحاولة',
+        'tunnel_section': 'الاتصال الآمن',
+        'tunnel_status_checking': 'جارٍ التحقق…',
+        'tunnel_status_connecting': 'جارٍ إنشاء اتصال آمن…',
+        'tunnel_status_direct': 'مباشر',
+        'tunnel_status_error': 'فشل الاتصال الآمن',
+        'tunnel_status_offline': 'غير متصل',
+        'tunnel_status_tip_access_denied': 'ملفات هوية الاتصال الآمن غير متاحة لهذا المستخدم؛ أغلق التطبيق وأعد فتحه، ثم اضغط إعادة المحاولة إن استمر.',
+        'tunnel_status_tip_checking': 'جارٍ التحقق من حالة الاتصال…',
+        'tunnel_status_tip_connecting': 'جارٍ إنشاء الاتصال الآمن…',
+        'tunnel_status_tip_direct': 'تمر الحركة مباشرة؛ وإذا تعذر الوصول إلى المزوّد من شبكتك، يشغّل التطبيق الاتصال الآمن بنفسه.',
+        'tunnel_status_tip_error': 'فشل الاتصال الآمن؛ اضغط إعادة المحاولة للمحاولة من جديد.',
+        'tunnel_status_tip_offline': 'أنت غير متصل بالإنترنت.',
+        'tunnel_status_tip_tunnel': 'تمر الحركة عبر الاتصال الآمن (النفق).',
+        'tunnel_status_tunnel': 'اتصال آمن',
+        'tunnel_toggle': 'الاتصال الآمن التلقائي',
+        'tunnel_toggle_hint': 'إذا تعذر الوصول إلى الذكاء الاصطناعي من اتصالك، يتصل التطبيق بأمان بنفسه — دون حاجة إلى VPN.',
+        'ui_lang_hint': 'تُطبَّق لغة الواجهة فور الحفظ.',
+        'ui_lang_label': 'لغة التطبيق:',
+        'unexpected': 'خطأ غير متوقع:\n{detail}',
+        'upd_aether': 'نواة Aether',
+        'upd_available': 'يتوفر تحديث',
+        'upd_check': 'التحقق من التحديثات',
+        'upd_checking': 'جارٍ التحقق…',
+        'upd_current': 'الحالي: {v}',
+        'upd_disruption': 'عطّل تحديث النواة البرنامج واستُعيد الإصدار السابق. يرجى تنزيل أحدث إصدار من البرنامج وتثبيته.',
+        'upd_disruption_title': 'اضطراب تحديث النواة',
+        'upd_done': 'اكتمل التحديث',
+        'upd_entries': '{n} خادماً',
+        'upd_failed': 'فشل التحديث: {detail}',
+        'upd_failure_banner': 'عطّل تحديث نواة سابق البرنامج واستُعيد الإصدار السابق. يرجى تنزيل أحدث إصدار من البرنامج وتثبيته.',
+        'upd_latest': 'الأحدث: {v}',
+        'upd_psiphon': 'قائمة خوادم Psiphon',
+        'upd_section': 'النوى المرفقة والتحديثات',
+        'upd_stage_checking': 'جارٍ التحقق من أحدث إصدار…',
+        'upd_stage_downloading': 'جارٍ التنزيل…',
+        'upd_stage_health': 'جارٍ فحص السلامة…',
+        'upd_stage_installing': 'جارٍ التثبيت…',
+        'upd_stage_verifying': 'جارٍ التحقق من سلامة التنزيل…',
+        'upd_up_to_date': 'محدّث',
+        'upd_update': 'تحديث',
+        'upd_updating': 'جارٍ التحديث…',
+        'view_image': 'عرض صورة الصفحة',
+        'view_source': 'عرض نص المصدر',
+        'wk_all_done': 'كل صفحات هذا النطاق مترجمة مسبقاً.',
+        'wk_cancelled': 'أُلغيت الترجمة — تُرجمت {n} صفحة في هذه الجولة.',
+        'wk_chunk': 'الجزء {i} من {n}…',
+        'wk_done': 'تمت ترجمة {n} صفحة بنجاح.',
+        'wk_page': 'جارٍ ترجمة الصفحة…',
+        'wk_page_chunk': 'الصفحة {p} — الجزء {i} من {n}',
+        'wk_page_streaming': 'الصفحة {p} — جارٍ الترجمة… (وصل {n} حرفاً)',
+        'wk_page_working': 'الصفحة {p} — جارٍ الترجمة…',
+        'wk_qc': 'الصفحة {p} — مراجعة الجودة…',
+        'wk_quota_suffix': '\nحُفظت الترجمات المكتملة؛ اضغط «استئناف» للمتابعة من المكان نفسه.',
+        'wk_remaining': '\nتبقى {n} صفحة.',
+        'wk_requests': 'طلبات هذه الصفحة: {n}',
+    },
 }
 
 
 def set_ui_lang(lang):
     """زبان رابط کاربری + جهت چیدمان و زبان پیام‌های هسته را تنظیم می‌کند."""
     global _UI_LANG
-    _UI_LANG = "en" if lang == "en" else "fa"
+    _UI_LANG = lang if lang in ("en", "ar") else "fa"
     core.set_language(_UI_LANG)
 
 
@@ -886,7 +1169,11 @@ def S(key, **kwargs):
 
 def num(value):
     """عدد با ارقام متناسب با زبان رابط (فارسی → ارقام فارسی)."""
-    return fa_number(value) if _UI_LANG == "fa" else str(value)
+    if _UI_LANG == "fa":
+        return fa_number(value)
+    if _UI_LANG == "ar":
+        return str(value).translate(_AR_DIGITS)
+    return str(value)
 
 
 class _ArrowCursorFilter(QObject):
@@ -1689,10 +1976,21 @@ class SinglePageWorker(QThread):
             engine = _make_engine_with_route(self.cfg)
             page_obj = self.doc.load_page(self.page)
 
+            req_count = {"n": 0}
+
+            def req_suffix():
+                return (" — " + S("wk_requests", n=num(req_count["n"]))) \
+                    if req_count["n"] else ""
+
             def on_prog(i, n):
                 self.status.emit(
-                    S("wk_chunk", i=i, n=n) if n > 1 else S("wk_page")
+                    (S("wk_chunk", i=i, n=n) if n > 1 else S("wk_page"))
+                    + req_suffix()
                 )
+
+            def on_requests(n):
+                req_count["n"] = n
+                self.status.emit(S("wk_page") + req_suffix())
 
             (text, tail, _source), engine = _call_with_location_retry(
                 self.cfg, engine,
@@ -1701,6 +1999,7 @@ class SinglePageWorker(QThread):
                     context_tail=self.context_tail,
                     structure_block=self.structure_block,
                     on_progress=on_prog, on_partial=self.partial.emit,
+                    on_requests=on_requests,
                     source_path=self.source_path,
                     rich_context=self.rich_context,
                 ),
@@ -1811,8 +2110,21 @@ class BatchWorker(QThread):
                 page_obj = self.doc.load_page(page)
                 self.page_started.emit(page)
 
+                req_count = {"n": 0}
+
+                def req_suffix():
+                    return (" — " + S("wk_requests", n=num(req_count["n"]))) \
+                        if req_count["n"] else ""
+
                 def on_prog(i, n, page=page):
-                    self.page_status.emit(S("wk_page_chunk", p=page + 1, i=i, n=n))
+                    self.page_status.emit(
+                        S("wk_page_chunk", p=page + 1, i=i, n=n)
+                        + req_suffix())
+
+                def on_requests(n, page=page):
+                    req_count["n"] = n
+                    self.page_status.emit(
+                        S("wk_page_working", p=page + 1) + req_suffix())
 
                 streamed_chars = {"n": 0}
 
@@ -1822,7 +2134,7 @@ class BatchWorker(QThread):
                     streamed_chars["n"] += len(text or "")
                     self.page_status.emit(S(
                         "wk_page_streaming", p=page + 1,
-                        n=num(streamed_chars["n"])))
+                        n=num(streamed_chars["n"])) + req_suffix())
 
                 (text, context, source), engine = _call_with_location_retry(
                     self.cfg, engine,
@@ -1831,6 +2143,7 @@ class BatchWorker(QThread):
                         context_tail=context,
                         structure_block=self.structure_block,
                         on_progress=on_prog, on_partial=on_partial,
+                        on_requests=on_requests,
                         should_continue=self._continue,
                         source_path=self.source_path,
                         rich_context=self.rich_context,
@@ -2370,6 +2683,7 @@ class SettingsDialog(QDialog):
         self.combo_ui_lang.setAccessibleName("ui-language")
         self.combo_ui_lang.addItem("فارسی", "fa")
         self.combo_ui_lang.addItem("English", "en")
+        self.combo_ui_lang.addItem("العربية", "ar")
         wanted_lang = self.cfg.get("ui_lang", "fa")
         for i in range(self.combo_ui_lang.count()):
             if self.combo_ui_lang.itemData(i) == wanted_lang:
@@ -3630,7 +3944,7 @@ class ModernTranslatorApp(QMainWindow):
         app_inst = QApplication.instance()
         if app_inst is not None:
             app_inst.setLayoutDirection(
-                Qt.LayoutDirection.RightToLeft if _UI_LANG == "fa"
+                Qt.LayoutDirection.RightToLeft if _UI_LANG in ("fa", "ar")
                 else Qt.LayoutDirection.LeftToRight
             )
 
@@ -4374,7 +4688,7 @@ class ModernTranslatorApp(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setLayoutDirection(
-                Qt.LayoutDirection.RightToLeft if _UI_LANG == "fa"
+                Qt.LayoutDirection.RightToLeft if _UI_LANG in ("fa", "ar")
                 else Qt.LayoutDirection.LeftToRight
             )
 

@@ -32,7 +32,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.17"
+APP_VERSION = "3.5.18"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -117,7 +117,7 @@ class _UpstreamStreamError(Exception):
 
 
 # --------------------------------------------------------------------------
-# زبان پیام‌های هسته (هماهنگ با زبان رابط کاربری: fa | en)
+# زبان پیام‌های هسته (هماهنگ با زبان رابط کاربری: fa | en | ar)
 # --------------------------------------------------------------------------
 
 _UI_LANG = "fa"
@@ -125,7 +125,7 @@ _UI_LANG = "fa"
 
 def set_language(lang):
     global _UI_LANG
-    _UI_LANG = "en" if lang == "en" else "fa"
+    _UI_LANG = lang if lang in ("en", "ar") else "fa"
 
 
 def get_language():
@@ -287,6 +287,56 @@ _MSGS = {
         "key_decrypt_failed": "Failed to decrypt the saved API key (it was probably stored under a different user account):\n{detail}",
         "legacy_job_archived": "{n} saved page translations from an older version had no target-language metadata. They were preserved, but this language will be translated again to prevent mixing languages.",
     },
+    "ar": {
+        'anthropic_api_error': 'خطأ واجهة Anthropic ({code}): {detail}',
+        'anthropic_base_url_empty': 'عنوان خادم Anthropic (العنوان الأساسي) فارغ.',
+        'anthropic_base_url_invalid': 'عنوان خادم Anthropic غير صالح. أدخل عنوان http أو https كاملاً.',
+        'anthropic_http_error': 'رُفض طلب Anthropic ({code}). تحقق من مفتاح الواجهة ووصولها. التفاصيل: {detail}',
+        'anthropic_key_empty': 'مفتاح Anthropic غير مضبوط. أدخله من زر الإعدادات.',
+        'anthropic_key_error': 'مفتاح Anthropic غير صالح. تحقق من المفتاح.',
+        'anthropic_key_missing': 'مفتاح Anthropic غير مضبوط.',
+        'anthropic_model_error': "نموذج Claude \u200f'{model}' غير متاح لهذا المفتاح أو معرف النموذج غير صالح. تحقق من معرفه.",
+        'anthropic_network_error': 'تعذر الوصول إلى Anthropic قبل انتهاء مهلة الطلب. تحقق من اتصالك بالإنترنت ووصول الشبكة. التفاصيل: {detail}',
+        'anthropic_quota': 'بلغت حصة Anthropic أو حد المعدل (خطأ 429). انتظر قليلاً ثم استأنف.',
+        'base_url_empty': 'عنوان الخادم (العنوان الأساسي) فارغ.',
+        'empty_response': 'أعاد الخادم رداً فارغاً.',
+        'gemini_api_error': 'خطأ واجهة Gemini ({code}): {detail}',
+        'gemini_blocked': 'حجب Google رد Gemini بمرشح سلامة ({reason}). راجع المقطع المصدر أو استخدم نموذجاً/خدمة تسمح بمحتوى هذا الكتاب.',
+        'gemini_error': 'خطأ واجهة Gemini: {detail}',
+        'gemini_fallback': 'كان النموذج الافتراضي مشغولاً؛ نجح الاتصال بالنموذج البديل {model}.',
+        'gemini_http_error': 'رفض Gemini الطلب ({code}). تحقق من مفتاح الواجهة ووصولها والقيود الإقليمية/الشبكية. التفاصيل: {detail}',
+        'gemini_key_empty': 'مفتاح Google غير مضبوط. أدخله من زر الإعدادات.',
+        'gemini_key_error': 'مفتاح Gemini غير صالح، أو واجهة Generative Language غير مفعّلة له. تحقق من المفتاح ووصول الواجهة.',
+        'gemini_key_missing': 'مفتاح Google غير مضبوط.',
+        'gemini_location': 'الوصول إلى Gemini غير متاح أو مقيد من هذا الموقع/العنوان. إذا كنت تتصل من إيران، فقد يكون القيد الإقليمي هو السبب. استخدم شبكة/منطقة مدعومة أو اختر خادماً متوافقاً مع OpenAI.',
+        'gemini_model_error': "نموذج Gemini \u200f'{model}' غير متاح لهذا المفتاح أو معرف النموذج غير صالح. تحقق من معرفه، أو اترك النموذج فارغاً لتجربة النموذج الافتراضي.",
+        'gemini_network_error': 'تعذر الوصول إلى Google Gemini قبل انتهاء مهلة الطلب. تحقق من اتصالك بالإنترنت والوكيل/جدار الحماية والتوفر الإقليمي. إذا كنت تستخدم عنواناً إيرانياً، فقد تكون قيود وصول Google متورطة. التفاصيل: {detail}',
+        'gemini_no_response': 'لم يصل أي رد من خادم Gemini.',
+        'gemini_proxy_invalid': 'يجب أن يبدأ عنوان الوكيل بـ http:// أو https:// وأن يحوي مضيفاً ومنفذاً صالحين.',
+        'gemini_quota': 'بلغت حصة Google أو حد المعدل (خطأ 429). انتظر قليلاً ثم استأنف.',
+        'gemini_recitation': 'لم يُعد النموذج أي نص بسبب حارس حقوق النشر (finish_reason=RECITATION). عُلّم هذا القسم للمراجعة اليدوية.',
+        'gemini_server_busy': 'لم يجب خادم Google في الوقت المناسب ولم تنفع المحاولات التلقائية. الصفحات المنتهية محفوظة؛ استأنف بعد قليل للمتابعة من المكان نفسه.',
+        'key_decrypt_failed': 'فشل فك تشفير مفتاح الواجهة المحفوظ (ربما حُفظ تحت حساب مستخدم مختلف):\n{detail}',
+        'legacy_job_archived': '{n} من ترجمات الصفحات المحفوظة من إصدار أقدم لم تكن لها بيانات لغة الهدف. تم الاحتفاظ بها، لكن هذه اللغة ستُترجم من جديد لمنع اختلاط اللغات.',
+        'missing_pydantic': 'تبعية pydantic مفقودة. ثبّت متطلبات التطبيق بأمر pip install -r requirements.txt.',
+        'model_chat_not_identified': 'لا يحمل أي نموذج في كتالوج الخادم بيانات قدرة محادثة صريحة. أدخل معرف نموذج قادر على المحادثة في الإعدادات ← النموذج؛ لم يُختر أي نموذج تلقائياً.',
+        'model_empty': 'أدخل اسم نموذج أو دع التطبيق يكتشف واحداً من الخادم.',
+        'model_list_failed': 'تعذر سرد النماذج من {url}: {detail}',
+        'model_none_returned': 'لم يُعد الخادم أي معرف نموذج عند {url}. حمّل/اختر نموذجاً على الخادم أو أدخل معرفه في الإعدادات.',
+        'model_not_set': 'لم يُضبط اسم نموذج (الإعدادات ← النموذج).',
+        'parse_error': 'تعذر تحليل مخرجات النموذج (JSON غير صالح ولا يوجد body_text قابل للاستخراج).\nالأسباب المحتملة:\n1. النموذج أضعف من أن ينتج مخرجات منظمة — اختر نموذجاً أقوى (لخادم محلي، مثال qwen2.5:14b أو أكبر، أو محرك Gemini).\n2. قُطع الرد — نافذة سياق Ollama الافتراضية صغيرة؛ ارفع num_ctx (مثال: 16384) أو قلّل حجم الجزء.',
+        'server_connect_failed': 'تعذر الاتصال بالخادم ({url}):\n{detail}',
+        'server_error': 'خطأ في الخادم: {detail}',
+        'server_http_error': 'خطأ HTTP {code} من الخادم:\n{detail}',
+        'server_quota': 'حدّ الخادم من الطلبات (429):\n{detail}',
+        'server_stall': 'لم يرسل الخادم أي بيانات لمدة {sec} ثانية؛ المسار العلوي عالق. حاول من جديد أو استخدم نموذجاً/خادماً آخر.',
+        'server_timeout': 'انتهت مهلة الاتصال بالخادم.',
+        'test_fail': 'فشل الاتصال ❌\n{detail}',
+        'test_json_fail': 'الاتصال يعمل، لكن النموذج لم يُعد مخرجات منظمة (JSON).\nترجمة الكتب تحتاج نموذجاً أقوى (مثال: qwen2.5:14b أو أكبر).',
+        'test_local_hint': '\n⚠️ هذا خادم محلي: للكتب الطويلة ارفع نافذة السياق (في Ollama: num_ctx، مثال: 16384) وإلا ستُقطع الردود.',
+        'test_ok': 'الاتصال سليم ✅ رد الخادم: {reply}',
+        'truncated_error': 'قُطع رد النموذج (finish_reason = length) — نافذة سياق النموذج ممتلئة.\nالحل: ارفع num_ctx في Ollama (مثال: 16384، عبر Modelfile أو OLLAMA_CONTEXT_LENGTH)، أو اختر نموذجاً بنافذة سياق أكبر.',
+    },
 }
 
 
@@ -311,7 +361,7 @@ CONFIG_DEFAULTS = {
     "gemini_endpoint_version": 1,
     "model": "gemini-4-hydrogen",
     "direction": "en2fa",                 # en2fa | fa2en | en2ar | ar2en | fa2ar | ar2fa
-    "ui_lang": "fa",                      # fa | en — زبان رابط کاربری
+    "ui_lang": "fa",                      # fa | en | ar — زبان رابط کاربری
     "profiles": {},                       # حافظهٔ جدا برای هر موتور (در load_config ساخته می‌شود)
     "theme": "system",                    # system | dark | light
     "temperature": 0.1,
@@ -2082,6 +2132,14 @@ def _url_opener(proxy_url=""):
 
 class BaseEngine:
     provider = "?"
+    request_count = 0
+    on_request = None
+
+    def _note_request(self):
+        self.request_count = getattr(self, "request_count", 0) + 1
+        callback = getattr(self, "on_request", None)
+        if callback:
+            callback(self.request_count)
 
     def generate(self, prompt, system=None, image_png=None, json_mode=True,
                  on_delta=None):
@@ -2094,7 +2152,7 @@ class BaseEngine:
                 system="You answer with one word.",
                 json_mode=False,
             )
-            ok_text = (out or "").strip()[:60] or ("(خالی)" if get_language() == "fa" else "(empty)")
+            ok_text = (out or "").strip()[:60] or ("(خالی)" if get_language() == "fa" else "(فارغ)" if get_language() == "ar" else "(empty)")
             return True, msg("test_ok", reply=ok_text)
         except TranslationError as exc:
             return False, msg("test_fail", detail=str(exc))
@@ -2189,10 +2247,11 @@ class GeminiEngine(BaseEngine):
             models.append("gemini-3.8-flash")
         last_err = None
         for model_index, model in enumerate(models):
-            delay = 2
+            delay = 5
             try_next_model = False
             for attempt in range(4):
                 try:
+                    self._note_request()
                     response = self.client.models.generate_content(
                         model=model, contents=contents, config=config
                     )
@@ -2220,15 +2279,14 @@ class GeminiEngine(BaseEngine):
                         "model", "not found", "not supported for generatecontent",
                     )):
                         raise TranslationError(msg("gemini_model_error", model=model)) from err
-                    max_attempts = 1 if err.code == 504 else 3
+                    max_attempts = 0 if err.code in (429, 504) else 3
                     if err.code in (429, 500, 502, 503, 504) and attempt < max_attempts:
                         time.sleep(delay)
                         delay *= 2
                         continue
                     if err.code == 429:
-                        if model_index + 1 < len(models):
-                            try_next_model = True
-                            break
+                        # 3.5.18: quota is gone; retrying or switching
+                        # model on the same account only burns more.
                         raise QuotaExhaustedError(msg("gemini_quota")) from err
                     if err.code in (500, 502, 503, 504):
                         if model_index + 1 < len(models):
@@ -2401,10 +2459,11 @@ class OpenAICompatEngine(BaseEngine):
             },
             method="POST",
         )
-        delay = 2
+        delay = 5
         last_error = None
         for attempt in range(4):
             try:
+                self._note_request()
                 with self._opener.open(req, timeout=timeout) as resp:
                     return _loads_first_json(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
@@ -2413,11 +2472,11 @@ class OpenAICompatEngine(BaseEngine):
                     body = exc.read().decode("utf-8", "replace")[:300]
                 except Exception:
                     pass
-                if exc.code == 429 and attempt == 3:
+                if exc.code == 429:
                     raise QuotaExhaustedError(
                         msg("server_quota", detail=body)
                     ) from exc
-                if exc.code in (429, 500, 502, 503) and attempt < 3:
+                if exc.code in (500, 502, 503) and attempt < 3:
                     time.sleep(delay)
                     delay *= 2
                     last_error = exc
@@ -2514,7 +2573,7 @@ class OpenAICompatEngine(BaseEngine):
             variants.append({**payload, "stream": True,
                              "response_format": {"type": "json_object"}})
         variants.append({**payload, "stream": True})
-        delay = 2
+        delay = 5
         last_error = None
         for attempt in range(4):
             rejected_all = True
@@ -2530,10 +2589,10 @@ class OpenAICompatEngine(BaseEngine):
                         variants.remove(variant)
                         continue
                     rejected_all = False
-                    if exc.code == 429 and attempt == 3:
+                    if exc.code == 429:
                         raise QuotaExhaustedError(
                             msg("server_quota", detail=exc.body[:300])) from exc
-                    if exc.code in (429, 500, 502, 503) and attempt < 3:
+                    if exc.code in (500, 502, 503) and attempt < 3:
                         break
                     raise TranslationError(
                         msg("server_http_error", code=exc.code,
@@ -2642,6 +2701,7 @@ class OpenAICompatEngine(BaseEngine):
             method="POST",
         )
         try:
+            self._note_request()
             resp = self._opener.open(req, timeout=self.STREAM_FIRST_CONTENT_SEC)
         except urllib.error.HTTPError as exc:
             try:
@@ -2834,10 +2894,11 @@ class AnthropicEngine(BaseEngine):
             },
             method="POST",
         )
-        delay = 2
+        delay = 5
         last_error = None
         for attempt in range(4):
             try:
+                self._note_request()
                 with self._opener.open(req, timeout=timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
@@ -2852,9 +2913,9 @@ class AnthropicEngine(BaseEngine):
                     raise TranslationError(
                         msg("anthropic_model_error", model=self.model)
                     ) from exc
-                if exc.code == 429 and attempt == 3:
+                if exc.code == 429:
                     raise QuotaExhaustedError(msg("anthropic_quota")) from exc
-                if exc.code in (429, 500, 502, 503) and attempt < 3:
+                if exc.code in (500, 502, 503) and attempt < 3:
                     time.sleep(delay)
                     delay *= 2
                     last_error = exc
@@ -3193,7 +3254,8 @@ def _page_has_embedded_images(page_obj):
 
 def translate_page(engine, page_obj, cfg, direction, context_tail="",
                    structure_block=None, on_progress=None, on_partial=None,
-                   should_continue=None, source_path=None, rich_context=""):
+                   should_continue=None, source_path=None, rich_context="",
+                   on_requests=None):
     """
     ترجمهٔ یک صفحه (3.5.0):
     - استخراج ساخت‌یافته / EPUB بومی؛ سلامت لایهٔ متن مسیر را تعیین می‌کند
@@ -3208,10 +3270,27 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
     stats = {"requests": 0, "mode": quality_mode_of(cfg), "route": "text",
              "health": None, "issues_before": [], "issues_after": []}
     engine.last_run_stats = stats
+    base_requests = getattr(engine, "request_count", 0) or 0
+
+    def _on_request(total):
+        stats["requests"] = total - base_requests
+        if on_requests:
+            on_requests(stats["requests"])
+
+    engine.on_request = _on_request
 
     def generate(*args, **kwargs):
-        stats["requests"] += 1
-        return engine.generate(*args, **kwargs)
+        before = getattr(engine, "request_count", 0) or 0
+        try:
+            return engine.generate(*args, **kwargs)
+        finally:
+            after = getattr(engine, "request_count", 0) or 0
+            if after == before:
+                # Engine without real counting (tests/fakes): one
+                # generate call still counts as one request.
+                stats["requests"] += 1
+                if on_requests:
+                    on_requests(stats["requests"])
 
     d = DIRECTIONS[direction]
     system = d["system"]
@@ -3279,7 +3358,9 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                 step = min(0.2, delay - waited)
                 time.sleep(step)
                 waited += step
-        def _translate_chunk(text, chunk_tail, depth=0):
+        def _translate_chunk(text, chunk_tail, depth=0, deadline=None):
+            if deadline is None:
+                deadline = time.monotonic() + 480
             prompt = build_prompt(text, direction, chunk_tail, rich_context)
             streamed = {"sent": 0, "any": False}
 
@@ -3299,6 +3380,8 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                                    on_delta=_delta if on_partial else None)
                     break
                 except TransientServerError:
+                    if time.monotonic() > deadline:
+                        raise
                     if len(text) > 1200 and depth < 3:
                         halves = split_into_chunks(
                             text, max(1200, len(text) // 2))
@@ -3311,7 +3394,7 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
                                 if should_continue and not should_continue():
                                     raise CancelledError()
                                 half_out = _translate_chunk(
-                                    half, sub_tail, depth + 1)
+                                    half, sub_tail, depth + 1, deadline)
                                 outs.append(half_out)
                                 sub_tail = rolling_context(half_out, cfg)
                             return "\n\n".join(outs)
