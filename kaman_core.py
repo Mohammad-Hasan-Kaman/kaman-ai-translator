@@ -32,7 +32,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.15"
+APP_VERSION = "3.5.16"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -1036,7 +1036,7 @@ STRUCTURE_MARKER_RULES = (
     "(Persian digits for Persian target, e.g. .۱۲; plain digits otherwise) — "
     "never drop, move or renumber it.\n"
     "- Translate headings, captions, footnotes/endnotes and table cells too; "
-    "nothing in the source is decoration.\n"
+    "nothing in the source is decoration. Footnote/endnote texts go at the END of the page, numbered like their markers.\n"
 )
 
 
@@ -1049,6 +1049,10 @@ def build_prompt(text, direction, context_tail="", rich_context=""):
         "commentary; if part of it repeats, translate it as-is.\n"
         "- Keep paragraph boundaries and the order of the source exactly.\n"
         "- Do not translate numbers, units, equations, code, URLs or citation markers.\n"
+        + ("- Persian punctuation must be natural: use the semicolon only between "
+           "two closely related clauses, otherwise prefer a comma or the conjunction; "
+           "avoid heavy literal constructions and choose fluent wording without "
+           "changing meaning.\n" if d["target"].startswith("Persian") else "")
         + STRUCTURE_MARKER_RULES
         + JSON_SCHEMA_PART
     )
@@ -1085,7 +1089,7 @@ def build_image_prompt(direction, rich_context=""):
         "under it.\n"
         "- Separate main text from margins: running headers, page numbers and "
         "footers are NOT body text — drop them. Footnotes at the page bottom are "
-        "translated after the body paragraph that references them, keeping their "
+        "translated at the END of the page after the body, keeping their "
         "numbers.\n"
         "- Headings (larger/bold type) stay in place as their own '## ' line. "
         "Indented/smaller-type passages are block quotations: prefix each "
@@ -1589,7 +1593,7 @@ def polish_persian(text):
         out = out.replace("“", "«").replace("”", "»")
         out = re.sub(r"(?<=[\u0600-\u06FF»]),(?=\s|[\u0600-\u06FF])",
                      "،", out)
-        parts = re.split(r"(\*[^*\n]*[A-Za-z][^*\n]*\*|\([^()]*\d[^()]*\))",
+        parts = re.split(r"(\*[^*\n]*[A-Za-z][^*\n]*\*|«[^»\n]*[A-Za-z][^»\n]*»|\([^()]*\d[^()]*\))",
                          out)
         for i, part in enumerate(parts):
             if i % 2 == 0:
@@ -1606,6 +1610,136 @@ def polish_persian(text):
     return out
 
 
+# --------------------------------------------------------------------------
+# 3.5.16: پس‌پردازش قالب خروجی (نقد 2026-12-14)
+# مدل گاه مارک‌داون خام برمی‌گرداند (*عنوان*، > نقل‌قول پاورقی، ##) و
+# در متن سادهٔ برنامه و خروجی‌ها همان‌طور دیده می‌شد؛ پاورقی وسط متن
+# می‌افتاد و تکه‌های لاتین جهت راست‌به‌چپ را به‌هم می‌ریختند. این‌جا
+# مارک‌داون به قالب درست متن نهایی تبدیل می‌شود، پاورقی‌ها به انتهای
+# صفحه می‌روند و تکه‌های لاتین با جداساز جهت (FSI/PDI) محصور می‌شوند
+# تا نقطه‌گذاری و ترتیب جمله سالم بماند. معنا دست نمی‌خورد.
+# --------------------------------------------------------------------------
+
+_FSI = "⁨"  # FIRST STRONG ISOLATE
+_PDI = "⁩"  # POP DIRECTIONAL ISOLATE
+_FA_TO_LATIN_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
+
+
+def _strip_inline_markdown(text, quote_latin_titles=False):
+    """نشانه‌های مارک‌داون درون‌خطی را به متن نهایی تبدیل می‌کند."""
+    out = text
+    # پیوند و تصویر مارک‌داون: متن می‌ماند، نشانی اگر با متن فرق دارد کنارش
+    out = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)",
+                 lambda m: m.group(1) or m.group(2), out)
+    out = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)",
+                 lambda m: m.group(1) if m.group(1) == m.group(2)
+                 else f"{m.group(1)} ({m.group(2)})", out)
+    # کد درون‌خطی
+    out = re.sub(r"`([^`\n]+)`", r"\1", out)
+    # تأکید: ***x*** / **x** / *x* / ___x___ / __x__ / _x_
+    for pattern in (r"\*\*\*([^*\n]+)\*\*\*", r"\*\*([^*\n]+)\*\*",
+                    r"\*([^*\n]+)\*", r"___([^_\n]+)___",
+                    r"__([^_\n]+)__", r"(?<![\w])_([^_\n]+)_(?![\w])"):
+        def _emph(m):
+            inner = m.group(1).strip()
+            # عنوان لاتین در متن فارسی با گیومه می‌آید تا از جمله جدا شود
+            if quote_latin_titles and re.search(r"[A-Za-z]", inner) \
+                    and not re.search(r"[؀-ۿ]", inner):
+                return f"«{inner}»"
+            return inner
+        out = re.sub(pattern, _emph, out)
+    # ستارهٔ تنها مانده (بالانویس/پانوشت بدون جفت) در متن نهایی نمی‌ماند
+    out = out.replace("*", "")
+    out = re.sub(r"\\([\\`*_{}\[\]()#+\-.!>])", r"\1", out)
+    return out
+
+
+def _footnote_line(line):
+    """اگر خط، تعریف پاورقی باشد (شماره، متن) برمی‌گرداند وگرنه None.
+
+    شکل‌های دیده‌شده: «> *متن.*۲»، «[^2]: متن»، «۲. متن» در خط جدا و
+    «*متن*۲». شمارهٔ لاتین یا فارسی هر دو پذیرفته می‌شود.
+    """
+    s = line.strip()
+    m = re.match(r"^\[\^(\d{1,3})\]:\s*(.+)$", s)
+    if m:
+        return m.group(1), m.group(2).strip()
+    s2 = re.sub(r"^>\s?", "", s)
+    m = re.match(r"^\*?(.+?)\*?\s*([0-9۰-۹]{1,3})[.)]?\s*$", s2)
+    if m and (s.startswith(">") or s2.startswith("*")) \
+            and re.search(r"[؀-ۿA-Za-z]", m.group(1)):
+        num = m.group(2).translate(_FA_TO_LATIN_DIGITS)
+        return num, m.group(1).strip(" *")
+    return None
+
+
+def clean_output_markdown(text, direction="en2fa"):
+    """مارک‌داون خام مدل را از متن نهایی پاک می‌کند و پاورقی‌ها را
+    به انتهای صفحه می‌برد؛ نقل‌قول واقعی با گیومه می‌ماند."""
+    if not text:
+        return text
+    to_persian = direction.endswith("2fa")
+    lines = text.replace("\r\n", "\n").split("\n")
+    body, footnotes = [], []
+    for line in lines:
+        stripped = line.strip()
+        if re.fullmatch(r"```[A-Za-z]*", stripped):
+            continue
+        if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", stripped):
+            continue
+        # ردیف جداکنندهٔ جدول مارک‌داون حذف و سلول‌ها بدون لولهٔ لبه می‌مانند
+        if re.fullmatch(r"[|:\- ]+", stripped) and "-" in stripped:
+            continue
+        if stripped.startswith("|") and stripped.endswith("|"):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            body.append(_strip_inline_markdown(" | ".join(cells), to_persian))
+            continue
+        foot = _footnote_line(line)
+        if foot:
+            footnotes.append(foot)
+            continue
+        # سرفصل مارک‌داون: نشانه می‌رود، متن عنوان می‌ماند
+        line = re.sub(r"^\s{0,3}#{1,6}\s+", "", line)
+        # نقل‌قول واقعی: «> متن» -> «متن» در گیومهٔ فارسی
+        m = re.match(r"^(\s*)>\s?(.*)$", line)
+        if m and m.group(2).strip():
+            inner = _strip_inline_markdown(m.group(2).strip(), to_persian)
+            line = f"{m.group(1)}«{inner}»" if to_persian else inner
+            body.append(line)
+            continue
+        # فهرست مارک‌داون: نشانهٔ خام به نقطهٔ فهرست تبدیل می‌شود
+        line = re.sub(r"^(\s*)[-*+]\s+", r"\1• ", line)
+        body.append(_strip_inline_markdown(line, to_persian))
+    out = "\n".join(body).strip("\n")
+    if footnotes:
+        seen, notes = set(), []
+        for num, note in footnotes:
+            if num in seen:
+                continue
+            seen.add(num)
+            note = _strip_inline_markdown(note, to_persian)
+            shown = num.translate(_FA_DIGITS) if to_persian else num
+            notes.append(f"{shown}. {note}")
+        out = out.rstrip() + "\n\n" + "\n".join(notes)
+    return out
+
+
+_LATIN_RUN_RE = re.compile(
+    r"https?://[^\s»)]+|[A-Za-z][A-Za-z0-9'’\-]*"
+    r"(?:[ ][A-Za-z][A-Za-z0-9'’\-]*)*")
+
+
+def isolate_latin_runs(text):
+    """تکه‌های لاتین داخل متن فارسی را با جداساز جهت محصور می‌کند تا
+    ترتیب واژه‌ها و نقطه‌گذاری اطرافشان در نمایش راست‌به‌چپ سالم بماند.
+    متن بدون فارسی یا تکهٔ ازپیش‌محصور دست نمی‌خورد."""
+    if not text or not re.search(r"[؀-ۿ]", text):
+        return text
+    if _FSI in text:
+        return text
+    return _LATIN_RUN_RE.sub(lambda m: _FSI + m.group(0) + _PDI, text)
+
+
 def response_to_output(raw, direction):
     """تبدیل خروجی خامِ مدل به متن ترجمهٔ تمیز — هرگز JSON خام نمایش داده نمی‌شود.
 
@@ -1618,11 +1752,13 @@ def response_to_output(raw, direction):
     if isinstance(data, dict):
         out = assemble_output(data, direction)
         if out.strip():
-            return polish_persian(out) if to_persian else out
+            out = clean_output_markdown(out, direction)
+            return isolate_latin_runs(polish_persian(out)) if to_persian else out
 
     body = extract_body_text(raw)
     if body:
-        return polish_persian(body) if to_persian else body
+        body = clean_output_markdown(body, direction)
+        return isolate_latin_runs(polish_persian(body)) if to_persian else body
 
     cleaned = raw
     if cleaned.startswith("```"):
@@ -1630,7 +1766,8 @@ def response_to_output(raw, direction):
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     if cleaned and not cleaned.lstrip().startswith("{") and not cleaned.lstrip().startswith('"'):
         # مدلِ بدون JSON پاسخ داده — همان متن، ترجمه است
-        return polish_persian(cleaned) if to_persian else cleaned
+        cleaned = clean_output_markdown(cleaned, direction)
+        return isolate_latin_runs(polish_persian(cleaned)) if to_persian else cleaned
 
     raise TranslationError(msg("parse_error"))
 

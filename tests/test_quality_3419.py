@@ -112,7 +112,7 @@ def test_response_to_output_polishes_and_keeps_heading_inline():
     out = core.response_to_output(raw, "en2fa")
     lines = [ln for ln in out.splitlines() if ln.strip()]
     assert lines[0].startswith("پاراگراف"), out
-    assert lines[1].startswith("## زیگموند"), out
+    assert lines[1].startswith("زیگموند"), out  # 3.5.16: no raw Markdown
     assert f"می{Z}کند" in out
     assert "🔖" not in out
 
