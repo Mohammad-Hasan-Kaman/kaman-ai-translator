@@ -32,7 +32,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.5.18"
+APP_VERSION = "3.5.19"
 
 # Anthropic (Claude), a secondary adapter over the native Messages API.
 # Prices are USD per million tokens, from the Anthropic models overview
@@ -1097,6 +1097,11 @@ STRUCTURE_MARKER_RULES = (
     "never drop, move or renumber it.\n"
     "- Translate headings, captions, footnotes/endnotes and table cells too; "
     "nothing in the source is decoration. Footnote/endnote texts go at the END of the page, numbered like their markers.\n"
+    "- Keep the EXACT paragraph order of the page: the last body paragraph stays "
+    "last, footnotes never sit inside the body, and a section heading stays at "
+    "the START of its section (never at the end, never glued to a footnote "
+    "number). A long quotation is its own paragraph, clearly separated from "
+    "the surrounding narration.\n"
 )
 
 
@@ -1653,7 +1658,7 @@ def polish_persian(text):
         out = out.replace("“", "«").replace("”", "»")
         out = re.sub(r"(?<=[\u0600-\u06FF»]),(?=\s|[\u0600-\u06FF])",
                      "،", out)
-        parts = re.split(r"(\*[^*\n]*[A-Za-z][^*\n]*\*|«[^»\n]*[A-Za-z][^»\n]*»|\([^()]*\d[^()]*\))",
+        parts = re.split(r"(\*[^*\n]*[A-Za-z][^*\n]*\*|«[^»\n]*[A-Za-z][^»\n]*»)",
                          out)
         for i, part in enumerate(parts):
             if i % 2 == 0:
@@ -1663,6 +1668,10 @@ def polish_persian(text):
                     r"(?<![A-Za-z0-9.])[0-9]+(?![A-Za-z0-9.])",
                     lambda m: m.group(0).translate(_FA_DIGITS), part)
         out = "".join(parts)
+    # پایان نقل‌قول و ارجاع عددی: «۱۰۴«.» -> «».۱۰۴» تا نقطه و شماره سر جایشان بمانند
+    out = re.sub(r"([۰-۹]{1,3})«\.", r"».\1", out)
+    out = re.sub(r"«\.([۰-۹]{1,3})(?=[\s\n]|$)", r"».\1", out)
+    out = re.sub(r"»\.([۰-۹]{1,3})»", r"».\1", out)
     # برچسب مصنوعی عنوان وسط متن (🔖) اگر مدل ساخته باشد حذف می‌شود؛
     # برچسب front-matter در ابتدای خروجی assemble_output ساخته می‌شود و
     # این‌جا دست نمی‌خورد چون polish روی body هم صدا زده می‌شود — فقط
@@ -1724,6 +1733,10 @@ def _footnote_line(line):
     m = re.match(r"^\[\^(\d{1,3})\]:\s*(.+)$", s)
     if m:
         return m.group(1), m.group(2).strip()
+    m = re.match(r"^([0-9۰-۹]{1,3})[.)]\s+(.+)$", s)
+    if m and int(m.group(1).translate(_FA_TO_LATIN_DIGITS)) >= 10 \
+            and re.search(r"[؀-ۿA-Za-z]", m.group(2)):
+        return m.group(1).translate(_FA_TO_LATIN_DIGITS), m.group(2).strip()
     s2 = re.sub(r"^>\s?", "", s)
     m = re.match(r"^\*?(.+?)\*?\s*([0-9۰-۹]{1,3})[.)]?\s*$", s2)
     if m and (s.startswith(">") or s2.startswith("*")) \
@@ -1765,15 +1778,35 @@ def clean_output_markdown(text, direction="en2fa"):
         if m and m.group(2).strip():
             inner = _strip_inline_markdown(m.group(2).strip(), to_persian)
             line = f"{m.group(1)}«{inner}»" if to_persian else inner
+            # نقل‌قول بلند پاراگراف جدا با مرز روشن از روایت اطراف
+            if body and body[-1].strip():
+                body.append("")
             body.append(line)
+            body.append("")
             continue
         # فهرست مارک‌داون: نشانهٔ خام به نقطهٔ فهرست تبدیل می‌شود
         line = re.sub(r"^(\s*)[-*+]\s+", r"\1• ", line)
         body.append(_strip_inline_markdown(line, to_persian))
+    # عنوان بخش چسبیده به پاورقی («۱۰۲. اچ. جی. ولز (1866-1946)۱۰۰»)
+    # به ابتدای بدنه برمی‌گردد و شمارهٔ ارجاعش کنارش می‌ماند.
+    headings, kept = [], []
+    for num, note in footnotes:
+        hm = re.match(r"^(.{2,70}?\(\d{4}\s*[-–]\s*\d{4}\))\s*"
+                      r"([0-9۰-۹]{1,3})?$", note.strip())
+        if hm:
+            marker = (hm.group(2) or num).translate(_FA_TO_LATIN_DIGITS)
+            shown = marker.translate(_FA_DIGITS) if to_persian else marker
+            headings.append(_strip_inline_markdown(hm.group(1), to_persian)
+                            + shown)
+        else:
+            kept.append((num, note))
+    footnotes = kept
+    body = headings + body
     out = "\n".join(body).strip("\n")
+    out = re.sub(r"\n{3,}", "\n\n", out)
     if footnotes:
         seen, notes = set(), []
-        for num, note in footnotes:
+        for num, note in sorted(footnotes, key=lambda f: int(f[0])):
             if num in seen:
                 continue
             seen.add(num)
@@ -3815,7 +3848,7 @@ def _detect_two_columns(lines, page_width):
         else:
             crossing += 1
     total = left + right + crossing
-    if left >= total * 0.28 and right >= total * 0.28 and crossing <= total * 0.18:
+    if left >= total * 0.25 and right >= total * 0.25 and crossing <= total * 0.32:
         return mid
     return None
 
@@ -3884,24 +3917,53 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
     if not lines:
         return ""
 
-    # ترتیب خواندن: دوستونه -> ستون چپ کامل، بعد راست؛ عنوان تمام‌عرض اول
+    # ترتیب خواندن واقعی صفحه: خط تمام‌عرض (عنوان/پاورقی پایین صفحه)
+    # نوار جداکننده است؛ ستون‌های بالای آن اول، خودش سر جایش، بعد
+    # ستون‌های پایین. قبلاً خط تمام‌عرض همیشه ستون چپ حساب می‌شد و
+    # پاورقی و پاراگراف آخر وسط متن می‌افتادند.
     mid = _detect_two_columns(lines, width)
     if mid:
-        def col_key(ln):
-            x0, x1 = ln["bbox"][0], ln["bbox"][2]
-            full = (x1 - x0) > width * 0.62
-            col = 0 if (full or x1 <= mid + width * 0.04) else 1
-            return (col, round(ln["bbox"][1], 1), x0)
-        lines.sort(key=col_key)
+        def is_full(ln):
+            return (ln["bbox"][2] - ln["bbox"][0]) > width * 0.62
+        bands, current = [], []
+        for ln in sorted(lines, key=lambda l: (round(l["bbox"][1], 1),
+                                               l["bbox"][0])):
+            if is_full(ln):
+                if current:
+                    bands.append(current)
+                    current = []
+                bands.append([ln])
+            else:
+                current.append(ln)
+        if current:
+            bands.append(current)
+        ordered = []
+        for band in bands:
+            if len(band) == 1 and is_full(band[0]):
+                ordered.extend(band)
+            else:
+                ordered.extend(sorted(
+                    band,
+                    key=lambda l: (0 if l["bbox"][2] <= mid + width * 0.04
+                                   else 1,
+                                   round(l["bbox"][1], 1), l["bbox"][0])))
+        lines = ordered
     else:
         lines.sort(key=lambda ln: (round(ln["bbox"][1], 1), ln["bbox"][0]))
 
+    right_xs = [l["bbox"][0] for l in lines
+                if mid and l["bbox"][0] >= mid - width * 0.04
+                and (l["bbox"][2] - l["bbox"][0]) <= width * 0.62]
+    right_left = sorted(right_xs)[len(right_xs) // 10] if right_xs else left
+
     def classify(ln):
         plain, size, x0 = ln["plain"], ln["size"], ln["bbox"][0]
-        indent = x0 - left
+        margin = right_left if (mid and x0 >= mid - width * 0.04
+                                and (ln["bbox"][2] - x0) <= width * 0.62) else left
+        indent = x0 - margin
         # عنوان بخشِ «نام (سال-سال)» — الگوی همین کتاب و کتاب‌های مشابه
-        if re.fullmatch(r"[A-Z][\w.'’\- ]{2,50}\s*\(\d{4}\s*[-–]\s*\d{4}\)",
-                        plain):
+        if re.fullmatch(r"[A-Z][\w.'’\- ]{2,50}\s*\(\d{4}\s*[-–]\s*\d{4}\)"
+                        r"\s*(\[\^\d{1,3}\]|\d{1,3})?", plain):
             return "heading"
         if re.match(r"^(figure|fig\.|table|شکل|جدول)\s*[\d۰-۹]", plain,
                     re.IGNORECASE):
@@ -3911,13 +3973,14 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
         if (ln["bold"] and size >= body_size * 1.04 and len(plain) <= 110
                 and not plain.endswith((".", ",", ";"))):
             return "heading"
-        if re.match(r"^([•·\-–]|\d{1,3}[.)])\s+\S", plain) and indent >= -2:
-            # آیتم فهرست؛ یادداشت پایانی شماره‌دار هم همین قالب را می‌گیرد
-            return "list"
-        if size <= body_size * 0.86 and (
+        # پاورقی پیش از فهرست: ریزفونت شماره‌دار یا پایین صفحه، پاورقی است
+        # نه آیتم فهرست؛ وگرنه داخل بدنه قاطی می‌شد.
+        if size <= body_size * 0.92 and (
                 re.match(r"^\d{1,3}[\s.)]\S", plain)
                 or (height and ln["bbox"][1] >= height * 0.8)):
             return "footnote"
+        if re.match(r"^([•·\-–]|\d{1,3}[.)])\s+\S", plain) and indent >= -2:
+            return "list"
         # تورفتگی پاراگراف (~۱ خط) نقل‌قول نیست؛ نقل‌قول یا ریزفونت است
         # یا تورفتگی‌اش خیلی بیشتر از تورفتگی آغاز پاراگراف است.
         if indent >= max(30.0, body_size * 2.6) and size <= body_size * 1.03:
@@ -3952,6 +4015,8 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
                 new_para = False
         if prev and kind == "heading" and prev[0] == "heading":
             new_para = False   # عنوان تکه‌تکه یکپارچه می‌شود
+        if kind == "footnote" and re.match(r"^\d{1,3}[\s.)]\S", ln["plain"]):
+            new_para = True    # هر پاورقی شماره‌دار بلوک جدا
         if new_para or not blocks_out:
             blocks_out.append([kind, text])
         else:
@@ -3968,7 +4033,8 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
         elif kind == "quote":
             rendered.append("> " + text)
         elif kind == "footnote":
-            rendered.append(text)
+            fm = re.match(r"^(\d{1,3})[\s.)]+(.+)$", text, re.DOTALL)
+            rendered.append(f"[^{fm.group(1)}] {fm.group(2)}" if fm else text)
         else:
             rendered.append(text)
     return clean_extracted_text("\n\n".join(rendered))

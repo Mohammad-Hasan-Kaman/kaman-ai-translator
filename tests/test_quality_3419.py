@@ -59,7 +59,7 @@ def test_real_defects_fixed():
 
 def test_footnote_and_ellipsis():
     assert polish("تغذیه می‌کرد.94 و ادامه") == f"تغذیه می{Z}کرد.۹۴ و ادامه"
-    assert polish("زیگموند فروید (1856-1939)100") == "زیگموند فروید (1856-1939)۱۰۰"
+    assert polish("زیگموند فروید (1856-1939)100") == "زیگموند فروید (۱۸۵۶-۱۹۳۹)۱۰۰"  # 3.5.19: digits unified
     assert polish("متن.... ادامه") == "متن… ادامه"
     assert polish("نسبت 3.14 است") == "نسبت 3.14 است"
     assert polish("نسخه 3.4.19") == "نسخه 3.4.19"
