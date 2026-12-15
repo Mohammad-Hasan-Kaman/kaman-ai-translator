@@ -1463,6 +1463,16 @@ class _TunnelRefreshWorker(QThread):
         _log_monitor(f"worker start {kind}")
         try:
             manager = tunnel.TunnelManager.get()
+            if self.force or self.reevaluate:
+                # 3.6.12: ذخیرهٔ تنظیمات یا تلاش دوباره حین تست
+                # اتصال (نگه‌داری وضعیت) نباید مثل سنجش تست حل
+                # شود و گم شود؛ صبر می‌کند تا تست تمام شود، بعد
+                # مسیر تازه را حل می‌کند و وضعیت واقعی نهایی را
+                # یک بار به برچسب می‌رساند.
+                deadline = time.monotonic() + 180
+                while (manager.status_hold_active()
+                       and time.monotonic() < deadline):
+                    time.sleep(0.2)
             if self.force:
                 tunnel_cfg = tunnel.normalize_tunnel(self.cfg.get("tunnel"))
                 manager.ensure(
@@ -4476,7 +4486,9 @@ class ModernTranslatorApp(QMainWindow):
                 "state": "error", "error": "tunnel-stale",
                 "last_check": time.strftime("%H:%M:%S"),
             })
-            return
+            # 3.6.12: همان‌جا وضعیت واقعی دوباره سنجیده می‌شود
+            # تا برچسب روی خطای مصنوعی نماند؛ نتیجهٔ نهایی یک
+            # بار جای آن را می‌گیرد.
         self._start_refresh_worker()
 
     def _start_refresh_worker(self, force=False, reevaluate=False):

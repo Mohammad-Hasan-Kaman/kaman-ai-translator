@@ -419,6 +419,19 @@ def _status_from_response(status, body):
     return 100 <= status < 600
 
 
+def _strict_geo_blocked(endpoint, country):
+    """True وقتی ریشهٔ ارائه‌دهندهٔ شناخته‌شدهٔ سخت‌گیر (Gemini/
+    Anthropic) از کشور مسدود سنجیده می‌شود: ریشه مستقیم جواب
+    می‌دهد (از IR ‏404) ولی خود API از آن کشور مسدود است، پس
+    پاسخ ریشه «مستقیم کار می‌کند» را ثابت نمی‌کند و هیچ تصمیم
+    مستقیمی نباید بر آن بنا شود (3.6.12: شاخهٔ تغییر ارائه‌دهنده
+    این نگهبان را نداشت؛ ذخیرهٔ تنظیمات با تعویض ارائه‌دهندهٔ
+    لوکال به Gemini تونل را تخریب و برچسب را «مستقیم» کرد و
+    مانیتور هم به‌خاطر direct_ok مسموم دیگر تونل را نساخت)."""
+    return (endpoint in PROVIDER_ENDPOINTS.values()
+            and (country or "") in BLOCKED_COUNTRIES)
+
+
 def _direct_status_ok(status):
     """True وقتی پاسخ مستقیم یعنی مسیر عادی برای ارائه‌دهنده کار
     می‌کند و نردبان لازم نیست. 403/451 (بسته/رد جغرافیایی)، 429
@@ -1497,13 +1510,16 @@ class TunnelManager:
         finally:
             self._lock.release()
 
-    def _teardown_locked(self):
+    def _teardown_locked(self, force=False):
         """تونل را بکش و وضعیت را «مستقیم» کن؛ فقط وقتی قفل دست
         ماست صدا زده می‌شود. برخلاف stop()، is_active=True می‌ماند
         تا pill «مستقیم» نشان بدهد نه «در حال اتصال…»."""
         # 3.6.5: حین نگه‌داری تست اتصال تونل تخریب نمی‌شود؛
         # مسیر مستقیم فقط برای همین فراخوان برگردانده می‌شود.
-        if self.status_hold_active():
+        # 3.6.12: force یعنی قصد صریح کاربر (ذخیرهٔ حالت مستقیم)،
+        # نه سنجش تست؛ تخریب همان‌جا انجام می‌شود و انتشارش زیر
+        # نگه‌داری می‌ماند تا وضعیت نهایی «مستقیم» یک بار برسد.
+        if self.status_hold_active() and not force:
             return self._direct_route_status()
         if self.proc is not None:
             self._kill_proc(reap_psiphon=True)
@@ -1549,9 +1565,13 @@ class TunnelManager:
         تمام کند. برمی‌گرداند وضعیت تازه، یا None وقتی کاری برای
         انجام فوری نیست."""
         settings = normalize_tunnel(tunnel_cfg)
-        old = self._settings or {}
+        old = normalize_tunnel(self._settings)
+        # 3.6.12: local_tunnel هم کلید نردبان است؛ تغییرش حین
+        # نردبان در جریان باید آن را لغو کند تا تیک بعدی با
+        # تنظیم تازه تصمیم بگیرد، نه با مقدار کهنه.
         changed = any(settings.get(key) != old.get(key)
-                      for key in ("mode", "psiphon", "region"))
+                      for key in ("mode", "psiphon", "region",
+                                  "local_tunnel"))
         self._settings = settings
         # ذخیرهٔ تازهٔ کاربر یعنی قصد تازه — مکثِ پس از شکستِ قبلی
         # دیگر معتبر نیست (3.4.12).
@@ -1570,7 +1590,7 @@ class TunnelManager:
             return None
         try:
             self._log("Tunnel disabled by user (direct mode)")
-            return self._teardown_locked()
+            return self._teardown_locked(force=True)
         finally:
             self._lock.release()
 
@@ -2516,7 +2536,12 @@ class TunnelManager:
         deadline = time.monotonic() + max(0, budget_s)
         if tunnel_cfg is not None:
             self._settings = normalize_tunnel(tunnel_cfg)
-        self._emit({"state": "checking"})
+        # 3.6.12: اینجا «در حال بررسی» منتشر نمی‌شود. مسیرهای
+        # سریع (همان مسیر، تونلِ بالا برای ارائه‌دهندهٔ تازه،
+        # لوکال، مستقیم) فقط وضعیت واقعی نهایی را یک بار منتشر
+        # می‌کنند و حین سنجش مستقیم برچسب روی وضعیت واقعی
+        # فعلی می‌ماند؛ «در حال بررسی» فقط وقتی می‌آید که
+        # نردبان واقعاً بالا می‌رود (انتشار پیش از حلقهٔ تلاش).
         endpoint, is_local = provider_endpoint(provider, base_url)
         targets = [endpoint,
                    "https://www.google.com/generate_204",
@@ -2550,44 +2575,64 @@ class TunnelManager:
         # دوباره سنجیده نمی‌شود؛ وگرنه دسترسی مستقیم ارائه‌دهندهٔ
         # تازه سنجیده می‌شود: اگر مستقیم وصل است تونل تخریب و pill
         # «مستقیم» می‌شود، وگرنه همان تونلِ بالا می‌ماند (نردبانِ
-        # تازه ساخته نمی‌شود) و pill «اتصال امن». سنجش مستقیم اینجا
-        # بی‌قیدِ کشور است — پروبِ مستقیم خودش واقعیت را می‌گوید.
-        if self.using_tunnel and self.http_port and not force:
+        # تازه ساخته نمی‌شود) و pill «اتصال امن». برای ارائه‌دهندهٔ
+        # سخت‌گیر از کشور مسدود، پاسخ ریشه ملاک نیست (3.6.12).
+        if self.using_tunnel and self.http_port:
             same_route = (
                 provider == self._route_provider
                 and base_url == self._route_base_url
                 and mode == self._route_mode
             )
-            if same_route:
-                self.last_check = time.strftime("%H:%M:%S")
-                return self._emit()
-            if mode == "tunnel":
-                self._set_route(provider, base_url, mode)
-                self.last_check = time.strftime("%H:%M:%S")
-                return self._emit()
             if is_local and not local_tunnel:
                 self._set_route(provider, base_url, mode)
                 return self._teardown_locked()
-            if is_local:
-                # «تونل برای لوکال‌هاست»: همان تونلِ بالا برای موتور
-                # لوکال هم می‌ماند.
+            if force:
+                # تلاش دوباره / صفحهٔ کلید با تونلِ بالا: اگر
+                # پروکسی زنده است همان تونل می‌ماند و فقط وضعیت
+                # نهایی یک بار می‌رسد؛ بازسازیِ تونل سالم هم
+                # نوسان می‌ساخت هم فرزند قبلی را بی‌صاحب می‌کرد.
+                # مرده باشد، بدون سنجش مستقیم سراغ نردبان پایین
+                # می‌رویم تا بازسازی شود.
+                if self.verify_proxy(self.http_proxy_url(), 12,
+                                     targets):
+                    self._set_route(provider, base_url, mode)
+                    self._direct_ok_route = None
+                    self.last_check = time.strftime("%H:%M:%S")
+                    return self._emit()
+            elif same_route or mode == "tunnel" or is_local:
+                # همان مسیر، حالت همیشه‌تونل، یا موتور لوکال با
+                # «تونل برای لوکال‌هاست»: همان تونلِ بالا می‌ماند.
                 self._set_route(provider, base_url, mode)
                 self.last_check = time.strftime("%H:%M:%S")
                 return self._emit()
-            info = self.detect_ip()
-            if info is not None and self.verify_direct(endpoint):
-                if self.status_hold_active():
-                    return self._direct_route_status()
-                # ارائه‌دهندهٔ تازه با اینترنت خود کاربر وصل است.
+            if not force:
+                info = self.detect_ip()
+                if info is not None and _strict_geo_blocked(
+                        endpoint, info.get("country")):
+                    # 3.6.12: ریشهٔ Gemini/Anthropic از کشور مسدود
+                    # مستقیم 404 می‌دهد ولی API مسدود است؛ این پاسخ
+                    # «مستقیم کار می‌کند» نیست. همان تونلِ بالا برای
+                    # ارائه‌دهندهٔ تازه می‌ماند و direct_ok هم ثبت
+                    # نمی‌شود تا مانیتور تونل را نگه دارد.
+                    self._set_route(provider, base_url, mode)
+                    self._direct_ok_route = None
+                    self.last_ip = info.get("ip")
+                    self.last_country = info.get("country")
+                    self.last_check = time.strftime("%H:%M:%S")
+                    return self._emit()
+                if info is not None and self.verify_direct(endpoint):
+                    if self.status_hold_active():
+                        return self._direct_route_status()
+                    # ارائه‌دهندهٔ تازه با اینترنت خود کاربر وصل است.
+                    self._set_route(provider, base_url, mode)
+                    self._direct_ok_route = (provider, base_url,
+                                             info.get("ip"))
+                    return self._teardown_locked()
+                # مستقیم نشد (یا IP خوانده نشد): همان تونلِ بالا برای
+                # ارائه‌دهندهٔ تازه هم کار می‌کند؛ تصمیم به او منتقل می‌شود.
                 self._set_route(provider, base_url, mode)
-                self._direct_ok_route = (provider, base_url,
-                                         info.get("ip"))
-                return self._teardown_locked()
-            # مستقیم نشد (یا IP خوانده نشد): همان تونلِ بالا برای
-            # ارائه‌دهندهٔ تازه هم کار می‌کند؛ تصمیم به او منتقل می‌شود.
-            self._set_route(provider, base_url, mode)
-            self.last_check = time.strftime("%H:%M:%S")
-            return self._emit()
+                self.last_check = time.strftime("%H:%M:%S")
+                return self._emit()
 
         # سرور لوکال هرگز به تونل نیاز ندارد — مگر وقتی «تونل برای
         # لوکال‌هاست» روشن است (3.4.17).
@@ -2627,9 +2672,8 @@ class TunnelManager:
             # ریشه «مستقیم کار می‌کند» را ثابت نمی‌کند و نردبان
             # همان‌جا بالا می‌رود؛ وگرنه قرص «مستقیم» می‌ماند و
             # اولین فراخوانی API با خطای مکانی می‌مرد.
-            strict_geo = (
-                endpoint in PROVIDER_ENDPOINTS.values()
-                and (self.last_country or "") in BLOCKED_COUNTRIES)
+            strict_geo = _strict_geo_blocked(endpoint,
+                                             self.last_country)
             if strict_geo:
                 self._log(
                     "Provider is geo-blocked from "
@@ -2685,6 +2729,11 @@ class TunnelManager:
             budget_s = (LADDER_BUDGET_S if self._gool_identity_ready()
                         else LADDER_COLD_BUDGET_S)
             deadline = time.monotonic() + max(0, budget_s)
+        # 3.6.12: نردبان یعنی تونل تازه جای قبلی را می‌گیرد؛
+        # فرزند قبلی (بازسازی اجباری روی تونل بالا) پیش از اسپاون
+        # کشته می‌شود تا یتیمِ نگه‌دارندهٔ پورت نماند.
+        if self.proc is not None:
+            self._kill_proc(reap_psiphon=True)
         self.using_tunnel = False
         self._direct_ok_route = None
         self.last_ladder = []
@@ -2756,7 +2805,8 @@ class TunnelManager:
                     self._fetch_exit_ip()
                     self.last_check = time.strftime("%H:%M:%S")
                     self._last_failure_at = None
-                    self._emit()
+                    # 3.6.12: وضعیت نهایی فقط یک بار، بعد از ثبت
+                    # مسیر در پایان نردبان منتشر می‌شود.
                     self._log(f"Connected via {attempt['label']}")
                     connected = True
                     break
@@ -2876,10 +2926,16 @@ class TunnelManager:
         if info is None:
             info = self.detect_ip()
         if not info:
-            if self.is_active:
-                self.is_active = False
-                self._emit({"state": "offline"})
-            return self._emit()
+            # 3.6.12: فقط یک وضعیت نهایی. تونل بالا یعنی مسیر
+            # واقعی هنوز اتصال امن است و شکست پروب شبکهٔ مستقیم
+            # آن را «آفلاین» نمی‌کند (پیش از این آفلاین و بلافاصله
+            # اتصال امن/در حال بررسی پشت سر هم می‌آمد)؛ زنده‌بودن
+            # خود تونل در تیک موفق بعدی سنجیده می‌شود.
+            if self.using_tunnel and self.http_port:
+                return self._emit()
+            self.is_active = False
+            self.last_error = "offline"
+            return self._emit({"state": "offline"})
         changed = (info.get("ip") != self.last_ip
                    or (info.get("country") or None)
                    != (self.last_country or None))
@@ -2898,6 +2954,7 @@ class TunnelManager:
         # ensure() تصمیم تازه می‌گیرد.
         direct_ok = (
             mode == "auto" and not self._forced
+            and not _strict_geo_blocked(_route_ep, self.last_country)
             and self._direct_ok_route == (route_provider,
                                           route_base_url,
                                           self.last_ip))
