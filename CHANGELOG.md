@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.5 (2026-12-15)
+
+- The connection pill still flipped to direct during the connection test in 3.6.4 and then back to secure connection: resolving the test route could tear the tunnel down and publish a direct final state, and the monitor then rebuilt the tunnel. A connection test is now only a probe — it does not tear the tunnel down, does not take over route ownership and does not publish intermediate states; the pill stays completely fixed during the test and only the real final state is shown once. Statuses without a sequence number are also held back during a test, and a status emitted before the test but delivered after it started is held instead of shown.
+
 ## 3.6.4 (2026-12-15)
 
 - The connection pill still oscillated during the connection test in 3.6.3: the status hold was only taken when the test thread started, monitor ticks rebuilt the tunnel around the test, and stale statuses queued in Qt could land mid-test. The hold is now taken the moment the test button is pressed, every status carries a sequence number so stale deliveries are dropped, the monitor does not rebuild the tunnel during a test, and a dead-proxy rebuild collapses into its single final state. Only the real final state reaches the pill, once.

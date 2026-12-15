@@ -755,10 +755,36 @@ class TunnelManager:
             with self._status_hold_lock:
                 self._status_hold_depth -= 1
                 if self._status_hold_depth == 0:
-                    status = self._held_status
+                    held = self._held_status
                     self._held_status = None
+                    if held is not None:
+                        # 3.6.5: وضعیت نهایی از وضعیت واقعی مدیر
+                        # ساخته می‌شود، نه از آخرین وضعیت میانی
+                        # نگه‌داشته‌شده. تست اتصال مسیر ارائه‌دهندهٔ
+                        # دیگری را می‌سنجد و «مستقیم» میانی می‌ساخت،
+                        # بعد مانیتور دوباره «اتصال امن» می‌کرد و
+                        # برچسب نوسان می‌دید. حالا اگر تونل واقعاً
+                        # بالاست نهایی «اتصال امن» است و فقط یک بار
+                        # می‌رسد.
+                        status = dict(held)
+                        if self.using_tunnel:
+                            status["state"] = "tunnel"
+                        elif held.get("state") in ("error", "offline"):
+                            status["state"] = held["state"]
+                        elif self.is_active:
+                            status["state"] = "direct"
+                        status.update({
+                            "using_tunnel": self.using_tunnel,
+                            "protocol": self.protocol_label,
+                            "port": self.http_port,
+                            "exit_country": self.exit_country,
+                            "last_check": time.strftime("%H:%M:%S"),
+                        })
+                        self._status_seq += 1
+                        status["_seq"] = self._status_seq
+                        self.last_status = dict(status)
             if status is not None:
-                self._deliver_status(status)
+                self._deliver_status(status, force=True)
 
         return release
 
@@ -777,11 +803,23 @@ class TunnelManager:
         finally:
             release()
 
-    def _deliver_status(self, status):
+    def _deliver_status(self, status, force=False):
         """وضعیت را فقط اگر از آخرین وضعیت تحویل‌شده تازه‌تر است
         به رابط بده (3.6.4). تحویل زیر قفل جدا انجام می‌شود تا دو
-        ترد وضعیت‌ها را برعکس ترتیب به برچسب نرسانند."""
+        ترد وضعیت‌ها را برعکس ترتیب به برچسب نرسانند.
+
+        3.6.5: وضعیتی که پیش از نگه‌داری ساخته شده ولی تحویلش بعد
+        از شروع تست می‌رسد هم نگه داشته می‌شود؛ وگرنه «مستقیم»
+        میانی وسط تست روی برچسب می‌نشست. فقط آزاد شدن نگه‌داری
+        (force) وضعیت نهایی را یک بار تحویل می‌دهد."""
         seq = status.get("_seq") or 0
+        if not force:
+            with self._status_hold_lock:
+                if self._status_hold_depth > 0:
+                    held = self._held_status
+                    if held is None or seq >= (held.get("_seq") or 0):
+                        self._held_status = dict(status)
+                    return
         with self._status_delivery_lock:
             if seq and seq <= self._status_delivered_seq:
                 return
@@ -1135,6 +1173,13 @@ class TunnelManager:
         finally:
             self._lock.release()
 
+    def _direct_route_status(self):
+        """مسیر مستقیم برای همین فراخوان، بدون دست‌کاری وضعیت
+        مدیر و بدون انتشار به برچسب (3.6.5: تست اتصال)."""
+        return {"state": "direct", "using_tunnel": False,
+                "port": 0, "protocol": None, "error": None,
+                "last_check": time.strftime("%H:%M:%S")}
+
     def note_direct(self, provider, base_url, mode):
         """مسیرِ بدون تونل برای ارائه‌دهندهٔ فعلی ثبت شود (3.4.16:
         pill وابسته به ارائه‌دهنده).
@@ -1147,6 +1192,13 @@ class TunnelManager:
         تخریب می‌شود تا pill همان‌جا «مستقیم» شود. وقتی تونلی بالا
         نیست فقط وضعیت تازه emit می‌شود (ارزان و بی‌خطر).
         """
+        # 3.6.5: حین تست اتصال، حل مسیر فقط یک سنجش است؛ تونل
+        # تخریب نمی‌شود، مالکیت مسیر عوض نمی‌شود و «مستقیم» به
+        # برچسب نمی‌رسد. پیش از این تست ارائه‌دهندهٔ لوکال/مستقیم
+        # تونل را می‌کشت و برچسب «مستقیم» می‌شد، بعد تیک مانیتور
+        # دوباره «اتصال امن» می‌کرد.
+        if self.status_hold_active():
+            return self._direct_route_status()
         # 3.4.19: قفل با سقف گرفته می‌شود — شروع ترجمهٔ موتور لوکال
         # هرگز نباید پشت یک refresh گیرکرده بایستد (متن خالیِ بی‌پایان).
         # اگر قفل مشغول بود، کتاب‌داری pill به تیک بعدی می‌رسد؛ مسیر
@@ -1175,6 +1227,10 @@ class TunnelManager:
         """تونل را بکش و وضعیت را «مستقیم» کن؛ فقط وقتی قفل دست
         ماست صدا زده می‌شود. برخلاف stop()، is_active=True می‌ماند
         تا pill «مستقیم» نشان بدهد نه «در حال اتصال…»."""
+        # 3.6.5: حین نگه‌داری تست اتصال تونل تخریب نمی‌شود؛
+        # مسیر مستقیم فقط برای همین فراخوان برگردانده می‌شود.
+        if self.status_hold_active():
+            return self._direct_route_status()
         if self.proc is not None:
             self._kill_proc(reap_psiphon=True)
         self.using_tunnel = False
@@ -2088,6 +2144,8 @@ class TunnelManager:
                 return self._emit()
             info = self.detect_ip()
             if info is not None and self.verify_direct(endpoint):
+                if self.status_hold_active():
+                    return self._direct_route_status()
                 # ارائه‌دهندهٔ تازه با اینترنت خود کاربر وصل است.
                 self._set_route(provider, base_url, mode)
                 self._direct_ok_route = (provider, base_url,
@@ -2105,6 +2163,8 @@ class TunnelManager:
             self._set_route(provider, base_url, mode)
             if self.proc is not None or self.using_tunnel:
                 return self._teardown_locked()
+            if self.status_hold_active():
+                return self._direct_route_status()
             self.using_tunnel = False
             self.protocol_label = None
             self.is_active = True
@@ -2146,6 +2206,8 @@ class TunnelManager:
                 self._direct_ok_route = None
                 needs_tunnel = True
             elif self.verify_direct(endpoint):
+                if self.status_hold_active():
+                    return self._direct_route_status()
                 self._set_route(provider, base_url, mode)
                 self._direct_ok_route = (provider, base_url,
                                          self.last_ip)
@@ -2580,7 +2642,11 @@ def resolve_proxy(cfg, manager=None, budget_s=None,
                            lock_timeout_s=lock_timeout_s)
     route = dict(route)
     route["via"] = "tunnel" if route.get("using_tunnel") else "direct"
-    route["proxy"] = manager.http_proxy_url()
+    # 3.6.5: وقتی مسیر مستقیم انتخاب شده ولی تونل برای برچسب
+    # زنده نگه داشته شده است (تست اتصال)، ترافیک این فراخوان
+    # نباید از پروکسی تونل برود.
+    route["proxy"] = (manager.http_proxy_url()
+                      if route.get("using_tunnel") else "")
     return route["proxy"], route
 
 

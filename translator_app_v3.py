@@ -4303,11 +4303,16 @@ class ModernTranslatorApp(QMainWindow):
         # 3.6.4: وضعیت کهنه یا وضعیت میانیِ رسیده از صف سیگنال Qt
         # حین تست اتصال به برچسب نمی‌رسد. وضعیت نهایی تست بعد از
         # آزاد شدن نگه‌داری می‌آید و شماره‌اش از همه تازه‌تر است.
+        # 3.6.5: حین تست اتصال هیچ وضعیتی به برچسب نمی‌رسد، با
+        # شمارهٔ ترتیب یا بدون آن؛ برچسب کاملاً ثابت می‌ماند و
+        # فقط وضعیت واقعی نهایی بعد از آزاد شدن نگه‌داری یک بار
+        # می‌آید. پیش از این وضعیت بدون شماره از این نگه‌داری رد
+        # می‌شد.
+        if tunnel.TunnelManager.get().status_hold_active():
+            return
         seq = status.get("_seq")
         if seq is not None:
             if seq <= getattr(self, "_tunnel_last_seq", 0):
-                return
-            if tunnel.TunnelManager.get().status_hold_active():
                 return
             self._tunnel_last_seq = seq
         state = status.get("state", "checking")
