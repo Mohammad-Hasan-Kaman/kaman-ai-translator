@@ -16,6 +16,7 @@ import re
 import time
 import base64
 import hashlib
+import tempfile
 import threading
 import html as html_mod
 import http.client
@@ -33,7 +34,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.16"
+APP_VERSION = "3.6.17"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -501,8 +502,37 @@ def is_encrypted(stored: str) -> bool:
     )
 
 
+_TEST_CONFIG_BASE = None
+
+
+def _test_mode():
+    """True under a test runner or KAMAN_TEST_MODE=1 (same signal the
+    local-router guard uses). The shipped app never sets either."""
+    return (os.environ.get("KAMAN_TEST_MODE") == "1"
+            or "pytest" in sys.modules or "unittest" in sys.modules)
+
+
 def config_dir():
     base = os.environ.get("APPDATA") or os.path.dirname(os.path.abspath(__file__))
+    if _test_mode():
+        # 3.6.17: a test run must never read or write the owner's real
+        # config. Live cause of the lost API key / Base URL / model:
+        # tests isolated APPDATA with os.environ.setdefault(...), which
+        # is a no-op on Windows where APPDATA is always set, so a
+        # settings-save test wrote its synthetic config over the real
+        # config.json and wiped every stored key. If APPDATA still
+        # points at the real per-user Roaming folder under a test
+        # runner, redirect to a throwaway temp folder instead. A test
+        # that deliberately redirects APPDATA elsewhere is respected.
+        profile = os.environ.get("USERPROFILE") or ""
+        real = os.path.join(profile, "AppData", "Roaming") if profile else ""
+        if not real or os.path.normcase(os.path.abspath(base)) == \
+                os.path.normcase(os.path.abspath(real)):
+            global _TEST_CONFIG_BASE
+            if _TEST_CONFIG_BASE is None:
+                _TEST_CONFIG_BASE = tempfile.mkdtemp(
+                    prefix="kaman-translator-test-")
+            base = _TEST_CONFIG_BASE
     folder = os.path.join(base, APP_NAME)
     try:
         os.makedirs(folder, exist_ok=True)
@@ -546,10 +576,16 @@ def default_profiles():
 
 def _sync_active_profile(cfg):
     """مقادیر تخت (موتور فعال) را داخل پروفایل همان موتور می‌نویسد."""
+    # 3.6.17: copy-on-write. A shallow dict(CONFIG_DEFAULTS) shares
+    # the profiles dict with the defaults (and a shallow dialog copy
+    # shares it with the main window), so syncing in place polluted
+    # CONFIG_DEFAULTS with one config's slots and a later save from
+    # a defaults-shaped cfg then overwrote another engine's stored
+    # key / Base URL / model with those stale slots.
     profiles = cfg.get("profiles")
-    if not isinstance(profiles, dict):
-        profiles = default_profiles()
-        cfg["profiles"] = profiles
+    profiles = copy.deepcopy(profiles) if isinstance(profiles, dict) \
+        else default_profiles()
+    cfg["profiles"] = profiles
     provider = cfg.get("provider", "gemini")
     slot = profiles.get(provider)
     if not isinstance(slot, dict):
@@ -693,7 +729,7 @@ def _safe_decrypt(stored):
 
 
 def load_config():
-    cfg = dict(CONFIG_DEFAULTS)
+    cfg = copy.deepcopy(CONFIG_DEFAULTS)
     raw_key = ""
     stored_profiles = None
     migrated_gemini_endpoint = False
@@ -785,8 +821,29 @@ def save_config(cfg):
         slot["api_key"] = encrypt_secret(slot.get("api_key", ""))
         slot["proxy"] = encrypt_secret(slot.get("proxy", ""))
         profiles[name] = slot
-    disk["profiles"] = profiles
+    # 3.6.17: never drop a stored engine profile the incoming cfg
+    # does not carry. A cfg built from defaults (or an older shape)
+    # used to erase the other engines' saved key / Base URL / model
+    # on save; a profile or field that is absent keeps its stored
+    # value, while a field the user deliberately cleared is present
+    # as "" and is respected.
     path = config_file_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            stored = json.load(fh)
+    except (OSError, ValueError):
+        stored = None
+    if isinstance(stored, dict) and isinstance(stored.get("profiles"), dict):
+        for name, slot in stored["profiles"].items():
+            if not isinstance(slot, dict):
+                continue
+            if name not in profiles:
+                profiles[name] = slot
+            else:
+                for key, value in slot.items():
+                    if key not in profiles[name]:
+                        profiles[name][key] = value
+    disk["profiles"] = profiles
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(disk, fh, ensure_ascii=False, indent=2)
