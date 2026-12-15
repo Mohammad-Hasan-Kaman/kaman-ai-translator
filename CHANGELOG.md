@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.6.2 (2026-12-15)
+
+- Targeted agreement and pronoun-gender repair pass for Arabic/French directions and the three directions measured just under the quality bar (fa2ar, fa2fr, ar2fr): a second pass fixes only pronoun reference, gender/number agreement and tense, with a strict acceptance gate (numbers, footnote markers and paragraph count must not change). Two different people never merge, and gender-neutral Persian او keeps one consistent gender. Healthy directions get no extra request.
+- Maximum-quality review can no longer renumber footnote markers or change numbers; such corrections are rejected and the draft is kept, and review output now goes through the same deterministic cleanup as drafts.
+- Deterministic gender check against the source for the never-said referent (Arabic لم يقله/لم تقلها), a second repair iteration only when a known defect pattern or a verification issue remains, and cleanup of measured errors across all 12 directions.
+
 ## 3.6.1 (2026-12-15)
 
 - All 12 translation directions measured on the same sample and hardened to the same quality bar: shared prompt rules for verb strength (show is not prove), tense, singular/plural, rebuild-vs-recall distinctions, quote integrity and a final native-editor proofread, plus target-language specifics for Persian, Arabic, French and English.

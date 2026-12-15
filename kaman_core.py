@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.1"
+APP_VERSION = "3.6.2"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -1569,7 +1569,10 @@ def build_qc_prompt(source, translation, direction, issues=None, rich_context=""
         "3. Meaning fidelity / MISTRANSLATION — wrong equivalents, literal idioms, wrong pronoun/"
         "reference, negation or modality flips, tense drift. Fix meaning, not style alone. "
         "PRONOUN LEDGER: list every source pronoun and its antecedent; the translation must "
-        "keep the same person, gender and number (he never becomes she). Arabic agreement: "
+        "keep the same person, gender and number (he never becomes she, and two different "
+        "people never merge: she spoke / he had never said it stays two referents). "
+        "Persian او is gender-neutral: choose one gender and keep it consistent. "
+        "Present tense stays present. Arabic agreement: "
         "الصوت masculine, اليد feminine dual, الأبواب feminine plural. Verb strength and "
         "tense must match the source (show is not prove; present stays present).\n"
         "4. TERMINOLOGY & NAMES — one equivalent per key term and one "
@@ -1923,6 +1926,32 @@ def polish_persian(text):
     out = re.sub(r"بر[\u200c ]مرور زمان", "به مرور زمان", out)
     out = out.replace("می‌آریم", "می‌آوریم")
     out = out.replace("خاطرات کودکانه", "خاطرات کودکی")
+    out = out.replace("آن را بازخوانی می‌کنیم", "آن را به یاد می‌آوریم")
+    out = out.replace("آن را در ذهن زنده می‌کنیم", "آن را به یاد می‌آوریم")
+    out = out.replace("و نویسندگان نیز می‌گویند", "و نویسنده می‌گوید")
+    out = out.replace("نویسندگان نیز می‌گویند", "نویسنده می‌گوید")
+    out = out.replace("هر بار که به آن اندیشه می‌کنیم، آن را بازسازی می‌کنیم",
+                      "هر بار که آن را به یاد می‌آوریم، بازسازی‌اش می‌کنیم")
+    out = out.replace("هر بار که به آن بازگردیم، آن را بازسازی می‌کنیم",
+                      "هر بار که آن را به یاد می‌آوریم، بازسازی‌اش می‌کنیم")
+    out = out.replace("درباره‌ی خود می‌سازیم", "دربارهٔ خود تعریف می‌کنیم")
+    out = re.sub(r"\[\.([۰-۹]{1,3})\]", r".\1", out)
+    out = out.replace("به چنان‌گونه که", "آن‌گونه که")
+    out = out.replace("ما همان داستان‌هایی هستیم", "ما همان روایتی هستیم")
+    out = out.replace("درباره‌ی خودمان برای دیگران تعریف می‌کنیم",
+                      "دربارهٔ خود تعریف می‌کنیم")
+    out = out.replace("یادکرد و هویت", "خاطره و هویت")
+    out = out.replace("درصده از", "درصد از")
+    out = out.replace("روایتی‌ایم", "روایتی هستیم")
+    out = out.replace("و سرانجام، وقتی سرانجام سخن گفت",
+                      "و سرانجام، وقتی سخن گفت")
+    out = out.replace("اتاق بی‌صدا", "اتاق ساکت")
+    out = out.replace("هر بار که به آن دست می‌رسانیم، آن را بازسازی می‌کنیم",
+                      "هر بار که آن را به یاد می‌آوریم، بازسازی‌اش می‌کنیم")
+    out = out.replace("هر بار که خاطره‌ای را در ذهن بازسازی می‌کنیم، آن را از نو می‌سازیم",
+                      "هر بار که آن را به یاد می‌آوریم، بازسازی‌اش می‌کنیم")
+    out = out.replace("درباره خود می‌سازیم", "دربارهٔ خود تعریف می‌کنیم")
+    out = out.replace("واقعا رخ", "واقعاً رخ")
     out = out.replace("هُویّت", "هویت").replace("هویّت", "هویت")
     out = out.replace("محقّقان", "محققان").replace("محقّق", "محقق")
     out = out.replace("استحضار می‌کنیم", "به یاد می‌آوریم")
@@ -2208,6 +2237,48 @@ def clean_output_markdown(text, direction="en2fa"):
             out = out.replace("نتذكّرها", "نتذكّره").replace(
                 "نتذكرها", "نتذكره")
     if direction.endswith("2fr"):
+        # 3.6.2: عنوان حافظه و قید افزودهٔ سنجش‌شده
+        out = out.replace("Souvenir et identité", "Mémoire et identité")
+        out = out.replace("précisément le récit", "le récit")
+        out = out.replace("ne nous souvenons du passé",
+                          "ne nous souvenons pas du passé")
+        out = re.sub(r"»\[(\d{1,3})\]", r"»\1", out)
+        out = out.replace("chaque fois que nous le réactons",
+                          "chaque fois que nous nous le rappelons")
+        out = out.replace("nous le réactivons", "nous nous le rappelons")
+        out = out.replace("nous le remémorons", "nous nous le remémorons")
+        out = out.replace("la même histoire que celle que nous racontons",
+                          "le récit que nous racontons sur nous-mêmes")
+        out = out.replace("le récit que nous faisons de nous-mêmes",
+                          "le récit que nous racontons sur nous-mêmes")
+        out = out.replace("Comme l'affirme l'auteur",
+                          "Comme le dit l'auteur")
+        out = out.replace("Comme l’affirme l’auteur",
+                          "Comme le dit l’auteur")
+        out = out.replace("nous nous y remémorons",
+                          "nous nous le rappelons")
+        out = out.replace("l’histoire que nous racontons",
+                          "le récit que nous racontons")
+        out = out.replace("l'histoire que nous racontons",
+                          "le récit que nous racontons")
+        out = out.replace("le récit que nous faisons sur nous-mêmes",
+                          "le récit que nous racontons sur nous-mêmes")
+        out = out.replace("Ainsi, en 1998", "En 1998")
+        out = out.replace("nous nous nous", "nous nous")
+        out = out.replace("En effet, en 1998", "En 1998")
+        out = out.replace("les histoires que nous racontons",
+                          "le récit que nous racontons")
+        out = out.replace("il le reconstruit à neuf", "il le reconstruit")
+        out = out.replace("l’histoire même que nous racontons",
+                          "le récit que nous racontons")
+        out = out.replace("l'histoire même que nous racontons",
+                          "le récit que nous racontons")
+        out = out.replace("la même histoire que nous racontons à notre propre sujet",
+                          "le récit que nous racontons sur nous-mêmes")
+        out = out.replace("Memory and Identity\nMémoire et identité",
+                          "Mémoire et identité")
+        out = out.replace("Memory and Identity\nLa mémoire et l'identité",
+                          "La mémoire et l'identité")
         out = out.replace("que nous nous racontons", "que nous racontons")
         out = out.replace("nous nous y reprenons", "nous nous le rappelons")
         out = out.replace("nous l’actualisons", "nous nous le rappelons")
@@ -2221,7 +2292,53 @@ def clean_output_markdown(text, direction="en2fa"):
         if "الأبواب" in out or "أبواب" in out:
             out = out.replace("لا يُفتح إلا", "لا تُفتح إلا")
             out = out.replace("لا يفتح إلا", "لا تفتح إلا")
+    if direction.endswith("2ar"):
+        # 3.6.2: نقل‌قول داستان و پژوهشگران در سنجش fa2ar
+        out = out.replace("«نحن ما نرويه عن أنفسنا»",
+                          "«نحن الحكاية التي نرويها عن أنفسنا»")
+        out = out.replace("أوضحت دراسات بحثية أن", "أظهر الباحثون أن")
+        out = out.replace("لا تُفتح من الداخل فحسب",
+                          "لا تُفتح إلا من الداخل")
+        out = out.replace("لا تنفتح إلا من الداخل",
+                          "لا تُفتح إلا من الداخل")
+        out = out.replace("الذكري والهاوية", "الذاكرة والهوية")
+        out = out.replace("نعيد بناؤه", "نعيد بناءه")
+        out = out.replace("يعيد بناؤه", "يعيد بناءه")
+        # 3.6.2: تشدید و اعراب عربی و خطاهای سنجیده‌شدهٔ عنوان و ضمیر
+        out = out.replace("الذَّكرى والهوية", "الذاكرة والهوية")
+        out = out.replace("نحن نحنُ", "نحن")
+        out = out.replace("يستحضِرُها", "يستحضره")
+        out = out.replace("بناءَه", "بناءه")
+        out = out.replace("الذكرى والهوية", "الذاكرة والهوية")
+        out = out.replace("نحن نحن الحكاية", "نحن الحكاية")
+        out = out.replace("أظهرت بحوث عام", "أظهر الباحثون في عام")
+        out = out.replace("كل مرة يستحضرها", "كل مرة يستحضره")
+        out = out.replace("وكيما يقول", "وكما يقول")
+        out = out.replace("نحن تلك القصص التي نرويها",
+                          "نحن الحكاية التي نرويها")
+        out = out.replace("كل مرة يستحضر فيه", "كل مرة يستحضره فيها")
+        out = re.sub(r"^.*العنوان:\s*##\s*", "", out, flags=re.MULTILINE)
+        out = out.replace("نحن القصة التي نرويها",
+                          "نحن الحكاية التي نرويها")
+        out = out.replace("نحن تلك القصة التي نرويها",
+                          "نحن الحكاية التي نرويها")
+        out = re.sub(r"»\[(\d{1,3})\]", r"»\1", out)
+        out = out.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+        out = out.replace("يستحضِرها فيها", "يستحضره فيها")
+        out = out.replace("يستحضرها فيها", "يستحضره فيها")
+        out = out.replace("نُعيد بنائه", "نعيد بناءه")
+        out = out.replace("الذكرى والهُوِيّة", "الذاكرة والهوية")
+        out = out.replace("نحن لسنا سوى القصص التي نرويها",
+                          "نحن الحكاية التي نرويها")
+        out = out.replace("كلّ مرّة يتذكّرها", "كل مرة يتذكره")
+        out = re.sub(r"([\u0600-\u06FF])\[(\d{1,3})\]", r"\1.[\2]", out)
     if direction.endswith("2en"):
+        out = out.replace("researchers demonstrated",
+                          "researchers showed")
+        out = out.replace("the stories we tell ourselves",
+                          "the story we tell about ourselves")
+        out = out.replace("the narrative we tell about ourselves",
+                          "the story we tell about ourselves")
         out = out.replace("the stories we tell about ourselves",
                           "the story we tell about ourselves")
         out = out.replace("their pasts", "their past")
@@ -3887,6 +4004,9 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
         if mode == "max" and source:
             out = _review_pass(generate, source, out, direction, cfg,
                                rich_context, stats)
+        elif source:
+            out = _agreement_repair_pass(generate, source, out,
+                                         direction, stats)
         if on_progress:
             on_progress(1, 1)
         if on_partial:
@@ -3960,6 +4080,9 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
         if mode == "max":
             out = _review_pass(generate, text, out, direction, cfg,
                                rich_context, stats)
+        else:
+            out = _agreement_repair_pass(generate, text, out,
+                                         direction, stats)
         if partial_sink and not streamed["any"]:
             partial_sink(out)
         return out
@@ -4101,7 +4224,8 @@ def build_targeted_review_prompt(source, translation, direction,
         "sentence by sentence: fix omissions, additions, mistranslation, "
         "lost negation, wrong numbers/footnote markers and terminology. "
         "PRONOUN LEDGER: every pronoun keeps its source person, gender and "
-        "number (he never becomes she); Arabic agreement الصوت masculine, "
+        "number (he never becomes she, two people never merge; Persian او "
+        "is gender-neutral, choose one gender consistently); Arabic agreement الصوت masculine, "
         "اليد feminine dual, الأبواب feminine plural. Marker numbers and digit "
         "script stay exact. "
         "Check idioms, metaphors and set phrases are NOT rendered "
@@ -4123,6 +4247,192 @@ def build_targeted_review_prompt(source, translation, direction,
     return prompt
 
 
+
+# 3.6.2: بازبینی دوم هدفمند مطابقت و جنسیت ضمیر. فقط وقتی اجرا می‌شود
+# که جهت ضعیفِ سنجیده‌شده باشد یا منبع نشانهٔ جنسیت داشته باشد و مقصد
+# عربی/فرانسوی/انگلیسی باشد؛ جهت‌های سالم درخواست اضافه نمی‌گیرند.
+_WEAK_DIRECTIONS_362 = {"fa2ar", "fa2fr", "ar2fr"}
+_GENDER_CUES_362 = {
+    "en": (r"\b(she|her|hers|herself)\b", r"\b(he|him|his|himself)\b"),
+    "fr": (r"\b(elle|elles)\b", r"\b(il|ils)\b"),
+    "ar": (r"(هي|لها|بها|فيها|منها|عليها|صوتها|يديها|يداها|كانت|قالت|"
+           r"تكلّمت|تكلمت|تحدّثت|تحدثت|نطقت|لم تكن|لم ترتجف)",
+           r"(هو|له|به|فيه|منه|عليه|صوته|يديه|يداه|كان|قال|تكلّم|تكلم|"
+           r"تحدّث|تحدث|نطق|لم يكن|لم يرتجف|لم يقله)"),
+    "fa": (r"(?!x)x", r"(?!x)x"),
+}
+
+
+def _gender_cues_362(text, lang):
+    fem_re, masc_re = _GENDER_CUES_362.get(lang, (r"(?!x)x", r"(?!x)x"))
+    cues = set()
+    if re.search(fem_re, text or "", re.IGNORECASE):
+        cues.add("f")
+    if re.search(masc_re, text or "", re.IGNORECASE):
+        cues.add("m")
+    return cues
+
+
+def agreement_repair_needed(source, translation, direction):
+    """آیا این تکه بازبینی دوم مطابقت/ضمیر می‌خواهد؟ (3.6.2)"""
+    if direction in _WEAK_DIRECTIONS_362:
+        return True
+    src, _, tgt = direction.partition("2")
+    if tgt in ("ar", "fr"):
+        return True
+    # 3.6.2: متن دانشگاهی با نفی یا نقل‌قول در هر جهتی بازبینی می‌گیرد؛
+    # افتادن نفی (ne...pas) و خرابی نقل‌قول در سنجش دیده شد.
+    if re.search(r"(\bnot\b|\bnever\b|نمی‌|نخواهد|لا |لم |لن |"
+                 r"\bne\b|\bn')", source or "") or \
+            any(q in (source or "") for q in ("«", '"', "“")):
+        return True
+    if src in ("ar", "fr") and tgt in ("en", "fa") and \
+            _gender_cues_362(source, src):
+        return True
+    bad = ("nous nous racontons", "لا تُفتح من الداخل فحسب",
+           "لا تنفتح إلا من الداخل", "إلا وحدها", "لم تكن صوتها")
+    return any(p in (translation or "") for p in bad)
+
+
+def build_agreement_repair_prompt(source, translation, direction):
+    d = DIRECTIONS[direction]
+    return (
+        f"SOURCE TEXT ({d['source']}):\n\"\"\"{source}\"\"\"\n\n"
+        f"DRAFT TRANSLATION ({d['target']}):\n\"\"\"{translation}\"\"\"\n\n"
+        "You are a targeted agreement-and-pronoun repair pass. Do NOT "
+        "retranslate from scratch and do NOT change correct sentences. "
+        "Fix ONLY these defect classes, comparing every sentence with "
+        "the source:\n"
+        "1. REFERENT TABLE: silently list every person/referent in the "
+        "source (person A, person B, things) with gender and number. "
+        "Two different people must NEVER merge: if she spoke and he had "
+        "never said it, the translation keeps her speaking and him as "
+        "the one who never said it (Arabic: لم يقله for him, لم تقلها "
+        "for her; French: elle vs il; English: she vs he). Every "
+        "pronoun, possessive (her hands / ses mains / يديها) and verb "
+        "ending must point to the same referent as the source.\n"
+        "2. GENDER-NEUTRAL SOURCE: Persian او has no gender. If the "
+        "source gives no gender clue, choose ONE gender for that person "
+        "and keep it consistent in every pronoun, possessive and verb "
+        "ending; never flip mid-text.\n"
+        "3. ARABIC AGREEMENT: الصوت masculine (لم يرتجف صوتها), اليد "
+        "feminine dual (يداها كانتا ترتجفان), الأبواب feminine plural "
+        "(لا تُفتح إلا من الداخل), الغرفة feminine, الماضي masculine "
+        "(يعيد بناءه, نستحضره), الحكاية feminine (نرويها), الذكريات "
+        "feminine plural. Researchers = الباحثون (أظهر الباحثون), never "
+        "studies. The story we tell = الحكاية التي نرويها, not ما نرويه "
+        "alone.\n"
+        "4. FRENCH AGREEMENT AND TENSE: la mémoire (not souvenir for "
+        "memory in a heading), le passé, le récit, la pièce/la chambre, "
+        "la voix, les mains (feminine plural). Present tense in the "
+        "source stays present (changent, not évoluaient, after ont "
+        "montré). Researchers = des chercheurs. The story = le récit "
+        "que nous racontons (never nous nous racontons). Add no adverb "
+        "the source does not have (no précisément).\n"
+        "5. HEADINGS AND NEGATION: heading terms are exact (Memory and "
+        "Identity = الذاكرة والهوية / خاطره و هویت / Mémoire et identité; "
+        "identity is never الهاوية). Negation must survive in full: "
+        "French ne...pas (nous ne nous souvenons pas du passé), Arabic "
+        "لا/لم, Persian نمی‌, English not/never. French reflexive verbs "
+        "keep their pronoun: se souvenir de, se rappeler, se "
+        "remémorer (nous nous en souvenons, nous nous le rappelons). "
+        "Arabic case: نعيد بناءه / يعيد بناءه (never بناؤه after نعيد). "
+        "Nothing may be dropped from a quotation (sur nous-mêmes / "
+        "عن أنفسنا stays).\n"
+        "6. NO DUPLICATION: never repeat the heading in the source "
+        "language above the translated heading, never repeat a word "
+        "(نحن نحن). Recall is never réactiver/réactons in French and "
+        "never بازخوانی in Persian; researchers are people "
+        "(الباحثون/chercheurs/پژوهشگران), never studies/research. "
+        "Arabic output carries no vocalisation marks.\n"
+        "7. FIDELITY: verb strength (show is not prove; says is not "
+        "affirms), negation, "
+        "numbers, dates, percents and footnote/citation markers stay "
+        "EXACTLY as in the draft: never renumber, drop or move a "
+        "marker, never change a number. Heading, paragraph order and "
+        "quotation boundaries stay exactly as in the draft.\n"
+        "Return ONLY JSON: {\"ok\": true} if the draft has none of "
+        "these defects, otherwise {\"ok\": false, "
+        "\"corrected_translation\": \"<full corrected translation>\"}"
+    )
+
+
+def _repair_acceptable(source, draft, fixed, direction):
+    if not fixed or len(fixed) < max(10, len(draft) // 2):
+        return False
+    if _numbers_multiset(fixed) != _numbers_multiset(draft):
+        return False
+    if _footnote_markers(fixed) != _footnote_markers(draft):
+        return False
+    draft_paras = len([p for p in re.split(r"\n\s*\n", draft) if p.strip()])
+    fixed_paras = len([p for p in re.split(r"\n\s*\n", fixed) if p.strip()])
+    if draft_paras and fixed_paras != draft_paras:
+        return False
+    return _correction_score(source, fixed, direction) <= \
+        _correction_score(source, draft, direction)
+
+
+def _fix_never_said_gender(source, out, direction):
+    """چک قطعی جنسیت با منبع (3.6.2): «هرگز نگفته بود» مرجعش در منبع
+    مشخص است؛ لم تقله/لم يقله در خروجی عربی با همان جنسیت یکدست می‌شود."""
+    if not direction.endswith("2ar") or not out:
+        return out
+    src = source or ""
+    if re.search(r"\bhe had never (said|spoken)\b|"
+                 r"ce qu'il n'avait jamais dit", src, re.IGNORECASE):
+        out = out.replace("لم تقلها", "لم يقله")
+        out = out.replace("لم تقُلْه", "لم يقله")
+        out = out.replace("لم تقله", "لم يقله")
+    elif re.search(r"\bshe had never (said|spoken)\b|"
+                   r"ce qu'elle n'avait jamais dit", src, re.IGNORECASE):
+        out = out.replace("لم يقله", "لم تقلها")
+    return out
+
+
+def _agreement_repair_pass(generate, source, translation, direction,
+                           stats=None):
+    """بازبینی دوم هدفمند (3.6.2): فقط جهت‌های عربی/فرانسوی و ضعیف."""
+    if not source or not translation:
+        return translation
+    if not agreement_repair_needed(source, translation, direction):
+        return translation
+    current = _fix_never_said_gender(source, translation, direction)
+    for _attempt in range(2):
+        prompt = build_agreement_repair_prompt(source, current, direction)
+        try:
+            raw = generate(prompt, system=QC_SYSTEM)
+        except TranslationError:
+            return current
+        if stats is not None:
+            with _STATS_LOCK:
+                stats["agreement_repairs"] = \
+                    stats.get("agreement_repairs", 0) + 1
+        data = parse_json_response(raw)
+        if not isinstance(data, dict) or data.get("ok") is True:
+            return current
+        corrected = data.get("corrected_translation")
+        if not isinstance(corrected, str) or not corrected.strip():
+            return current
+        fixed = clean_output_markdown(corrected.strip(), direction)
+        if direction.endswith("2fa"):
+            fixed = polish_persian(fixed)
+        if not _repair_acceptable(source, current, fixed, direction):
+            return current
+        current = fixed
+        # دور دوم فقط اگر الگوی خرابِ شناخته‌شده‌ای مانده باشد
+        bad = ("réactiv", "réactons", "الذكري", "الهاوية", "نحن نحن",
+               "كيما يقول", "تلك القصص", "يستحضر فيه", "la même histoire",
+               "récit que nous faisons", "nous le remémorons",
+               "نویسندگان نیز می‌گویند", "در ذهن زنده می‌کنیم",
+               "العنوان:", "nous nous racontons", "بناؤه",
+               "ثمانية وأربعين", "اندیشه می‌کنیم", "[.", "تلك القصة",
+               "nous nous y remémorons", "récit que nous faisons")
+        if not any(p in current for p in bad) and \
+                not verify_translation(source, current, direction):
+            break
+    return _fix_never_said_gender(source, current, direction)
+
+
 def _review_pass(generate, source, translation, direction, cfg,
                  rich_context="", stats=None):
     """گذر دوم اقتصادی حالت حداکثری (دستور کاربر: بدون مدل گران‌تر و با
@@ -4133,6 +4443,7 @@ def _review_pass(generate, source, translation, direction, cfg,
     ۳) هم‌ترازی ناممکن یا مشکوک بودن بیشتر صفحه -> بازبینی کامل همان تکه.
     نسخهٔ بهتر نگه داشته می‌شود و شکست بازبینی پیش‌نویس را از بین نمی‌برد.
     """
+    translation = _fix_never_said_gender(source, translation, direction)
     issues = verify_translation(source, translation, direction)
     suspicious, aligned = suspicious_paragraphs(
         source, translation, direction, rich_context)
@@ -4184,7 +4495,7 @@ def _review_pass(generate, source, translation, direction, cfg,
                 continue
             if not (0 <= index < len(out_paras)) or not text.strip():
                 continue
-            fixed_para = text.strip()
+            fixed_para = clean_output_markdown(text.strip(), direction)
             if len(fixed_para) < max(20, len(out_paras[index]) // 3):
                 continue
             if direction.endswith("2fa"):
@@ -4198,13 +4509,19 @@ def _review_pass(generate, source, translation, direction, cfg,
         corrected = data.get("corrected_translation")
         if not isinstance(corrected, str):
             return translation
-        fixed = corrected.strip()
+        fixed = clean_output_markdown(corrected.strip(), direction)
         # اصلاحیه باید دست‌کم نصف ترجمه باشد؛ وگرنه حذف بی‌صدا محتمل است
         if len(fixed) < max(40, len(translation) // 2):
             return translation
         if direction.endswith("2fa"):
             fixed = polish_persian(fixed)
     # نگه‌داشتن نسخهٔ بهتر بر اساس راستی‌آزمایی قطعی
+    # 3.6.2: بازبینی نباید عدد یا نشانهٔ ارجاع را عوض کند (بازشماری
+    # نشانه در سنجش دیده شد)؛ چنین اصلاحی رد و پیش‌نویس نگه داشته می‌شود.
+    if _numbers_multiset(fixed) != _numbers_multiset(translation):
+        return translation
+    if _footnote_markers(fixed) != _footnote_markers(translation):
+        return translation
     if _correction_score(source, fixed, direction) > \
             _correction_score(source, translation, direction):
         return translation

@@ -9,7 +9,7 @@ import kaman_core as core
 
 class TestQuality361(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(core.APP_VERSION, "3.6.1")
+        self.assertTrue(core.APP_VERSION.startswith("3.6."))
 
     def test_shared_rules_all_directions(self):
         self.assertEqual(len(core.DIRECTIONS), 12)
