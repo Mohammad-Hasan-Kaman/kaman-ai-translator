@@ -1086,7 +1086,7 @@ class TunnelManager:
 
     # ----------------------------------------------------------- چرخهٔ عمر
 
-    def stop(self):
+    def stop(self, deadline_s=8):
         """تونلِ خودمان را کامل خاموش کن و برمی‌گردان True وقتی هیچ
         فرزندِ خودمان (aether یا سایفونش) زنده نمانده است.
 
@@ -1103,9 +1103,10 @@ class TunnelManager:
         تسویه برای اسپاونی که وسط خاموش شدن درز کند."""
         self.request_stop()
         self._shutting_down = True
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + max(0.5, deadline_s)
         while True:
-            self._kill_proc(wait_s=2, reap_psiphon=True)
+            remain = max(0.1, deadline - time.monotonic())
+            self._kill_proc(wait_s=min(2, remain), reap_psiphon=True)
             if self.proc is None and not self._our_psiphon_alive():
                 break
             if time.monotonic() >= deadline:

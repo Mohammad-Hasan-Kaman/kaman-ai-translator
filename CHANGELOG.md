@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.8 (2026-12-15)
+
+- Closing the window always works and is fast (about three seconds at most): cleanup waits no longer stack up, and the settings dialog no longer refuses to close while a background worker runs.
+
 ## 3.6.7 (2026-12-15)
 
 - Engine errors are never shown raw: a Gemini 503 in the connection test printed the full English UNAVAILABLE payload, because test mode's single attempt exhausted the retry loop and fell through to the raw final error. Server-busy errors (500/502/503/504) now show a simple localized message — the model is busy, try again in a little while — in Persian, English and Arabic, and every other engine error (Gemini, OpenAI-compatible, Anthropic, model listing, connection and key errors) shows a simple localized message with no raw server body or exception text.

@@ -1996,6 +1996,9 @@ class ApiTestWorker(QThread):
 
 
 
+_DETACHED_WORKERS = []
+
+
 class UpdaterWorker(QThread):
     """بررسی/آپدیت هسته‌های متصل در ترد جدا (3.4.19) — دانلود و تست
     سلامت تونل نباید رابط کاربری را قفل کند."""
@@ -3446,35 +3449,41 @@ class SettingsDialog(QDialog):
         if header is not None and not header.isChecked():
             header.setChecked(True)
 
+    def _detach_running_workers(self):
+        # 3.6.8: بستن دیالوگ هرگز به پایان ترد گره نمی‌خورد؛ ترد
+        # در حال اجرا از دیالوگ جدا می‌شود تا نابودی دیالوگ Qt را
+        # با «Destroyed while thread is still running» نکشد و خودش
+        # با deleteLater تمام شود. پیش از این اگر ترد گیر می‌کرد،
+        # دیالوگ اصلاً بسته نمی‌شد.
+        for attr in ("_key_page_worker", "_upd_worker"):
+            worker = getattr(self, attr, None)
+            if worker is not None and worker.isRunning():
+                if hasattr(worker, "request_stop"):
+                    try:
+                        worker.request_stop()
+                    except Exception:
+                        pass
+                if hasattr(worker, "done"):
+                    try:
+                        worker.done.disconnect()
+                    except Exception:
+                        pass
+                worker.setParent(None)
+                worker.finished.connect(worker.deleteLater)
+                _DETACHED_WORKERS.append(worker)
+                worker.finished.connect(
+                    lambda w=worker: _DETACHED_WORKERS.remove(w)
+                    if w in _DETACHED_WORKERS else None)
+            setattr(self, attr, None)
+        self._close_pending = False
+        self._upd_close_pending = False
+
     def closeEvent(self, event):
-        # K1: نابود کردن دیالوگ وسط اجرای ترد یعنی کرش Qt
-        # («QThread: Destroyed while thread is still running»).
-        # اگر تردِ صفحهٔ کلید در حال اجراست، بستن را به تعویق
-        # می‌اندازیم تا ترد تمام شود؛ _on_key_page_tunnel_ready
-        # بعد از پایان، پنجره را می‌بندد.
-        if self._key_page_worker is not None and \
-                self._key_page_worker.isRunning():
-            event.ignore()
-            self._close_pending = True
-            self.lbl_status.setText(S("get_key_closing_wait"))
-            return
-        if self._upd_worker is not None and self._upd_worker.isRunning():
-            # ترد وضعیت/آپدیت هسته‌ها هم نباید با نابودی دیالوگ بمیرد.
-            event.ignore()
-            self._upd_close_pending = True
-            return
+        self._detach_running_workers()
         super().closeEvent(event)
 
     def reject(self):
-        # Esc هم مثل بستن با X است: وسط اتصال، به تعویق می‌افتد.
-        if self._key_page_worker is not None and \
-                self._key_page_worker.isRunning():
-            self._close_pending = True
-            self.lbl_status.setText(S("get_key_closing_wait"))
-            return
-        if self._upd_worker is not None and self._upd_worker.isRunning():
-            self._upd_close_pending = True
-            return
+        self._detach_running_workers()
         super().reject()
 
     def _on_get_key_clicked(self):
@@ -4224,73 +4233,54 @@ class ModernTranslatorApp(QMainWindow):
             pass
 
     def closeEvent(self, event):
-        # بستن امن حین ترجمه: اول لغو را علامت می‌زنیم و کمی صبر می‌کنیم تا
-        # تردها تمیز تمام شوند؛ اگر درخواستی گیر کرده باشد بستن معطل نمی‌ماند
-        workers = (self.single_worker, self.batch_worker, self.structure_worker)
+        # 3.6.8: بستن همیشه و سریع است؛ سقف کل حدود سه ثانیه.
+        # پیش از این انتظارها پشت سر هم جمع می‌شدند (تردها ۴٫۵ +
+        # روتر ۸ + مانیتور ۱۰ + توقف تونل ۸ + دور دوم ۸ ثانیه) و
+        # پنجره دقیقه‌ها یخ می‌زد و بسته نمی‌شد. ترجمهٔ ذخیره‌شده
+        # روی دیسک است و لغو تردها آن را دست نمی‌زند.
+        workers = (self.single_worker, self.batch_worker,
+                   self.structure_worker)
         for worker in workers:
-            if worker is not None and worker.isRunning() and hasattr(worker, "cancel"):
+            if worker is not None and worker.isRunning() and \
+                    hasattr(worker, "cancel"):
                 worker.cancel()
-        # 3.4.15: لغو نرم تونل را اول بخواه — نردبانِ در حال اجرا در
-        # ترد دیگر (تیک مانیتور، تست اتصال، ترجمه) به‌جای اسپاونِ
-        # aether تازه همان‌جا تمام می‌شود؛ وگرنه stop() پروسس را
-        # می‌کشت و نردبان بلافاصله یکی تازه می‌ساخت و bootloader
-        # موقع پاک کردن _MEI هشدار «Failed to remove temporary
-        # directory» می‌داد (3.4.14: aether یتیم + سایفونش بعد از
-        # مرگ پروسس پایتون زنده ماندند).
         try:
             tunnel.TunnelManager.get().request_stop()
         except Exception:
             pass
-        for worker in workers:
-            if worker is not None and worker.isRunning():
-                worker.wait(1500)
-        # مانیتور تونل را متوقف و تونلِ خودمان را بکش تا پروسس یتیم نماند.
-        # مترجم همیشه نمونهٔ اتر خودش را مدیریت می‌کند و تونل برنامهٔ
-        # دیگری را adopt نمی‌کند، پس اینجا فقط پروسس خودمان کشته می‌شود.
         self._tunnel_timer.stop()
-        # 3.4.17: اگر 9Router را با پروکسی تونل اجرا کرده‌ایم، پیش از
-        # کشتن تونل آن را مستقیم برگردان — وگرنه بعد از بستن برنامه
-        # روی پروکسیِ مرده می‌ماند و هر درخواستش خطا می‌دهد. بهترین
-        # تلاش، با سقف کوتاه؛ بستن معطل نمی‌ماند.
+        deadline = time.monotonic() + 0.6
+        pending = [w for w in workers if w is not None]
+        pending += list(getattr(self, "_tunnel_refresh_workers", []))
+        for worker in pending:
+            if worker.isRunning():
+                remain = int((deadline - time.monotonic()) * 1000)
+                if remain <= 0:
+                    break
+                worker.wait(remain)
         try:
             last_router_proxy = getattr(self, "_router_last_proxy", None)
             if last_router_proxy and last_router_proxy != "unknown":
                 local_router.sync_router(
                     None, current_proxy=last_router_proxy,
-                    timeout_s=8)
+                    timeout_s=1)
                 self._router_last_proxy = None
         except Exception:
             pass
-        # 3.4.18 (مورد ۲): تردهای مانیتور در فهرست‌اند — به همه‌شان
-        # تا سقفِ ۱۰ ثانیهٔ مشترک فرصت بده (نردبان تا ~۸ ثانیه طول
-        # می‌کشد تا پرچم توقف را ببیند؛ بیشتر از این معطل نمی‌مانیم
-        # — stop() پایین به‌هرحال می‌کشد و پرچم خاموش شدن جلوی
-        # اسپاون تازه را می‌گیرد).
-        deadline = time.monotonic() + 10
-        for worker in list(getattr(self, "_tunnel_refresh_workers", [])):
-            if worker.isRunning():
-                remain = max(0, int((deadline - time.monotonic()) * 1000))
-                if remain <= 0:
-                    break
-                worker.wait(remain)
         try:
-            stopped = tunnel.TunnelManager.get().stop()
+            tunnel.TunnelManager.get().stop(deadline_s=1.5)
         except Exception:
-            stopped = False
-        if not stopped:
-            # 3.4.18: اگر aether یا سایفونش بعد از تسویهٔ ۸ ثانیه‌ای
-            # هنوز زنده‌اند، یک دور اضافهٔ محدود می‌گیریم — وگرنه
-            # پروسس پایتون می‌میرد و bootloader موقع پاک کردن _MEI
-            # هشدار «Failed to remove temporary directory» می‌دهد و
-            # لانچر تا کلیک کاربر می‌ماند (3.4.17: ۵٫۸+ دقیقه؛
-            # close3417i.log: دیالوگ Warning + لانچر زنده در 20:50،
-            # هر دو تا 20:58 رفته بودند). پیش از این نتیجهٔ stop()
-            # خوانده نمی‌شد.
+            pass
+        dlg = getattr(self, "_settings_dlg", None)
+        if dlg is not None:
             try:
-                tunnel.TunnelManager.get().stop()
+                dlg.hide()
             except Exception:
                 pass
         event.accept()
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            QTimer.singleShot(0, app_inst.quit)
 
     def _emit_tunnel_status(self, status):
         try:
@@ -6135,7 +6125,7 @@ if __name__ == "__main__":
     # bootloader بتواند _MEI را پاک کند. closeEvent که اجرا شده
     # باشد، این stop() دوم بی‌اثر است.
     try:
-        atexit.register(lambda: tunnel.TunnelManager.get().stop())
+        atexit.register(lambda: tunnel.TunnelManager.get().stop(deadline_s=2))
     except Exception:
         pass
     sys.exit(app.exec())
