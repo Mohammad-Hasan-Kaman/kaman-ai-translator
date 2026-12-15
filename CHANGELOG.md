@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.10 (2026-12-15)
+
+- The secure connection would not come up: live proof showed six orphaned Aether helpers from earlier runs of the app (every parent dead) still alive and holding all thirteen tunnel ports (1832-1844), so every ladder attempt died with "the http proxy listener cannot use 127.0.0.1:1832" and the pill never reached secure connection. Closing or reinstalling an earlier instance had left its tunnel helper behind, and only the Psiphon child was ever cleaned up. The app now reaps its own orphaned tunnel helpers (exact binary path of this app only, never Kamand's or PattN's, and never while a live translator parent owns them) before allocating ports, and if the fixed port range is ever full it takes a free port from the OS instead of retrying a busy one.
+
 ## 3.6.9 (2026-12-15)
 
 - The fallback-model option was on, yet the busy message still appeared: live proof showed the primary model (gemini-4-hydrogen) returning 503 and the single fallback (gemini-3.8-flash) also busy (504 after 89 seconds), while gemini-3.6-flash answered. The fallback is now a chain (3.8-flash, then 3.6-flash) tried only when the user's option is on — off means the primary model only — and in the connection test each model gets a 25-second soft deadline so a busy model cannot eat the whole test budget. The busy message appears only when every model in the chain is really busy.

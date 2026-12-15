@@ -45,6 +45,7 @@ httpx[socks]، نه PySocks): Gemini از plumbing موجودِ proxy استفا
 """
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -934,6 +935,22 @@ class TunnelManager:
                 continue
             if not self._port_in_use(port):
                 return port
+        # 3.6.10: بازهٔ ثابت پر است (مثلاً اترهای یتیمِ ران‌های قبل
+        # همهٔ پورت‌ها را گرفته‌اند). برگرداندن PORT_BASE یعنی تلاش
+        # حتماً با «address in use» می‌میرد و اتصال امن هرگز بالا
+        # نمی‌آید؛ به‌جایش یک پورت آزاد از سیستم‌عامل بگیر تا تونل
+        # باز هم برقرار شود.
+        for _ in range(8):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            except OSError:
+                return PORT_BASE
+            finally:
+                sock.close()
+            if port not in exclude:
+                return port
         return PORT_BASE
 
     def _port_open(self, port):
@@ -1404,6 +1421,40 @@ class TunnelManager:
         except Exception:
             return False
 
+    def _list_processes(self, name):
+        """همهٔ پروسس‌های زنده با نام داده‌شده را با pid، والد و مسیر
+        اجرایی برگردان (فقط win32؛ جاهای دیگر [] خالی). best-effort:
+        هر خطایی یعنی []."""
+        if sys.platform != "win32":
+            return []
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process "
+                 f"-Filter \"Name='{name}'\" | "
+                 "Select-Object ProcessId,ParentProcessId,"
+                 "ExecutablePath | ConvertTo-Csv -NoTypeInformation"],
+                capture_output=True, text=True, timeout=20,
+                **_no_window_kwargs())
+        except Exception:
+            return []
+        rows = []
+        try:
+            import csv
+            row_iter = csv.DictReader(io.StringIO(res.stdout or ""))
+            for row in row_iter:
+                try:
+                    pid = int(row.get("ProcessId") or 0)
+                    ppid = int(row.get("ParentProcessId") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if pid:
+                    rows.append({"pid": pid, "ppid": ppid,
+                                 "exe": row.get("ExecutablePath") or ""})
+        except Exception:
+            return []
+        return rows
+
     def _list_psiphon_processes(self):
         """همهٔ psiphon-tunnel-core.exeهای زنده را با pid، والد و مسیر
         اجرایی برگردان (فقط win32؛ جاهای دیگر [] خالی). best-effort:
@@ -1499,6 +1550,88 @@ class TunnelManager:
             self._log(f"Removed {killed} stale Psiphon helper(s) "
                       "left by an earlier run…")
         return killed
+
+    def _parent_name(self, ppid):
+        """نام پروسس والد یا '' اگر مرده/نامعلوم است."""
+        if not ppid or sys.platform != "win32":
+            return ""
+        try:
+            res = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {ppid}", "/FO", "CSV",
+                 "/NH"],
+                capture_output=True, text=True, timeout=15,
+                **_no_window_kwargs())
+        except Exception:
+            return ""
+        try:
+            import csv
+            for row in csv.reader(io.StringIO(res.stdout or "")):
+                if len(row) >= 2 and row[1].strip() == str(ppid):
+                    return row[0].strip().lower()
+        except Exception:
+            return ""
+        return ""
+
+    def _reap_stale_aether(self):
+        """اترهای یتیمِ خود مترجم را بکش (3.6.10).
+
+        گزارش 2026-12-15: اتصال امن نمی‌شد. زنده ثابت شد شش اتر از
+        نمونه‌های قبلی برنامه (والد همه مرده) زنده مانده و هر ۱۳
+        پورت بازهٔ 1832 تا 1844 را گرفته بودند؛ هر تلاش نردبان با
+        «http proxy listener cannot use 127.0.0.1:1832» می‌مرد.
+        بستن/نصب نمونهٔ قبلی اترش را جا گذاشته بود و هیچ پاک‌سازی‌ای
+        برای خود اتر وجود نداشت (فقط فرزند سایفون پاک می‌شد).
+
+        فقط باینری دقیق خودمان (مسیرهای کاندید همین برنامه) و فقط
+        وقتی والد زندهٔ مترجم/پایتون ندارد؛ اتر کمند و PattN مسیر
+        دیگری دارند و هرگز لمس نمی‌شوند. پروسس فعلی خودمان هم نه.
+        best-effort؛ تعداد کشته‌شده برگردانده می‌شود."""
+        if sys.platform != "win32":
+            return 0
+        own = {os.path.normcase(os.path.abspath(p))
+               for p in self._candidate_binary_paths()}
+        if self.bin_path:
+            own.add(os.path.normcase(os.path.abspath(self.bin_path)))
+        current_pid = getattr(self.proc, "pid", 0) or 0
+        killed = 0
+        for proc in self._list_processes("aether.exe"):
+            exe = proc.get("exe") or ""
+            if not exe:
+                continue
+            if os.path.normcase(os.path.abspath(exe)) not in own:
+                continue
+            if proc["pid"] == current_pid:
+                continue
+            parent = self._parent_name(proc.get("ppid") or 0)
+            if parent.startswith("kaman-ai-translator") or \
+                    parent.startswith("python"):
+                continue
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc["pid"]), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=15,
+                    **_no_window_kwargs())
+                killed += 1
+            except Exception:
+                continue
+        if killed:
+            self._log(f"Removed {killed} stale tunnel helper(s) "
+                      "left by an earlier run…")
+        return killed
+
+    def _maybe_reap_stale_aether(self):
+        """پاک‌سازی یتیم‌ها پیش از تخصیص پورت، حداکثر هر دو دقیقه
+        یک بار تا نردبان کند نشود."""
+        now = time.monotonic()
+        last = getattr(self, "_last_aether_reap_at", 0) or 0
+        if now - last < 120:
+            return 0
+        self._last_aether_reap_at = now
+        try:
+            return self._reap_stale_aether()
+        except Exception:
+            return 0
 
     def _load_recipe(self):
         try:
@@ -1887,6 +2020,9 @@ class TunnelManager:
         # تونل وصل شود: برای تلاش‌های معمولی همان پورتِ اصلی، برای
         # سایفون پورتِ HTTP سایفون (که موقع موفقیت http_port می‌شود)؛
         # بقیهٔ پورت‌ها از بازهٔ آزاد برداشته می‌شوند.
+        # 3.6.10: اتر یتیم ران قبلی پورت‌ها (از جمله پورت ثابت
+        # لوکال) را گرفته باشد، اول پاکش کن تا تخصیص پورت واقعی شود.
+        self._maybe_reap_stale_aether()
         pinned = self._pinned_http_port()
         reserved = {pinned} if pinned else set()
         self.socks_port = self.free_port(exclude=reserved)
