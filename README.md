@@ -253,8 +253,10 @@ Copyright (C) 2026 Mohammad Hasan Kaman.
 Releases up to v3.3.0 were published under the MIT License and remain
 available under those terms; this and later releases are GPL-3.0.
 
-Bundled third-party components keep their own licenses: Aether under
-AGPL-3.0 and the Psiphon tunnel core under GPL-3.0, each unmodified
-and run as a separate process. Full texts and source links are in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and ship in the
-installer.
+Bundled third-party components keep their own licenses, all
+unmodified: Aether under AGPL-3.0 and the Psiphon tunnel core under
+GPL-3.0, each run as a separate process, plus the bundled Python
+libraries (PyQt6/Qt 6, PyMuPDF/MuPDF, Pillow, the Google Gen AI SDK
+and Pydantic) and the Python runtime. Full texts and source links
+are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and ship in
+the installer.
