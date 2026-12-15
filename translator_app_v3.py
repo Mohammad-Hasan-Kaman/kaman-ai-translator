@@ -26,7 +26,6 @@ import ctypes
 import threading
 import traceback
 import faulthandler
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 import socket
 import urllib.parse
@@ -67,7 +66,7 @@ from PyQt6.QtCore import (Qt, QThread, pyqtSignal, QEvent, QObject, QTimer,
                            QUrl, qInstallMessageHandler, QtMsgType)
 from PyQt6.QtGui import (
     QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices,
-    QColor, QPalette,
+    QColor, QPalette, QCursor,
 )
 import pymupdf  # PyMuPDF (نام جدید؛ بدون هشدار قدیمی fitz)
 
@@ -165,7 +164,7 @@ def install_crash_guard():
 install_crash_guard()
 
 
-def refresh_cursor_under_mouse():
+def refresh_cursor_under_mouse(expected=None):
     """Force Qt to recompute the OS cursor for the widget under the mouse.
 
     3.6.16: when a modal dialog closes (or a panel appears) under a
@@ -176,10 +175,30 @@ def refresh_cursor_under_mouse():
     platform cursor from the widget actually under the mouse. One-shot
     at dialog close; no timer, no sweep, no event fighting. A real
     wait-cursor override in progress is left untouched.
+
+    3.6.18: the shape pushed must be the shape that belongs under the
+    mouse, not always Arrow. The owner reported the cursor problem
+    back after saving settings: the settings dialog closes under a
+    stationary mouse that is usually over a text panel, and pushing /
+    popping Arrow left the visible OS cursor as Arrow even over the
+    translation box (the one place the I-beam belongs) until the
+    mouse crossed a widget boundary - the stored shapes were right,
+    the visible one was wrong, exactly after a settings save. The
+    expected shape is taken from the widget actually under the mouse
+    (its stored cursor), so the recompute lands on the right shape
+    whichever panel is underneath.
     """
     if QApplication.overrideCursor() is not None:
         return
-    QApplication.setOverrideCursor(Qt.CursorShape.ArrowCursor)
+    if expected is None:
+        expected = Qt.CursorShape.ArrowCursor
+        try:
+            under = QApplication.widgetAt(QCursor.pos())
+            if under is not None:
+                expected = under.cursor().shape()
+        except Exception:
+            pass
+    QApplication.setOverrideCursor(expected)
     QApplication.restoreOverrideCursor()
 
 
@@ -576,6 +595,9 @@ STRINGS = {
         "tunnel_status_tip_access_denied": "فایل‌های هویت اتصال امن برای این کاربر قابل دسترس نیستند؛ برنامه را ببندید و دوباره باز کنید، اگر ماند با «تلاش دوباره» امتحان کنید.",
         "tunnel_status_tip_offline": "به اینترنت وصل نیستید.",
         "tunnel_down": "تونل قطع شد؛ ترجمه متوقف شد — با «تلاش دوباره» تونل را دوباره بسازید.",
+        "tunnel_recovering": "اتصال امن وسط ترجمه قطع شد؛ خودش در حال برگشتن است و ترجمهٔ همین صفحه ادامه پیدا می‌کند…",
+        "cursor_restart_title": "نشانگر موس",
+        "cursor_restart_body": "نشانگر موس درست نشد. لطفاً برنامه را ببندید و دوباره باز کنید.",
         "tunnel_last_check": "آخرین بررسی: {time}",
         "tunnel_fallback_notice": "اتصال امن برقرار نشد؛ با اتصال مستقیم ادامه می‌دهیم.",
         "api_label": "کلید:",
@@ -854,6 +876,9 @@ STRINGS = {
         "tunnel_status_tip_access_denied": "The secure-connection identity files are not accessible to this user; close and reopen the app, then press Retry if it persists.",
         "tunnel_status_tip_offline": "You are offline.",
         "tunnel_down": "The tunnel went down; translation stopped — press Retry to rebuild the tunnel.",
+        "tunnel_recovering": "The secure connection dropped during translation; it is rebuilding itself and this page will continue…",
+        "cursor_restart_title": "Mouse cursor",
+        "cursor_restart_body": "The mouse cursor did not recover. Please close the app and open it again.",
         "tunnel_last_check": "Last check: {time}",
         "tunnel_fallback_notice": "Secure connection failed; continuing directly.",
         "tunnel_browser_addr_label": "Secure connection address:",
@@ -1201,6 +1226,9 @@ STRINGS = {
         'tunnel_browser_addr_label': 'عنوان الاتصال الآمن:',
         'tunnel_browser_addr_none': '—',
         'tunnel_down': 'سقط النفق؛ توقفت الترجمة — اضغط إعادة المحاولة لإعادة بناء النفق.',
+        'tunnel_recovering': 'انقطع الاتصال الآمن أثناء الترجمة؛ يعيد بناء نفسه وستستمر ترجمة هذه الصفحة…',
+        'cursor_restart_title': 'مؤشر الفأرة',
+        'cursor_restart_body': 'لم يتعافَ مؤشر الفأرة. أغلق التطبيق وافتحه من جديد.',
         'tunnel_fallback_notice': 'فشل الاتصال الآمن؛ المتابعة مباشرة.',
         'tunnel_last_check': 'آخر تحقق: {time}',
         'tunnel_local': 'نفق للخادم المحلي',
@@ -1456,9 +1484,45 @@ def _run_with_tunnel_watch(cfg, engine, action, manager,
     return box["result"]
 
 
+# 3.6.18: سقف برگرداندن تونل برای یک فراخوان (یک صفحه). بی‌سقف
+# نمی‌شود: تونلی که مدام می‌افتد نباید درخواست‌ها را بی‌نهایت
+# تکرار و سهمیه را بسوزاند؛ بعد از این سقف همان خطای روشن
+# «تونل قطع شد» برمی‌گردد و صفحه‌های تمام‌شده ذخیره مانده‌اند.
+MAX_TUNNEL_RECOVERIES = 3
+
+
+def _tunnel_recovery_needed(cfg, manager, exc):
+    """True وقتی خطا از افتادن تونل وسط کار است و برگرداندنش ممکن است.
+
+    سه درگاه (OpenAI و Claude و Gemini) و موتور لوکال با «تونل برای
+    لوکال‌هاست» همه از همین مسیر می‌گذرند: نگهبان مرگ تونل خطای
+    tunnel_down می‌دهد، یا خود موتور با خطای اتصال می‌میرد در حالی
+    که پروسس تونل مرده است. حالت direct صریح کاربر هرگز تونل
+    نمی‌سازد و خطای سهمیه/مکانی این‌جا نمی‌آید.
+    """
+    if isinstance(exc, QuotaExhaustedError):
+        return False
+    tunnel_cfg = tunnel.normalize_tunnel((cfg or {}).get("tunnel"))
+    if tunnel_cfg.get("mode") == "direct":
+        return False
+    if str(exc) == S("tunnel_down"):
+        return True
+    connection_msgs = {
+        core.msg("server_connect_failed"),
+        core.msg("gemini_network_error"),
+        core.msg("anthropic_network_error"),
+        core.msg("server_timeout"),
+        core.msg("engine_error"),
+    }
+    if str(exc) not in connection_msgs:
+        return False
+    return bool(manager.using_tunnel or manager.http_port) and (
+        _tunnel_dead_now(manager) or _tunnel_proc_dead(manager))
+
+
 def _call_with_location_retry(cfg, engine, action,
                               should_continue=None, budget_s=None,
-                              lock_timeout_s=None):
+                              lock_timeout_s=None, on_status=None):
     """action(engine) را اجرا کن؛ اگر خطای مکانی آمد، تونل را اجباری
     بالا بیاور و یک بار با موتور تازه تلاش کن. برمی‌گرداند
     (نتیجه، موتورِ استفاده‌شده) تا فراخوانِ بعدی با موتور تازه ادامه دهد.
@@ -1466,29 +1530,83 @@ def _call_with_location_retry(cfg, engine, action,
     3.4.18: اجرا زیر نگهبانِ مرگِ تونل می‌دود — اگر تونل وسط
     درخواست بمیرد، درخواست همان‌جا با خطای واضح تمام می‌شود، نه
     پس از سقف ۶۰۰ ثانیه‌ای.
+
+    3.6.18: افتادن تونل وسط ترجمه دیگر ترجمه را نمی‌کشد. تونل
+    خودش بازسازی می‌شود (حتی وقتی پرچم using_tunnel کهنه مانده و
+    پروسس مرده است)، موتور از مسیر درست تازه ساخته می‌شود — برای
+    موتور لوکال مستقیم به localhost و تونل فقط برای بالادستی
+    سرویس لوکال، برای بقیه از پروکسی تونل — و همان صفحه از اول
+    ادامه پیدا می‌کند؛ صفحهٔ بعدی شروع نمی‌شود و صفحه‌های
+    تمام‌شده ذخیره مانده‌اند. سقف MAX_TUNNEL_RECOVERIES برای هر
+    صفحه است تا سهمیه بی‌دلیل خرج نشود.
     """
     manager = tunnel.TunnelManager.get()
+    manager.note_translation_started()
     try:
-        return _run_with_tunnel_watch(
+        return _call_with_location_retry_inner(
             cfg, engine, action, manager,
-            should_continue=should_continue), engine
-    except TranslationError as exc:
-        if str(exc) != core.msg("gemini_location"):
-            raise
-        if should_continue is not None and not should_continue():
-            raise CancelledError() from exc
-        proxy = tunnel.ensure_tunnel_forced(
-            cfg, budget_s=budget_s, lock_timeout_s=lock_timeout_s)
-        if not proxy:
-            raise
-        new_engine = make_engine(cfg, proxy_url=proxy)
-        # 3.6.6: موتور تازهٔ تلاش مکانی همان لغو و حالت تست را
-        # می‌گیرد؛ وگرنه لغو/سقف تست روی موتور دوم اثر نمی‌کرد.
-        new_engine.should_continue = should_continue
-        new_engine.test_mode = getattr(engine, "test_mode", False)
-        return _run_with_tunnel_watch(
-            cfg, new_engine, action, manager,
-            should_continue=should_continue), new_engine
+            should_continue=should_continue, budget_s=budget_s,
+            lock_timeout_s=lock_timeout_s, on_status=on_status)
+    finally:
+        manager.note_translation_finished()
+
+
+def _call_with_location_retry_inner(cfg, engine, action, manager,
+                                    should_continue=None,
+                                    budget_s=None,
+                                    lock_timeout_s=None,
+                                    on_status=None):
+    location_retried = False
+    recoveries = 0
+    current = engine
+    while True:
+        try:
+            return _run_with_tunnel_watch(
+                cfg, current, action, manager,
+                should_continue=should_continue), current
+        except TranslationError as exc:
+            if should_continue is not None and not should_continue():
+                raise CancelledError() from exc
+            if (not location_retried
+                    and str(exc) == core.msg("gemini_location")):
+                location_retried = True
+                proxy = tunnel.ensure_tunnel_forced(
+                    cfg, budget_s=budget_s,
+                    lock_timeout_s=lock_timeout_s)
+                if not proxy:
+                    raise
+                new_engine = make_engine(cfg, proxy_url=proxy)
+                # 3.6.6: موتور تازه همان لغو و حالت تست را می‌گیرد؛
+                # وگرنه لغو/سقف تست روی موتور دوم اثر نمی‌کرد.
+                new_engine.should_continue = should_continue
+                new_engine.test_mode = getattr(
+                    current, "test_mode", False)
+                current = new_engine
+                continue
+            if (recoveries >= MAX_TUNNEL_RECOVERIES
+                    or not _tunnel_recovery_needed(cfg, manager, exc)):
+                raise
+            recoveries += 1
+            if on_status is not None:
+                try:
+                    on_status(S("tunnel_recovering"))
+                except Exception:
+                    pass
+            rebuilt = tunnel.rebuild_tunnel_forced(
+                cfg, manager=manager, budget_s=budget_s,
+                lock_timeout_s=lock_timeout_s)
+            if not rebuilt:
+                raise
+            if should_continue is not None and not should_continue():
+                raise CancelledError() from exc
+            # موتور از مسیر حل‌شدهٔ تازه: لوکال مستقیم + تونل
+            # بالادستی، غیرلوکال از پروکسی تونل تازه.
+            new_engine = _make_engine_with_route(
+                cfg, budget_s=budget_s,
+                lock_timeout_s=lock_timeout_s)
+            new_engine.should_continue = should_continue
+            new_engine.test_mode = getattr(current, "test_mode", False)
+            current = new_engine
 
 
 class _TunnelRefreshWorker(QThread):
@@ -2187,6 +2305,7 @@ class SinglePageWorker(QThread):
                     rich_context=self.rich_context,
                 ),
                 should_continue=self._continue,
+                on_status=self.status.emit,
             )
             notice = core.pop_fallback_notice(engine)
             if notice:
@@ -2309,7 +2428,7 @@ class BatchWorker(QThread):
                 "wk_page_streaming", p=page + 1,
                 n=num(count)) + req_suffix())
 
-        (text, tail, source), _engine = _call_with_location_retry(
+        (text, tail, source), engine = _call_with_location_retry(
             self.cfg, engine,
             lambda eng: translate_page(
                 eng, page_obj, self.cfg, self.direction,
@@ -2322,6 +2441,7 @@ class BatchWorker(QThread):
                 rich_context=self.rich_context,
             ),
             should_continue=self._page_continue,
+            on_status=self.page_status.emit,
         )
         notice = core.pop_fallback_notice(engine)
         if notice:
@@ -2335,7 +2455,7 @@ class BatchWorker(QThread):
             self.page_status.emit(S("wk_qc", p=page + 1))
             text = review_translation(
                 engine, source, text, self.direction, self.cfg)
-        return text, tail
+        return text, tail, engine
 
     def run(self):
         done_this_run = 0
@@ -2348,117 +2468,38 @@ class BatchWorker(QThread):
             initial_context = self.job.context_tail
             self.page_progress.emit(0, total_todo)
 
-            # 3.5.21: صفحه‌های کل کتاب موازی (سقف امن ۳ صفحه و سقف
-            # سراسری ۳ درخواست هم‌زمان در هسته)، وقتی فاصلهٔ عمدی
-            # بین درخواست‌ها صفر است. هر صفحه موتور و سند خودش را
-            # دارد؛ ذخیره زیر قفل است؛ سهمیه/خطا بقیه را متوقف
-            # می‌کند و صفحه‌های تمام‌شده ذخیره می‌مانند.
-            parallel = (self.delay <= 0 and total_todo > 1
-                        and bool(self.source_path))
-            if parallel:
-                job_lock = threading.Lock()
-                tails = {}
-                state = {"done": 0, "delivered": 0, "error": None}
-                # 3.5.23: pages finish out of order (95 saved while
-                # 93/94 still translating). Save each page the moment
-                # it finishes so nothing is lost, but DELIVER to the
-                # output box strictly in page order: hold a finished
-                # page until every earlier page has been delivered.
-                # Progress counts delivered pages, so the numbers the
-                # user sees can never claim a page he has not got.
-                order = list(todo)
-                ready = {}
-                next_idx = [0]
-
-                def deliver(page, text):
-                    with job_lock:
-                        ready[page] = text
-                        batch = []
-                        while (next_idx[0] < len(order)
-                               and order[next_idx[0]] in ready):
-                            p = order[next_idx[0]]
-                            batch.append((p, ready.pop(p)))
-                            next_idx[0] += 1
-                    for p, t in batch:
-                        self.page_done.emit(p, t)
-                        with job_lock:
-                            state["delivered"] += 1
-                            delivered_now = state["delivered"]
-                        self.page_progress.emit(delivered_now, total_todo)
-
-                def flush_ready():
-                    # Run ended with a gap (error/cancel/quota): every
-                    # saved page is still delivered, in page order.
-                    with job_lock:
-                        batch = [(p, ready.pop(p)) for p in sorted(ready)]
-                    for p, t in batch:
-                        self.page_done.emit(p, t)
-                        with job_lock:
-                            state["delivered"] += 1
-                            delivered_now = state["delivered"]
-                        self.page_progress.emit(delivered_now, total_todo)
-
-                def task(page):
-                    if not self._page_continue():
-                        raise CancelledError()
-                    doc = pymupdf.open(self.source_path)
-                    try:
-                        engine = _make_engine_with_route(self.cfg)
-                        text, tail = self._one_page(
-                            page, engine, doc, initial_context)
-                    finally:
-                        doc.close()
-                    with job_lock:
-                        self.job.set(page, text)
-                        tails[page] = tail
-                        self.job.save()
-                        state["done"] += 1
-                    deliver(page, text)
-                    return page
-
-                workers = min(core.MAX_PARALLEL_REQUESTS, total_todo)
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = {pool.submit(task, p): p for p in todo}
-                    for fut in as_completed(futures):
-                        try:
-                            fut.result()
-                        except CancelledError:
-                            if state["error"] is None and not self._cancel:
-                                continue
-                            self._stop_event.set()
-                            if state["error"] is None:
-                                state["error"] = CancelledError()
-                        except BaseException as exc:  # noqa: BLE001
-                            self._stop_event.set()
-                            if state["error"] is None:
-                                state["error"] = exc
-                done_this_run = state["done"]
-                flush_ready()
-                if tails:
-                    with job_lock:
-                        self.job.context_tail = tails[max(tails)]
-                        self.job.save()
-                if state["error"] is not None:
-                    raise state["error"]
-            else:
-                engine = _make_engine_with_route(self.cfg)
-                context = initial_context
-                for page in todo:
-                    if not self._continue():
-                        raise CancelledError()
-                    if self._cfg_dirty:
-                        engine = _make_engine_with_route(self.cfg)
-                        self._cfg_dirty = False
-                    text, context = self._one_page(
-                        page, engine, self.doc, context)
-                    self.job.set(page, text)
-                    self.job.context_tail = context
-                    self.job.save()
-                    self.page_done.emit(page, text)
-                    done_this_run += 1
-                    self.page_progress.emit(done_this_run, total_todo)
-                    if self.delay > 0:
-                        self._sleep(self.delay)
+            # 3.6.18 (دستور مالک): ترجمهٔ کل کتاب صفحه‌به‌صفحه و
+            # به ترتیب است، برای هر سه درگاه OpenAI و Claude و
+            # Gemini و موتور لوکال. صفحهٔ بعد فقط وقتی شروع
+            # می‌شود که صفحهٔ فعلی کامل ترجمه، ذخیره و تحویل شده
+            # باشد؛ برنامه وسط ترجمهٔ یک صفحه آن را ول نمی‌کند و
+            # سراغ صفحهٔ دیگر نمی‌رود. دنبالهٔ کانتکست هم از همان
+            # صفحهٔ قبلی می‌آید، نه از ابتدای اجرا. (موازی‌سازی
+            # 3.5.21 صفحه‌ها را با هم شروع می‌کرد و صفحهٔ ۹۵ پیش
+            # از کامل شدن ۹۳ و ۹۴ دیده می‌شد.)
+            engine = _make_engine_with_route(self.cfg)
+            context = initial_context
+            for page in todo:
+                if not self._continue():
+                    raise CancelledError()
+                if self._cfg_dirty:
+                    engine = _make_engine_with_route(self.cfg)
+                    self._cfg_dirty = False
+                # موتور برگشتی همان موتور زنده است؛ اگر تونل وسط
+                # صفحه افتاده و بازسازی شده باشد، صفحهٔ بعد با
+                # موتور تازه ادامه پیدا می‌کند نه پروکسی مرده.
+                text, context, engine = self._one_page(
+                    page, engine, self.doc, context)
+                # ذخیره پیش از تحویل و پیش از شروع صفحهٔ بعد؛ اگر
+                # تونل وسط صفحهٔ بعد بیفتد، این صفحه سر جایش است.
+                self.job.set(page, text)
+                self.job.context_tail = context
+                self.job.save()
+                self.page_done.emit(page, text)
+                done_this_run += 1
+                self.page_progress.emit(done_this_run, total_todo)
+                if self.delay > 0:
+                    self._sleep(self.delay)
 
             remaining = len(self.job.missing_pages(
                 self.start_page, self.end_page))
@@ -4981,6 +5022,56 @@ class ModernTranslatorApp(QMainWindow):
         self.setAutoFillBackground(True)
         if self.isVisible():
             apply_native_frame_theme(self, mode)
+        # 3.6.18: ذخیرهٔ تنظیمات همین‌جا تم را دوباره اعمال
+        # می‌کند و app.setStyleSheet همهٔ ویجت‌ها را repolish
+        # می‌کند؛ قرارداد نشانگر همان‌جا دوباره اعلام می‌شود تا
+        # شکل ذخیره‌شدهٔ پنل‌ها بعد از ذخیره هم همان بماند.
+        self._reassert_cursor_contract()
+
+    def _reassert_cursor_contract(self):
+        """قرارداد نشانگر را دوباره اعلام و درستی‌اش را برگردان.
+
+        I-beam فقط داخل کادر ترجمه، فلش عادی همه‌جای دیگر.
+        اعلام روی viewport پنل‌هاست، نه خود ویجت، تا نوارهای
+        پیمایش و قاب فلش بمانند. برمی‌گرداند True اگر بعد از
+        اعلام، شکل‌های ذخیره‌شده دقیقاً قرارداد باشند و هیچ
+        override گیرکرده‌ای نباشد. تایمر/جارو/فیلتر رویداد نیست؛
+        فقط در نقطه‌هایی صدا زده می‌شود که مالک برگشت مشکل را
+        دیده است: ذخیره/بستن تنظیمات و اعمال دوبارهٔ تم.
+        """
+        try:
+            self.txt_source.viewport().setCursor(
+                Qt.CursorShape.ArrowCursor)
+            self.txt_output.viewport().setCursor(
+                Qt.CursorShape.IBeamCursor)
+        except Exception:
+            return False
+        return (
+            self.txt_source.viewport().cursor().shape()
+            == Qt.CursorShape.ArrowCursor
+            and self.txt_output.viewport().cursor().shape()
+            == Qt.CursorShape.IBeamCursor
+            and QApplication.overrideCursor() is None
+        )
+
+    def _check_cursor_after_settings(self):
+        """بعد از بستن تنظیمات: قرارداد را برگردان؛ اگر برنگشت،
+        به کاربر بگو برنامه را ببندد و دوباره باز کند (3.6.18،
+        محض احتیاط به دستور مالک) تا با نشانگر خراب ادامه ندهد."""
+        ok = self._reassert_cursor_contract()
+        refresh_cursor_under_mouse()
+        if not ok:
+            # override گیرکرده را یک بار بردار و دوباره بسنج؛
+            # اگر باز هم قرارداد برقرار نیست، اعلان بده.
+            if QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+            ok = self._reassert_cursor_contract()
+            refresh_cursor_under_mouse()
+        if not ok:
+            QMessageBox.warning(
+                self, S("cursor_restart_title"),
+                S("cursor_restart_body"))
+        return ok
 
     def refresh_ui_language(self, previous_language=None):
         """Refresh all main-window labels without discarding the open book."""
@@ -5159,7 +5250,11 @@ class ModernTranslatorApp(QMainWindow):
             dlg.exec()
         finally:
             self._settings_open = False
-            refresh_cursor_under_mouse()
+            # 3.6.18: بستن تنظیمات (ذخیره یا لغو) نقطهٔ برگشت
+            # مشکل نشانگر بود؛ قرارداد همان‌جا برگردانده و
+            # سنجیده می‌شود و اگر برنگشت اعلان بستن/باز کردن
+            # دوباره به کاربر نشان داده می‌شود.
+            self._check_cursor_after_settings()
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
@@ -5188,6 +5283,9 @@ class ModernTranslatorApp(QMainWindow):
         if self.batch_worker is not None:
             self.batch_worker.update_settings(self.cfg)
             self.lbl_status.setText(S("settings_applied"))
+        # 3.6.18: ذخیره (از جمله بازنشانی تنظیمات که دیالوگ را
+        # باز نگه می‌دارد) قرارداد نشانگر را همان‌جا برمی‌گرداند.
+        self._reassert_cursor_contract()
 
     # ----------------------------- جهت ترجمه (مبدأ/مقصد) -----------------------------
     def on_src_changed(self, _index):
@@ -5883,9 +5981,9 @@ class ModernTranslatorApp(QMainWindow):
         started.add(page)
         if not self._following_batch:
             return
-        # 3.5.23: parallel pages start together; following the last
-        # started page claimed e.g. page 95 while 93/94 were still
-        # translating. Follow the lowest unfinished page instead.
+        # 3.6.18: pages translate one at a time in order, so the
+        # started page is the page being translated; the lowest
+        # unfinished page is still followed as a guard.
         pending = started - self._batch_done_pages
         page = min(pending) if pending else page
         if page == self.current_page:

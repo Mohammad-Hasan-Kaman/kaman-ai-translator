@@ -836,12 +836,33 @@ class TunnelManager:
         self._job_handle = None
         self._job_bound_pid = 0
         self._job_lock = threading.Lock()
+        # 3.6.18: ترجمهٔ در جریان. مانیتور دوره‌ای وقتی ترجمه‌ای
+        # در جریان است تونل را زیر درخواست در حال انجام نمی‌کشد؛
+        # پروب ناموفقش می‌تواند گذرا باشد و کشتن پروسس همان
+        # درخواست را می‌کشت («تونل وسط ترجمهٔ کل کتاب قطع شد»).
+        # اگر تونل واقعاً مرده باشد نگهبان ترجمه همان‌جا می‌بیند
+        # و بازسازی + ادامهٔ همان صفحه انجام می‌شود.
+        self._translation_active = 0
+        self._translation_lock = threading.Lock()
 
     def _set_route(self, provider, base_url, mode):
         """ثبت تصمیمِ مسیر برای ارائه‌دهنده/آدرس/حالتِ داده‌شده."""
         self._route_provider = provider
         self._route_base_url = base_url
         self._route_mode = mode
+
+    def note_translation_started(self):
+        with self._translation_lock:
+            self._translation_active += 1
+
+    def note_translation_finished(self):
+        with self._translation_lock:
+            self._translation_active = max(
+                0, self._translation_active - 1)
+
+    def translation_active(self):
+        with self._translation_lock:
+            return self._translation_active > 0
 
     def request_stop(self):
         """لغو نرم تلاشِ در جریان (از ترد UI): حلقهٔ تلاش بین
@@ -2880,6 +2901,53 @@ class TunnelManager:
             self._forced = False
         return up
 
+    def rebuild_forced(self, provider="gemini", base_url="",
+                       tunnel_cfg=None, budget_s=None,
+                       lock_timeout_s=None):
+        """تونل افتاده را از نو بساز (3.6.18، وسط ترجمه).
+
+        ensure_forced وقتی پرچم using_tunnel و پورت کهنه مانده
+        ولی پروسس مرده است، «بالاست» برمی‌گرداند و هیچ بازسازی‌ای
+        نمی‌شد؛ ترجمه با همان پروکسی مرده ادامه پیدا می‌کرد و
+        می‌مرد. این‌جا اول مرده بودن پروسس/پورت سنجیده می‌شود،
+        فرزند مرده و سایفون یتیمش کشته می‌شوند، پرچم‌ها پاک
+        می‌شوند و بعد نردبان اجباری تونل تازه می‌سازد — برای
+        موتور لوکال روی همان پورت ثابت 1844 تا سرویس لوکال
+        (FreeLLMAPI) دوباره از همان نشانی به تونل وصل شود.
+        حالت direct صریح کاربر هرگز تونل نمی‌سازد.
+        """
+        if (tunnel_cfg or {}).get("mode") == "direct":
+            return False
+        with self._lock:
+            proc = self.proc
+            proc_dead = proc is None
+            if proc is not None:
+                try:
+                    proc_dead = proc.poll() is not None
+                except Exception:
+                    proc_dead = True
+            port_dead = bool(self.http_port) and not self._port_open(
+                self.http_port)
+            if proc_dead or port_dead or not self.using_tunnel:
+                self._kill_proc(reap_psiphon=True)
+                self.using_tunnel = False
+                self.http_port = 0
+                self.socks_port = 0
+                self.protocol_label = None
+                self.exit_ip = None
+                self.exit_country = None
+                self.last_error = "tunnel-down"
+                self._last_failure_at = None
+        self._forced = True
+        self.ensure(mode="tunnel", provider=provider,
+                    base_url=base_url, tunnel_cfg=tunnel_cfg,
+                    force=True, budget_s=budget_s,
+                    lock_timeout_s=lock_timeout_s)
+        up = bool(self.using_tunnel and self.http_port)
+        if not up:
+            self._forced = False
+        return up
+
     def refresh(self, tunnel_cfg=None, provider=None, base_url=None):
         """ارزیابی دوبارهٔ مسیر (مانیتور دوره‌ای): شبکه عوض شده؟ تونل
         هنوز لازم است؟ مسیر زنده است؟ tunnel_cfg (وقتی داده شود)
@@ -3009,6 +3077,16 @@ class TunnelManager:
             alive = bool(self.http_port and self.verify_proxy(
                 self.http_proxy_url(), 12,
                 ["https://www.google.com/generate_204"]))
+        if not alive and self.translation_active():
+            # 3.6.18: ترجمه در جریان است؛ پروب ناموفق مانیتور
+            # تونل را زیر درخواست در حال انجام نمی‌کشد. اگر
+            # تونل واقعاً مرده باشد نگهبان ترجمه خطا را می‌بیند،
+            # تونل بازسازی می‌شود و همان صفحه ادامه پیدا می‌کند؛
+            # اگر پروب گذرا بوده، ترجمه اصلاً قطع نمی‌شود.
+            self._log("refresh: proxy probe failed during "
+                      "translation; not killing the tunnel under "
+                      "the in-flight request")
+            return self._emit()
         if not alive:
             # 3.6.4: بازسازی زیر نگه‌داری وضعیت می‌رود تا برچسب
             # وسط بازسازی خطا/در حال بررسی/اتصال امن نوسان نکند؛
@@ -3158,6 +3236,29 @@ def ensure_tunnel_forced(cfg, manager=None, budget_s=None,
                              lock_timeout_s=lock_timeout_s):
         return manager.http_proxy_url()
     return ""
+
+
+def rebuild_tunnel_forced(cfg, manager=None, budget_s=None,
+                          lock_timeout_s=None):
+    """تونل افتاده وسط ترجمه را بازسازی کن (3.6.18).
+
+    True یعنی تونل تازه بالاست. پروکسی دستی Gemini مسیر خودش را
+    دارد و بازسازی تونل لازم ندارد؛ حالت direct هم هرگز تونل
+    نمی‌سازد. موتور تازه را فراخوان از resolve_proxy می‌سازد تا
+    موتور لوکال مستقیم به localhost بماند و فقط بالادستی سرویس
+    لوکال از تونل تازه بگذرد.
+    """
+    manager = manager or TunnelManager.get()
+    tunnel_cfg = normalize_tunnel((cfg or {}).get("tunnel"))
+    provider = (cfg or {}).get("provider", "gemini")
+    if tunnel_cfg["mode"] == "direct":
+        return False
+    if provider == "gemini" and ((cfg or {}).get("gemini_proxy") or "").strip():
+        return True
+    return manager.rebuild_forced(
+        provider=provider, base_url=effective_base_url(cfg),
+        tunnel_cfg=tunnel_cfg, budget_s=budget_s,
+        lock_timeout_s=lock_timeout_s)
 
 
 def key_page_exit_country(proxy_url, timeout_s=8):

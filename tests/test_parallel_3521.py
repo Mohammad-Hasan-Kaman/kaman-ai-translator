@@ -1,4 +1,4 @@
-"""3.5.21: parallel chunks/pages, quota stop, cancel, delay respected."""
+"""3.5.21 parallel chunks; batch pages sequential since 3.6.18."""
 import os, time, json, threading
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import kaman_core as core
@@ -115,7 +115,7 @@ def test_cancel_parallel_chunks_fast():
     print("cancel calls", eng.calls, "dt", round(dt, 2))
 
 
-def test_batch_parallel_pages():
+def test_batch_sequential_pages():
     import translator_app_v3 as app
 
     class FakeJob:
@@ -140,7 +140,7 @@ def test_batch_parallel_pages():
         with lock:
             live["n"] += 1
             live["peak"] = max(live["peak"], live["n"])
-        time.sleep(0.5)
+        time.sleep(0.2)
         with lock:
             live["n"] -= 1
         return (f"page-{page_obj}", f"tail-{page_obj}", "src")
@@ -160,7 +160,10 @@ def test_batch_parallel_pages():
     worker.run()
     dt = time.monotonic() - t0
     assert len(job.pages) == 6, job.pages
-    assert live["peak"] >= 2, live
-    assert dt < 1.8, dt                       # 6 pages / 3 workers x 0.5
+    # 3.6.18 owner order: one page at a time, in order, for every
+    # provider; the next page never starts before the current one
+    # is complete.
+    assert live["peak"] == 1, live
+    assert dt >= 1.1, dt                      # 6 pages x 0.2 sequential
     assert job.context_tail == "tail-5", job.context_tail
-    print("batch parallel", round(dt, 2), "peak", live["peak"], done)
+    print("batch sequential", round(dt, 2), "peak", live["peak"], done)

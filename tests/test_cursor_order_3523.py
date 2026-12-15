@@ -1,5 +1,5 @@
-"""3.5.23 batch order (cursor tests removed in 3.6.15: cursor logic
-reverted to the GitHub 3.4.15 logic at the owner's order)."""
+"""Batch order: pages delivered strictly in order (3.5.23), and
+since 3.6.18 translated strictly one at a time in order too."""
 import os, sys, tempfile, time, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KAMAN_TEST_MODE", "1")
@@ -13,7 +13,7 @@ _app = QApplication.instance() or QApplication([])
 
 
 class TestBatchOrder3523(unittest.TestCase):
-    def test_out_of_order_finish_delivered_in_order(self):
+    def test_pages_translated_and_delivered_in_order(self):
         class FakeJob:
             context_tail = "ctx"
             def __init__(self): self.pages = {}; self.saves = 0
@@ -25,8 +25,9 @@ class TestBatchOrder3523(unittest.TestCase):
         class FakeDoc:
             def load_page(self, p): return p
             def close(self): pass
-        # page 2 (index) finishes first, page 0 last: like 95 before 93/94
-        delays = {0: 0.9, 1: 0.6, 2: 0.1, 3: 0.1, 4: 0.1, 5: 0.1}
+        # uneven page times must not reorder anything: page N+1
+        # starts only after page N is complete (3.6.18)
+        delays = {0: 0.3, 1: 0.05, 2: 0.05, 3: 0.05, 4: 0.05, 5: 0.05}
         def fake_translate_page(eng, page_obj, cfg, direction, **kw):
             time.sleep(delays[page_obj])
             return (f"page-{page_obj}", f"tail-{page_obj}", "src")
