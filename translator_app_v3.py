@@ -61,7 +61,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QTextEdit, QFileDialog, QProgressBar, QFrame, QMessageBox,
     QScrollArea, QDialog, QComboBox, QLineEdit, QCheckBox, QSpinBox,
-    QRadioButton, QMenu, QTabWidget, QButtonGroup, QToolButton, QScrollBar,
+    QRadioButton, QMenu, QTabWidget, QButtonGroup, QToolButton,
 )
 from PyQt6.QtCore import (Qt, QThread, pyqtSignal, QEvent, QObject, QTimer,
                            QUrl, qInstallMessageHandler, QtMsgType)
@@ -1280,98 +1280,6 @@ def num(value):
     return str(value)
 
 
-class _FixedCursorTextEdit(QTextEdit):
-    """3.5.23 root fix: cursor enforced inside the widget, synchronously.
-
-    Owner contract: I-beam only in the translation box, arrow in the
-    source panel; settings inputs are plain QLineEdit and keep theirs.
-
-    Why every guard failed in real use (3.5.12-3.5.22): Qt's text
-    control re-asserts the I-beam inside its own mouse-move handling
-    on every move over selectable text. The old repairs ran after
-    the event (singleShot(0) filter, 200 ms sweep timer), so while
-    the mouse moved the visible cursor flipped I-beam -> arrow ->
-    I-beam on every move: stored shape looked right in probes that
-    waited, the real cursor flickered and felt broken. The sweep
-    also forced arrow onto any main-window widget holding I-beam.
-
-    Fix at the source: this subclass re-asserts its fixed shape
-    synchronously at the end of enter/move/press/release/wheel/focus
-    handling, before Qt updates the OS cursor for that event, so the
-    wrong shape is never displayed. No timer, no sweep, no fighting.
-    Selection/copy are untouched.
-    """
-
-    def __init__(self, shape, parent=None):
-        super().__init__(parent)
-        self._fixed_shape = shape
-        self._enforce()
-
-    def _enforce(self):
-        # 3.6.14: اسکرول‌بار و کانتینرهای پنل ترجمه I-beam به ارث
-        # می‌بردند؛ قرارداد مالک یعنی فقط خود باکس ترجمه I-beam و
-        # هر جای دیگر (از جمله اسکرول‌بارهایش) فلش عادی. خطای
-        # ویجت حذف‌شده هم نباید از هندلر موس کرش بسازد.
-        try:
-            if self.cursor().shape() != self._fixed_shape:
-                self.setCursor(self._fixed_shape)
-            vp = self.viewport()
-            if vp.cursor().shape() != self._fixed_shape:
-                vp.setCursor(self._fixed_shape)
-            for bar in (self.verticalScrollBar(),
-                        self.horizontalScrollBar()):
-                if bar is not None and bar.cursor().shape() != \
-                        Qt.CursorShape.ArrowCursor:
-                    bar.setCursor(Qt.CursorShape.ArrowCursor)
-            for child in self.findChildren(QWidget):
-                if child is vp:
-                    continue
-                if isinstance(child, QScrollBar) or \
-                        child.objectName().startswith("qt_scrollarea_"):
-                    if child.cursor().shape() != \
-                            Qt.CursorShape.ArrowCursor:
-                        child.setCursor(Qt.CursorShape.ArrowCursor)
-        except RuntimeError:
-            pass
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self._enforce()
-
-    def mouseMoveEvent(self, event):
-        super().mouseMoveEvent(event)
-        self._enforce()
-
-    def mousePressEvent(self, event):
-        super().mousePressEvent(event)
-        self._enforce()
-
-    def mouseReleaseEvent(self, event):
-        super().mouseReleaseEvent(event)
-        self._enforce()
-
-    def wheelEvent(self, event):
-        super().wheelEvent(event)
-        self._enforce()
-
-    def focusInEvent(self, event):
-        super().focusInEvent(event)
-        self._enforce()
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self._enforce()
-
-    def event(self, event):
-        # 3.6.14: رویدادهای hover هم می‌توانند نشانگر را عوض کنند؛
-        # بعد از هر رویداد موس/hover شکل ثابت دوباره تحمیل می‌شود.
-        result = super().event(event)
-        if event.type() in (QEvent.Type.HoverMove, QEvent.Type.HoverEnter,
-                            QEvent.Type.MouseMove, QEvent.Type.Enter):
-            self._enforce()
-        return result
-
-
 class _SpinAlignFilter(QObject):
     """فیلتر رویداد: تراز عدد اسپینر را بعد از نمایش/تعویض استایل دوباره اعمال می‌کند."""
 
@@ -2568,7 +2476,6 @@ class _AdvGroupHeader(QWidget):
         self.setObjectName("advHeader")
         self.setAccessibleName(title)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._checked = False
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 10, 12, 10)
@@ -2577,7 +2484,6 @@ class _AdvGroupHeader(QWidget):
         self._arrow.setObjectName("advArrow")
         self._arrow.setFixedSize(20, 20)
         self._arrow.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._arrow.setCursor(Qt.CursorShape.PointingHandCursor)
         self._arrow.clicked.connect(lambda: self.setChecked(not self._checked))
         self._title = QLabel(title)
         self._title.setObjectName("advHeaderText")
@@ -2895,7 +2801,6 @@ class SettingsDialog(QDialog):
         self.lbl_tunnel_browser_addr.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.lbl_tunnel_browser_addr.setCursor(Qt.CursorShape.ArrowCursor)
         addr_row.addWidget(self.lbl_tunnel_browser_addr, 1)
         self.btn_copy_browser_addr = QPushButton(S("tunnel_browser_addr_copy"))
         # تا وقتی نشانی واقعی نیامده دکمه خاموش است؛ تازه‌سازی بعد از
@@ -3008,7 +2913,6 @@ class SettingsDialog(QDialog):
         self.lbl_data_dir.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.lbl_data_dir.setCursor(Qt.CursorShape.ArrowCursor)
         data_row.addWidget(self.lbl_data_dir, 1)
         self.btn_open_data = QPushButton(S("open_folder"))
         self.btn_open_data.setToolTip(S("open_folder_tip"))
@@ -4365,36 +4269,6 @@ class ModernTranslatorApp(QMainWindow):
         except Exception:
             pass
 
-    def _enforce_cursor_contract(self):
-        """3.6.14: قرارداد نشانگر مالک در کل پنجرهٔ اصلی تحمیل می‌شود:
-        I-beam فقط داخل باکس ترجمه، فلش عادی هر جای دیگر؛ ورودی‌های
-        متنی (QLineEdit و ویرایشگر اسپین‌ها) I-beam خودشان را نگه
-        می‌دارند. پیش از این اسکرول‌بار/کانتینر پنل ترجمه I-beam به
-        ارث می‌برد و نشانگر انتظارِ رهاشده می‌توانست روی همهٔ پنجره
-        بماند. بعد از باز شدن فایل و بسته شدن تنظیمات صدا زده می‌شود."""
-        try:
-            while QApplication.overrideCursor() is not None:
-                QApplication.restoreOverrideCursor()
-        except Exception:
-            pass
-        try:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-            output_vp = self.txt_output.viewport()
-            for widget in self.findChildren(QWidget):
-                if widget is output_vp or widget is self.txt_output:
-                    continue
-                if isinstance(widget, QLineEdit):
-                    continue  # ورودی متنی: I-beam خودش
-                if widget.cursor().shape() in (
-                        Qt.CursorShape.IBeamCursor,
-                        Qt.CursorShape.WaitCursor,
-                        Qt.CursorShape.BusyCursor):
-                    widget.setCursor(Qt.CursorShape.ArrowCursor)
-            self.txt_source._enforce()
-            self.txt_output._enforce()
-        except RuntimeError:
-            pass
-
     def closeEvent(self, event):
         # 3.6.8: بستن همیشه و سریع است؛ سقف کل حدود سه ثانیه.
         # پیش از این انتظارها پشت سر هم جمع می‌شدند (تردها ۴٫۵ +
@@ -4909,12 +4783,8 @@ class ModernTranslatorApp(QMainWindow):
         self.lbl_image_viewer.setText(S("image_placeholder"))
         self.scroll_area.setWidget(self.lbl_image_viewer)
 
-        self.txt_source = _FixedCursorTextEdit(
-            Qt.CursorShape.ArrowCursor)
+        self.txt_source = QTextEdit()
         self.txt_source.setReadOnly(True)
-        # 3.5.12: پنل فقط‌خواندنی ورودی متنی نیست؛ نشانگر تایپ
-        # (I-beam) پیش‌فرض Qt روی viewport آن می‌نشست و کاربر حس
-        # می‌کرد نشانگر کل برنامه به حالت تایپ درآمده است.
         self.txt_source.setFont(QFont("Georgia", 11))
         self.txt_source.setVisible(False)
         self.txt_source.setPlaceholderText(S("source_placeholder"))
@@ -4926,13 +4796,8 @@ class ModernTranslatorApp(QMainWindow):
         translation_column = QVBoxLayout()
         self.lbl_output_title = QLabel(S("output_title"))
         self.lbl_output_title.setStyleSheet("font-weight: bold;")
-        self.txt_output = _FixedCursorTextEdit(
-            Qt.CursorShape.IBeamCursor)
+        self.txt_output = QTextEdit()
         self.txt_output.setReadOnly(True)
-        # 3.5.12: مثل پنل مبدأ — خروجی فقط‌خواندنی است و نشانگرش
-        # باید پیکان اصلی باشد، نه تایپ؛ انتخاب متن همچنان کار می‌کند.
-        # Owner contract (2026-12-13 22:04): typing cursor ONLY in
-        # the translation box; arrow everywhere else in the app.
         self.txt_output.setFont(QFont("Georgia", 12))
         self.txt_output.setText(S("output_placeholder"))
         translation_column.addWidget(self.lbl_output_title)
@@ -5254,7 +5119,6 @@ class ModernTranslatorApp(QMainWindow):
             dlg.exec()
         finally:
             self._settings_open = False
-            self._enforce_cursor_contract()
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
@@ -5425,7 +5289,6 @@ class ModernTranslatorApp(QMainWindow):
 
         # (الف) تحلیل محلی ساختار + (ب) پاس عمیق AI — در صورت فعال بودن در تنظیمات
         self.auto_analyze_structure()
-        self._enforce_cursor_contract()
 
     # ----------------------------- ساختار کتاب (الف/ب) -----------------------------
     def _enrich_structure(self, structure):

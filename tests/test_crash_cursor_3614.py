@@ -1,4 +1,5 @@
-"""3.6.14: slot exception must not abort; cursor contract complete."""
+"""3.6.14 crash guard (cursor-contract test removed in 3.6.15:
+cursor logic reverted to GitHub 3.4.15 at the owner's order)."""
 import os, sys, tempfile, time, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KAMAN_TEST_MODE", "1")
@@ -43,35 +44,6 @@ class Test3614(unittest.TestCase):
         self.assertTrue(os.path.isfile(log))
         with open(log, encoding="utf-8") as fh:
             self.assertIn("probe-3614-slot", fh.read())
-
-    def test_cursor_contract_everywhere(self):
-        win = self.win
-        win.txt_source.setVisible(True)
-        win.txt_source.setPlainText("source " * 40)
-        win.txt_output.setText("output " * 40)
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        win._enforce_cursor_contract()
-        self.assertIsNone(QApplication.overrideCursor())
-        _app.processEvents()
-        for _ in range(3):
-            mouse_move(win.txt_source.viewport())
-            self.assertEqual(win.txt_source.viewport().cursor().shape(),
-                             Qt.CursorShape.ArrowCursor)
-            mouse_move(win.txt_output.viewport())
-            self.assertEqual(win.txt_output.viewport().cursor().shape(),
-                             Qt.CursorShape.IBeamCursor)
-        # no I-beam anywhere except output box + text inputs
-        for w in win.findChildren(QWidget):
-            if w is win.txt_output or w is win.txt_output.viewport():
-                continue
-            if isinstance(w, QLineEdit):
-                continue
-            self.assertNotEqual(
-                w.cursor().shape(), Qt.CursorShape.IBeamCursor,
-                f"{type(w).__name__} {w.objectName()} has I-beam")
-        self.assertEqual(
-            win.txt_output.verticalScrollBar().cursor().shape(),
-            Qt.CursorShape.ArrowCursor)
 
     def test_settings_inputs_keep_ibeam(self):
         dlg = ui.SettingsDialog(self.win.cfg, None, self.win)
