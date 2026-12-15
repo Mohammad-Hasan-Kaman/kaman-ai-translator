@@ -1,0 +1,12 @@
+# Kaman AI Translator — documentation
+
+Kaman AI Translator is a Windows desktop app that translates a whole PDF or EPUB book, one page or the entire book, between Persian, English, Arabic and French, using the AI provider you choose: Google Gemini, Anthropic Claude, or any OpenAI-compatible server (including a local one such as Ollama or LM Studio).
+
+- [Getting started](Getting-Started.md)
+- [Providers and your API key](Providers-and-Your-API-Key.md)
+- [Privacy and security](Privacy-and-Security.md)
+- [Troubleshooting](Troubleshooting.md)
+
+Download the Windows installer from the [latest release](https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator/releases/latest). The installer is the only asset published with each release.
+
+This is a book-translation app, not a VPN. See the [README](../README.md) for the full feature list and honest limits.
