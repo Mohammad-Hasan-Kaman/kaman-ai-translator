@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.11 (2026-12-15)
+
+- Root prevention for the orphaned tunnel helpers fixed up after the fact in 3.6.10: Aether was an independent process whose only way to die was the app's own stop path, so a crash, a killed process, an installer closing the app, or a normal close that hit its 1.5-second cap before the helper actually died all left Aether (and its Psiphon child) alive holding the tunnel ports. Every Aether now runs inside a Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE whose handle only the app holds: the helper is created suspended, bound to the job, then resumed, so there is no window where it lives unbound, and its Psiphon child joins the job automatically. However the app process ends - normal close, crash, or kill - the OS closes the job handle and the helpers die with it, freeing their ports. Closing the job is also the final step of a full tunnel stop. The 3.6.10 stale-helper reaping stays as a backstop, and if the job guard cannot be created or bound the tunnel still comes up exactly as before.
+
 ## 3.6.10 (2026-12-15)
 
 - The secure connection would not come up: live proof showed six orphaned Aether helpers from earlier runs of the app (every parent dead) still alive and holding all thirteen tunnel ports (1832-1844), so every ladder attempt died with "the http proxy listener cannot use 127.0.0.1:1832" and the pill never reached secure connection. Closing or reinstalling an earlier instance had left its tunnel helper behind, and only the Psiphon child was ever cleaned up. The app now reaps its own orphaned tunnel helpers (exact binary path of this app only, never Kamand's or PattN's, and never while a live translator parent owns them) before allocating ports, and if the fixed port range is ever full it takes a free port from the OS instead of retrying a busy one.

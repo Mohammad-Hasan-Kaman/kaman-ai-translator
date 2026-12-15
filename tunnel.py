@@ -535,6 +535,202 @@ def _no_window_kwargs():
     return {}
 
 
+# 3.6.11: پیوند عمر اتر به عمر خود برنامه با Job Object ویندوز.
+#
+# علت یتیم شدن (اثبات 2026-12-15 در 3.6.10: شش اترِ نمونه‌های قبلی
+# هر ۱۳ پورت 1832 تا 1844 را گرفته بودند): اتر یک پروسس مستقل بود و
+# تنها راه مرگش stop()/atexit برنامه بود. بستن عادی با سقف ۱٫۵ ثانیه،
+# کرش، کشته شدن پروسس، یا بسته شدن توسط نصاب — در همهٔ این‌ها یا
+# stop() اصلاً اجرا نمی‌شود یا پیش از مرگ واقعی اتر تمام می‌شود و اتر
+# (و فرزند سایفونش) زنده می‌ماند و پورت‌ها را نگه می‌دارد.
+#
+# پیشگیری در ریشه: هر اتر عضو یک Job Object با
+# JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE می‌شود و دستهٔ Job فقط دست خود
+# برنامه است (غیرقابل‌ارث). هر وقت پروسس برنامه به هر شکل تمام شود —
+# عادی، کرش، taskkill — سیستم‌عامل دسته را می‌بندد و همهٔ عضوهای Job
+# (اتر و فرزند سایفونش که خودکار عضو می‌شود) همان‌جا کشته می‌شوند.
+# پاک‌سازی یتیم‌های 3.6.10 به‌عنوان پشتیبان سر جایش می‌ماند.
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_CREATE_SUSPENDED = 0x00000004
+
+
+def _close_win_handle(handle):
+    if not handle or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(
+            ctypes.c_void_p(handle))
+    except Exception:
+        pass
+
+
+def _create_kill_on_close_job():
+    """Job Object تازه با KILL_ON_JOB_CLOSE بساز؛ دسته (int) یا None.
+
+    دسته با lpJobAttributes=NULL ساخته می‌شود، پس ارث‌بری نیست: اتر و
+    هیچ فرزند دیگری دسته را به ارث نمی‌برد وگرنه با مرگ برنامه Job
+    بسته نمی‌شد. هیچ سقف دیگری (حافظه/تعداد پروسس) گذاشته نمی‌شود و
+    breakaway هم مجاز نیست تا فرزند سایفون نتواند از Job بیرون بزند.
+    best-effort: هر خطایی یعنی None و اسپاون مثل قبل ادامه پیدا می‌کند
+    (پاک‌سازی یتیم 3.6.10 پشتیبان است)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount",
+                "OtherOperationCount", "ReadTransferCount",
+                "WriteTransferCount", "OtherTransferCount")]
+
+        class _BasicLimit(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _ExtendedLimit(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimit),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [
+            wintypes.LPVOID, wintypes.LPCWSTR]
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = _ExtendedLimit()
+        info.BasicLimitInformation.LimitFlags = \
+            _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+            wintypes.DWORD]
+        ok = kernel32.SetInformationJobObject(
+            job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(info), ctypes.sizeof(info))
+        if not ok:
+            _close_win_handle(int(job))
+            return None
+        return int(job)
+    except Exception:
+        return None
+
+
+def _assign_pid_to_job(job, pid):
+    """پروسس pid را عضو Job کن؛ True یعنی پیوند عمر برقرار شد."""
+    if not job or not pid or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        # PROCESS_SET_QUOTA | PROCESS_TERMINATE — همان دسترسی‌ای که
+        # AssignProcessToJobObject می‌خواهد، نه بیشتر.
+        proc = kernel32.OpenProcess(0x0100 | 0x0001, False, int(pid))
+        if not proc:
+            return False
+        try:
+            kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+            kernel32.AssignProcessToJobObject.argtypes = [
+                wintypes.HANDLE, wintypes.HANDLE]
+            return bool(kernel32.AssignProcessToJobObject(
+                ctypes.c_void_p(job), proc))
+        finally:
+            _close_win_handle(int(proc))
+    except Exception:
+        return False
+
+
+def _resume_suspended_pid(pid):
+    """ترد اصلی پروسس معلق را ادامه بده (بعد از پیوند Job).
+
+    Popen دستهٔ ترد را نمی‌دهد، پس تردهای pid از snapshot سیستم
+    پیدا می‌شوند. پروسس تازه‌ساخته‌شدهٔ معلق فقط همان یک ترد اصلی
+    را دارد. چند بار تلاش می‌شود تا snapshot جا نماند؛ برمی‌گرداند
+    True وقتی دست‌کم یک ترد ادامه پیدا کرد."""
+    if not pid or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class _ThreadEntry(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ThreadID", wintypes.DWORD),
+                ("th32OwnerProcessID", wintypes.DWORD),
+                ("tpBasePri", wintypes.LONG),
+                ("tpDeltaPri", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.CreateToolhelp32Snapshot.argtypes = [
+            wintypes.DWORD, wintypes.DWORD]
+        kernel32.OpenThread.restype = wintypes.HANDLE
+        kernel32.OpenThread.argtypes = [
+            wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        for _ in range(20):
+            # TH32CS_SNAPTHREAD
+            snap = kernel32.CreateToolhelp32Snapshot(0x00000004, 0)
+            if not snap or int(snap) == -1:
+                time.sleep(0.05)
+                continue
+            resumed = 0
+            try:
+                entry = _ThreadEntry()
+                entry.dwSize = ctypes.sizeof(entry)
+                found = kernel32.Thread32First(
+                    snap, ctypes.byref(entry))
+                while found:
+                    if entry.th32OwnerProcessID == int(pid):
+                        # THREAD_SUSPEND_RESUME
+                        thread = kernel32.OpenThread(
+                            0x0002, False, entry.th32ThreadID)
+                        if thread:
+                            try:
+                                if kernel32.ResumeThread(
+                                        thread) != 0xFFFFFFFF:
+                                    resumed += 1
+                            finally:
+                                _close_win_handle(int(thread))
+                    entry.dwSize = ctypes.sizeof(entry)
+                    found = kernel32.Thread32Next(
+                        snap, ctypes.byref(entry))
+            finally:
+                _close_win_handle(int(snap))
+            if resumed:
+                return True
+            time.sleep(0.05)
+        return False
+    except Exception:
+        return False
+
+
 class TunnelManager:
     """مدیر تونل Aether برای یک پروسس مترجم (بدون Qt)."""
 
@@ -619,6 +815,14 @@ class TunnelManager:
         self._status_seq = 0
         self._status_delivered_seq = 0
         self._status_delivery_lock = threading.Lock()
+        # 3.6.11: دستهٔ Job Object که عمر اتر (و سایفونش) را به عمر
+        # همین پروسس گره می‌زند؛ تنبل و فقط در اولین اسپاون ساخته
+        # می‌شود و تا خاموشی کامل تونل (stop/teardown) یا مرگ پروسس
+        # باز می‌ماند. _job_bound_pid یعنی pid آخرین اتری که پیوندش
+        # ثابت شد (۰ یعنی پیوند برقرار نشد و پشتیبان 3.6.10 حاکم است).
+        self._job_handle = None
+        self._job_bound_pid = 0
+        self._job_lock = threading.Lock()
 
     def _set_route(self, provider, base_url, mode):
         """ثبت تصمیمِ مسیر برای ارائه‌دهنده/آدرس/حالتِ داده‌شده."""
@@ -1103,6 +1307,49 @@ class TunnelManager:
 
     # ----------------------------------------------------------- چرخهٔ عمر
 
+    def _ensure_job(self):
+        """دستهٔ Job این مدیر را برگردان (ساخت تنبل، یک بار).
+
+        getattr چون تست‌ها مدیر را با __new__ می‌سازند. ساخت ناموفق
+        یعنی None و اسپاون بدون پیوند ادامه پیدا می‌کند؛ دفعهٔ بعد
+        دوباره تلاش می‌شود."""
+        if sys.platform != "win32":
+            return None
+        job = getattr(self, "_job_handle", None)
+        if job:
+            return job
+        lock = getattr(self, "_job_lock", None)
+        if lock is None:
+            lock = self._job_lock = threading.Lock()
+        with lock:
+            job = getattr(self, "_job_handle", None)
+            if not job:
+                job = _create_kill_on_close_job()
+                self._job_handle = job
+                if not job:
+                    try:
+                        self._log(
+                            "Could not create the tunnel lifetime "
+                            "guard; stale-helper cleanup remains "
+                            "as backstop.")
+                    except Exception:
+                        pass
+            return job
+
+    def _release_job(self):
+        """دستهٔ Job را ببند؛ هر عضوی که هنوز زنده است (اتر و
+        سایفونش، حتی آن‌که _kill_proc ردش را گم کرده باشد) همان‌جا
+        کشته می‌شود. فقط در خاموشی کامل تونل صدا زده می‌شود؛
+        اسپاون بعدی Job تازه می‌سازد. برمی‌گرداند True اگر دسته‌ای
+        بسته شد."""
+        job = getattr(self, "_job_handle", None)
+        self._job_handle = None
+        self._job_bound_pid = 0
+        if job:
+            _close_win_handle(job)
+            return True
+        return False
+
     def stop(self, deadline_s=8):
         """تونلِ خودمان را کامل خاموش کن و برمی‌گردان True وقتی هیچ
         فرزندِ خودمان (aether یا سایفونش) زنده نمانده است.
@@ -1129,6 +1376,11 @@ class TunnelManager:
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.3)
+        # 3.6.11: stop یعنی برنامه دارد بسته می‌شود و تونل در این
+        # پروسس دیگر بالا نمی‌آید (_shutting_down). بستن Job هر
+        # عضوی را که از taskkill جا مانده باشد همان‌جا می‌کشد تا
+        # بستن عادی هم مثل کرش/کشتن، هیچ اتر یتیمی جا نگذارد.
+        self._release_job()
         self._forced = False
         self.is_active = False
         self.using_tunnel = False
@@ -1172,6 +1424,10 @@ class TunnelManager:
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.3)
+            # 3.6.11: فایل هسته قرار است عوض شود؛ عضوی که از کشتن جا
+            # مانده باشد با بستن Job می‌میرد و قفل فایل را رها
+            # می‌کند. ensure بعدی Job تازه می‌سازد.
+            self._release_job()
             self._forced = False
             self.is_active = False
             self.using_tunnel = False
@@ -1251,6 +1507,10 @@ class TunnelManager:
             return self._direct_route_status()
         if self.proc is not None:
             self._kill_proc(reap_psiphon=True)
+        # 3.6.11: تونل خاموش شد (حالت مستقیم)؛ بستن Job عضوی را که
+        # از کشتن جا مانده باشد می‌کشد تا در حالت مستقیم پورت نگه
+        # ندارد. روشن کردن دوبارهٔ تونل Job تازه می‌سازد.
+        self._release_job()
         self.using_tunnel = False
         self.protocol_label = None
         self.exit_ip = None
@@ -1946,8 +2206,15 @@ class TunnelManager:
                   "stdout": subprocess.PIPE,
                   "stderr": subprocess.STDOUT,
                   "env": self._aether_env()}
+        # 3.6.11: اتر معلق ساخته می‌شود، اول عضو Job می‌شود، بعد
+        # ادامه پیدا می‌کند — هیچ پنجره‌ای نیست که اتر زنده و بی‌پیوند
+        # باشد و مرگ برنامه در همان لحظه یتیمش کند. اگر Job ساخته
+        # نشود، اسپاون مثل قبل (بدون تعلیق) ادامه پیدا می‌کند و
+        # پاک‌سازی یتیم 3.6.10 پشتیبان می‌ماند.
+        job = self._ensure_job()
         if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | (
+                _CREATE_SUSPENDED if job else 0)
         proc = subprocess.Popen([self.bin_path] + args, **kwargs)
         # 3.4.15: همان‌جا مالک شو — stop() از روی self.proc می‌فهمد
         # چه چیزی زنده است؛ اگر set کردن به بعد از return موکول
@@ -1955,6 +2222,34 @@ class TunnelManager:
         # می‌افتاد.
         self.proc = proc
         self._last_aether_pid = proc.pid
+        self._job_bound_pid = 0
+        if job:
+            bound = _assign_pid_to_job(job, proc.pid)
+            if not _resume_suspended_pid(proc.pid):
+                # فرزند معلق اگر ادامه پیدا نکند تا ابد یخ می‌زند و
+                # نردبان روی پروسس مردهٔ ظاهری می‌چرخد؛ بکش و همین
+                # اسپاون را مثل خطای Popen شکست‌خورده اعلام کن.
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+                self.proc = None
+                raise OSError(
+                    "could not resume the tunnel helper process")
+            if bound:
+                self._job_bound_pid = proc.pid
+            else:
+                # پیوند برقرار نشد ولی اتر سالم بالا می‌آید؛ اتصال
+                # امن را به‌خاطر گارد عمر نمی‌کشیم و یتیم احتمالی را
+                # پاک‌سازی 3.6.10 در اجرای بعد جمع می‌کند.
+                try:
+                    self._log(
+                        "Tunnel helper could not be bound to the "
+                        "app lifetime; stale-helper cleanup "
+                        "remains as backstop.")
+                except Exception:
+                    pass
         self._output_lines = []
         reader = threading.Thread(
             target=self._drain_output, args=(proc,), daemon=True)

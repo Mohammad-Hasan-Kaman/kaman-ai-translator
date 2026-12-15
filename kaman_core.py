@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.10"
+APP_VERSION = "3.6.11"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
