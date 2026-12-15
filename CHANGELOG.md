@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.9 (2026-12-15)
+
+- The fallback-model option was on, yet the busy message still appeared: live proof showed the primary model (gemini-4-hydrogen) returning 503 and the single fallback (gemini-3.8-flash) also busy (504 after 89 seconds), while gemini-3.6-flash answered. The fallback is now a chain (3.8-flash, then 3.6-flash) tried only when the user's option is on — off means the primary model only — and in the connection test each model gets a 25-second soft deadline so a busy model cannot eat the whole test budget. The busy message appears only when every model in the chain is really busy.
+
 ## 3.6.8 (2026-12-15)
 
 - Closing the window always works and is fast (about three seconds at most): cleanup waits no longer stack up, and the settings dialog no longer refuses to close while a background worker runs.

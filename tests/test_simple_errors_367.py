@@ -72,7 +72,7 @@ class SimpleErrors367(unittest.TestCase):
     def test_test_mode_503_fallback_also_busy_simple_message(self):
         eng = gemini_engine(allow_fallback=True, test_mode=True)
         eng.client.models.generate_content = mock.Mock(
-            side_effect=[api_error(503), api_error(503)])
+            side_effect=[api_error(503), api_error(503), api_error(503)])
         with mock.patch("kaman_core.time.sleep") as sleep:
             with self.assertRaises(core.TransientServerError) as ctx:
                 eng._call("prompt", None, False)
@@ -80,7 +80,7 @@ class SimpleErrors367(unittest.TestCase):
         self.assert_no_raw(str(ctx.exception))
         self.assertNotIn("503", str(ctx.exception))
         self.assertEqual(
-            eng.client.models.generate_content.call_count, 2)
+            eng.client.models.generate_content.call_count, 3)
         sleep.assert_not_called()
 
     def test_test_mode_503_no_fallback_simple_message_fast(self):

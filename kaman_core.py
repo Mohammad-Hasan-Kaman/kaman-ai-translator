@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.8"
+APP_VERSION = "3.6.9"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -2761,13 +2761,14 @@ class BaseEngine:
                 return
             time.sleep(min(0.1, remaining))
 
-    def _run_cancellable(self, fn):
+    def _run_cancellable(self, fn, deadline_s=None):
         """درخواست مسدودکننده را در ترد دیمن اجرا کن؛ با لغو همان
         لحظه رهایش کن و CancelledError بده تا رابط آزاد شود.
         ترد رهاشده وقتی برگردد به چک لغوی بعدی می‌خورد و هیچ
         تلاش تازه‌ای شروع نمی‌کند (سهمیه نمی‌سوزد)."""
         self._check_cancel()
-        if getattr(self, "should_continue", None) is None:
+        if getattr(self, "should_continue", None) is None \
+                and not deadline_s:
             return fn()
         box = {}
 
@@ -2779,9 +2780,17 @@ class BaseEngine:
 
         worker = threading.Thread(target=_target, daemon=True)
         worker.start()
+        deadline = (time.monotonic() + deadline_s) if deadline_s else None
         while worker.is_alive():
             worker.join(timeout=0.1)
             self._check_cancel()
+            if deadline is not None and time.monotonic() >= deadline:
+                # 3.6.9: soft deadline (connection test only) — the
+                # abandoned daemon request may still finish server
+                # side, exactly like instant cancel; the caller moves
+                # to the next fallback model instead of waiting out
+                # a busy model's 90s deadline.
+                raise TimeoutError("model attempt deadline")
         if "error" in box:
             raise box["error"]
         return box.get("result")
@@ -2906,8 +2915,15 @@ class GeminiEngine(BaseEngine):
         # جایگزین امتحان می‌شود؛ بدون خواب و تلاش دوباره روی مدل
         # اصلی، تا سرعت تست حفظ شود. فقط اگر جایگزین هم نشد
         # پیام سادهٔ شلوغی می‌آید، نه خطای خام جمینای.
-        if self.model == "gemini-4-hydrogen" and self.allow_fallback:
-            models.append("gemini-3.8-flash")
+        # 3.6.9: زنجیرهٔ جایگزین فقط وقتی گزینهٔ کاربر روشن است.
+        # زنده ثابت شد هر دو مدل اول هم‌زمان شلوغ می‌شوند
+        # (hydrogen ‏503 و 3.8-flash ‏504 بعد از ۸۹ ثانیه) درحالی‌که
+        # 3.6-flash جواب می‌دهد؛ پیام «مدل شلوغ است» فقط وقتی هر
+        # سه واقعاً شلوغ‌اند بیاید. خاموش یعنی فقط مدل اصلی.
+        if self.allow_fallback:
+            for fallback in ("gemini-3.8-flash", "gemini-3.6-flash"):
+                if fallback != self.model:
+                    models.append(fallback)
         test_mode = bool(getattr(self, "test_mode", False))
         for model_index, model in enumerate(models):
             delay = 5
@@ -2920,7 +2936,8 @@ class GeminiEngine(BaseEngine):
                     response = self._run_cancellable(
                         lambda m=model: self.client.models.generate_content(
                             model=m, contents=contents, config=config
-                        ))
+                        ),
+                        deadline_s=25 if (test_mode and has_next_model) else None)
                     self.last_used_model = model
                     if model != self.model:
                         self.fallback_notice = msg(
@@ -2928,6 +2945,14 @@ class GeminiEngine(BaseEngine):
                     return response
                 except CancelledError:
                     raise
+                except TimeoutError:
+                    # 3.6.9: مدل در تست از سقف نرم گذشت = شلوغ حساب
+                    # می‌شود؛ جایگزین بعدی همان لحظه امتحان می‌شود.
+                    if has_next_model:
+                        try_next_model = True
+                        break
+                    raise TransientServerError(
+                        msg("model_busy"), code=504)
                 except APIError as err:
                     detail = str(err)
                     folded = detail.casefold()
@@ -2981,7 +3006,7 @@ class GeminiEngine(BaseEngine):
                         self._sleep_cancellable(delay)
                         delay *= 2
                         continue
-                    if has_next_model and not test_mode:
+                    if has_next_model:
                         try_next_model = True
                         break
                     raise TranslationError(
