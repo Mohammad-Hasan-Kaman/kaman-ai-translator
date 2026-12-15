@@ -24,6 +24,8 @@ import sys
 import copy
 import ctypes
 import threading
+import traceback
+import faulthandler
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 import socket
@@ -59,9 +61,10 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QTextEdit, QFileDialog, QProgressBar, QFrame, QMessageBox,
     QScrollArea, QDialog, QComboBox, QLineEdit, QCheckBox, QSpinBox,
-    QRadioButton, QMenu, QTabWidget, QButtonGroup, QToolButton,
+    QRadioButton, QMenu, QTabWidget, QButtonGroup, QToolButton, QScrollBar,
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEvent, QObject, QTimer, QUrl
+from PyQt6.QtCore import (Qt, QThread, pyqtSignal, QEvent, QObject, QTimer,
+                           QUrl, qInstallMessageHandler, QtMsgType)
 from PyQt6.QtGui import (
     QFont, QPixmap, QIcon, QTextCursor, QGuiApplication, QDesktopServices,
     QColor, QPalette,
@@ -81,6 +84,85 @@ from kaman_core import (
     JobStore, export_page_text, export_markdown, export_html,
 )
 
+
+
+# ============================== نگهبان کرش 3.6.14 ==============================
+# شاهد 2026-12-15: کرش 17:52:11 نسخهٔ 3.6.13 (و شش کرش همان روز از
+# 3.6.2 تا 3.6.9) همه یک امضا داشتند: Qt6Core.dll+0x1ce68، کد
+# 0xc0000409. تحلیل دامپ 3.6.9 نشان داد QMessageLogger::fatal از داخل
+# اسلات پایتون صدا زده شده؛ یعنی استثنای مهارنشده در اسلات/هندلر Qt.
+# PyQt بدون excepthook سفارشی، بعد از چاپ traceback روی stderr (در
+# اجرای پنجره‌ای نامرئی) با qFatal کل برنامه را می‌کشد. هوک زیر خطا را
+# در crash.log پوشهٔ کانفیگ ثبت می‌کند و برنامه زنده می‌ماند؛ پیام‌های
+# Qt و faulthandler هم همان‌جا می‌روند تا کرش بعدی بی‌رد نماند.
+_CRASH_LOG_LOCK = threading.Lock()
+_FAULT_LOG_HANDLE = None
+
+
+def _crash_log_path():
+    try:
+        return os.path.join(core.config_dir(), "crash.log")
+    except Exception:
+        return None
+
+
+def _log_crash(text):
+    try:
+        path = _crash_log_path()
+        if not path:
+            return
+        with _CRASH_LOG_LOCK:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    except Exception:
+        pass
+
+
+def _excepthook(exc_type, exc_value, exc_tb):
+    try:
+        _log_crash("unhandled exception (app kept alive):\n" + "".join(
+            traceback.format_exception(exc_type, exc_value, exc_tb)))
+    except Exception:
+        pass
+
+
+def _thread_excepthook(args):
+    try:
+        _log_crash(f"unhandled thread exception in {args.thread.name}:\n"
+                   + "".join(traceback.format_exception(
+                       args.exc_type, args.exc_value, args.exc_traceback)))
+    except Exception:
+        pass
+
+
+def _qt_message_handler(mode, context, message):
+    try:
+        if mode in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg,
+                    QtMsgType.QtFatalMsg):
+            _log_crash(f"Qt message ({mode}): {message}")
+    except Exception:
+        pass
+
+
+def install_crash_guard():
+    """هوک‌های ضدکرش را نصب کن؛ چند بار صدا زدن بی‌ضرر است."""
+    global _FAULT_LOG_HANDLE
+    sys.excepthook = _excepthook
+    threading.excepthook = _thread_excepthook
+    try:
+        qInstallMessageHandler(_qt_message_handler)
+    except Exception:
+        pass
+    try:
+        path = _crash_log_path()
+        if path and _FAULT_LOG_HANDLE is None:
+            _FAULT_LOG_HANDLE = open(path, "a", encoding="utf-8")
+            faulthandler.enable(file=_FAULT_LOG_HANDLE, all_threads=True)
+    except Exception:
+        pass
+
+
+install_crash_guard()
 
 # ============================== تم برنامه ==============================
 # زبان بصری: «کاغذ و جوهر» — خنثی‌های گرمِ کاغذی/جوهری، یک لهجهٔ واحد
@@ -1226,11 +1308,31 @@ class _FixedCursorTextEdit(QTextEdit):
         self._enforce()
 
     def _enforce(self):
-        if self.cursor().shape() != self._fixed_shape:
-            self.setCursor(self._fixed_shape)
-        vp = self.viewport()
-        if vp.cursor().shape() != self._fixed_shape:
-            vp.setCursor(self._fixed_shape)
+        # 3.6.14: اسکرول‌بار و کانتینرهای پنل ترجمه I-beam به ارث
+        # می‌بردند؛ قرارداد مالک یعنی فقط خود باکس ترجمه I-beam و
+        # هر جای دیگر (از جمله اسکرول‌بارهایش) فلش عادی. خطای
+        # ویجت حذف‌شده هم نباید از هندلر موس کرش بسازد.
+        try:
+            if self.cursor().shape() != self._fixed_shape:
+                self.setCursor(self._fixed_shape)
+            vp = self.viewport()
+            if vp.cursor().shape() != self._fixed_shape:
+                vp.setCursor(self._fixed_shape)
+            for bar in (self.verticalScrollBar(),
+                        self.horizontalScrollBar()):
+                if bar is not None and bar.cursor().shape() != \
+                        Qt.CursorShape.ArrowCursor:
+                    bar.setCursor(Qt.CursorShape.ArrowCursor)
+            for child in self.findChildren(QWidget):
+                if child is vp:
+                    continue
+                if isinstance(child, QScrollBar) or \
+                        child.objectName().startswith("qt_scrollarea_"):
+                    if child.cursor().shape() != \
+                            Qt.CursorShape.ArrowCursor:
+                        child.setCursor(Qt.CursorShape.ArrowCursor)
+        except RuntimeError:
+            pass
 
     def enterEvent(self, event):
         super().enterEvent(event)
@@ -1255,6 +1357,19 @@ class _FixedCursorTextEdit(QTextEdit):
     def focusInEvent(self, event):
         super().focusInEvent(event)
         self._enforce()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._enforce()
+
+    def event(self, event):
+        # 3.6.14: رویدادهای hover هم می‌توانند نشانگر را عوض کنند؛
+        # بعد از هر رویداد موس/hover شکل ثابت دوباره تحمیل می‌شود.
+        result = super().event(event)
+        if event.type() in (QEvent.Type.HoverMove, QEvent.Type.HoverEnter,
+                            QEvent.Type.MouseMove, QEvent.Type.Enter):
+            self._enforce()
+        return result
 
 
 class _SpinAlignFilter(QObject):
@@ -1285,10 +1400,14 @@ def align_spin_value_right(spin):
     و تعویض استایل (تا هیچ‌وقت به حالت چپ برنگردد).
     """
     def _apply(*_args):
-        for edit in spin.findChildren(QLineEdit):
-            edit.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            )
+        try:
+            for edit in spin.findChildren(QLineEdit):
+                edit.setAlignment(
+                    Qt.AlignmentFlag.AlignRight
+                    | Qt.AlignmentFlag.AlignVCenter
+                )
+        except RuntimeError:
+            pass  # اسپین حذف شده؛ فیلتر نباید کرش بسازد (3.6.14)
 
     _apply()
     if not getattr(spin, "_kaman_align_hooked", False):
@@ -3449,6 +3568,9 @@ class SettingsDialog(QDialog):
         worker.start()
 
     def _upd_worker_finished(self):
+        if self.sender() is not None and \
+                self.sender() is not self._upd_worker:
+            return
         self._upd_worker = None
         if getattr(self, "_upd_close_pending", False):
             self._upd_close_pending = False
@@ -3465,8 +3587,9 @@ class SettingsDialog(QDialog):
         # با «Destroyed while thread is still running» نکشد و خودش
         # با deleteLater تمام شود. پیش از این اگر ترد گیر می‌کرد،
         # دیالوگ اصلاً بسته نمی‌شد.
-        for attr in ("_key_page_worker", "_upd_worker"):
-            worker = getattr(self, attr, None)
+        for attr in ("_key_page_worker", "_upd_worker", "_test_worker"):
+            # __dict__ مستقیم: getattr روی دیالوگ نیمه‌ساخته RuntimeError می‌دهد
+            worker = self.__dict__.get(attr)
             if worker is not None and worker.isRunning():
                 if hasattr(worker, "request_stop"):
                     try:
@@ -4242,6 +4365,36 @@ class ModernTranslatorApp(QMainWindow):
         except Exception:
             pass
 
+    def _enforce_cursor_contract(self):
+        """3.6.14: قرارداد نشانگر مالک در کل پنجرهٔ اصلی تحمیل می‌شود:
+        I-beam فقط داخل باکس ترجمه، فلش عادی هر جای دیگر؛ ورودی‌های
+        متنی (QLineEdit و ویرایشگر اسپین‌ها) I-beam خودشان را نگه
+        می‌دارند. پیش از این اسکرول‌بار/کانتینر پنل ترجمه I-beam به
+        ارث می‌برد و نشانگر انتظارِ رهاشده می‌توانست روی همهٔ پنجره
+        بماند. بعد از باز شدن فایل و بسته شدن تنظیمات صدا زده می‌شود."""
+        try:
+            while QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+        except Exception:
+            pass
+        try:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            output_vp = self.txt_output.viewport()
+            for widget in self.findChildren(QWidget):
+                if widget is output_vp or widget is self.txt_output:
+                    continue
+                if isinstance(widget, QLineEdit):
+                    continue  # ورودی متنی: I-beam خودش
+                if widget.cursor().shape() in (
+                        Qt.CursorShape.IBeamCursor,
+                        Qt.CursorShape.WaitCursor,
+                        Qt.CursorShape.BusyCursor):
+                    widget.setCursor(Qt.CursorShape.ArrowCursor)
+            self.txt_source._enforce()
+            self.txt_output._enforce()
+        except RuntimeError:
+            pass
+
     def closeEvent(self, event):
         # 3.6.8: بستن همیشه و سریع است؛ سقف کل حدود سه ثانیه.
         # پیش از این انتظارها پشت سر هم جمع می‌شدند (تردها ۴٫۵ +
@@ -4284,7 +4437,39 @@ class ModernTranslatorApp(QMainWindow):
         dlg = getattr(self, "_settings_dlg", None)
         if dlg is not None:
             try:
+                dlg._detach_running_workers()
+            except Exception:
+                pass
+            try:
                 dlg.hide()
+            except Exception:
+                pass
+        # 3.6.14: هیچ QThread در حال اجرایی با نابودی پنجره رها
+        # نمی‌شود؛ کارگرهای مانیتور/روتر/ترجمه که هنوز تمام نشده‌اند
+        # به فهرست جدا شده‌ها می‌روند و با finished پاک می‌شوند.
+        # پیش از این فقط سه کارگر ترجمه + مانیتور حداکثر ۰٫۶ ثانیه
+        # صبر می‌کردند و بقیه بی‌صاحب می‌ماندند.
+        try:
+            self._tunnel_timer.stop()
+        except Exception:
+            pass
+        _all_workers = list(pending)
+        for _attr in ("_local_router_worker", "_startup_router_worker"):
+            _w = getattr(self, _attr, None)
+            if _w is not None:
+                _all_workers.append(_w)
+        for _w in _all_workers:
+            try:
+                if _w is not None and _w.isRunning():
+                    if hasattr(_w, "request_stop"):
+                        _w.request_stop()
+                    _w.setParent(None)
+                    if _w not in _DETACHED_WORKERS:
+                        _DETACHED_WORKERS.append(_w)
+                    _w.finished.connect(_w.deleteLater)
+                    _w.finished.connect(
+                        lambda w=_w: _DETACHED_WORKERS.remove(w)
+                        if w in _DETACHED_WORKERS else None)
             except Exception:
                 pass
         event.accept()
@@ -4460,6 +4645,12 @@ class ModernTranslatorApp(QMainWindow):
             self._local_router_worker = None
 
     def _on_tunnel_refresh_tick(self):
+        try:
+            self._on_tunnel_refresh_tick_inner()
+        except RuntimeError:
+            pass  # پنجره در حال بسته شدن است (3.6.14)
+
+    def _on_tunnel_refresh_tick_inner(self):
         # 3.4.18 (مورد ۲، پروب زنده): اگر مانیتور گیر کرده باشد
         # (تیک می‌آید ولی هیچ انتشارِ تازه‌ای نمی‌رسد)، pill روی
         # «اتصال امن»ِ کهنه می‌ماند و کاربر فکر می‌کند تونل بالاست.
@@ -4504,12 +4695,17 @@ class ModernTranslatorApp(QMainWindow):
         /ensure() کنترل می‌شود، پس تردِ تازهٔ بی‌کار همان‌جا
         برمی‌گردد و تمام می‌شود.
         """
-        self._tunnel_refresh_workers = [
-            w for w in getattr(self, "_tunnel_refresh_workers", [])
-            if w.isRunning()]
+        # 3.6.14: مرجع کارگر تمام‌شده فقط در finished رها می‌شود،
+        # نه با هرس isRunning در تیک بعدی؛ isRunning می‌تواند پیش از
+        # خروج کامل ترد False شود و رها کردن مرجع در آن لحظه همان
+        # الگوی کرش QThread است.
         worker = _TunnelRefreshWorker(self.cfg, force=force,
                                       reevaluate=reevaluate)
         self._tunnel_refresh_workers.append(worker)
+        worker.finished.connect(
+            lambda w=worker: self._tunnel_refresh_workers.remove(w)
+            if w in self._tunnel_refresh_workers else None)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
         return worker
 
@@ -5058,6 +5254,7 @@ class ModernTranslatorApp(QMainWindow):
             dlg.exec()
         finally:
             self._settings_open = False
+            self._enforce_cursor_contract()
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
@@ -5228,6 +5425,7 @@ class ModernTranslatorApp(QMainWindow):
 
         # (الف) تحلیل محلی ساختار + (ب) پاس عمیق AI — در صورت فعال بودن در تنظیمات
         self.auto_analyze_structure()
+        self._enforce_cursor_contract()
 
     # ----------------------------- ساختار کتاب (الف/ب) -----------------------------
     def _enrich_structure(self, structure):
