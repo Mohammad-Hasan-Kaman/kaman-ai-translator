@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.12"
+APP_VERSION = "3.6.13"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -2166,7 +2166,11 @@ def _footnote_line(line):
         return m.group(1).translate(_FA_TO_LATIN_DIGITS), m.group(2).strip()
     s2 = re.sub(r"^>\s?", "", s)
     m = re.match(r"^\*?(.+?)\*?\s*([0-9۰-۹]{1,3})[.)]?\s*$", s2)
-    if m and (s.startswith(">") or s2.startswith("*")) \
+    # 3.6.13: شکل «شماره در انتها» فقط وقتی پانوشت است که متن ایتالیک
+    # پیچیده شده باشد («*متن.*۲»). نقل‌قول بلوکی ساده‌ای که با نشان
+    # ارجاعش تمام می‌شود («> ادامهٔ نقل‌قول.۷۸») پانوشت نیست؛ قبلاً
+    # کل ادامهٔ نقل‌قول به انتهای صفحه منتقل و «۷۸.» سرش می‌نشست.
+    if m and s2.startswith("*") \
             and re.search(r"[؀-ۿA-Za-z]", m.group(1)):
         num = m.group(2).translate(_FA_TO_LATIN_DIGITS)
         return num, m.group(1).strip(" *")
@@ -4776,7 +4780,11 @@ def _span_markup(spans, body_size, line_baseline):
         parts.append(lead + core + trail)
     out = "".join(parts)
     out = re.sub(r"\*(\s+)\*", r"\1", out)          # * * خالی
-    out = re.sub(r"(\*+)\s+(\*+)", r"\1\2", out)    # چسباندن تأکید پیاپی
+    # 3.6.13: تأکید پیاپی هم‌سطح واقعاً یکی می‌شود: «*a* *b*» -> «*a b*»
+    # (قبلاً «*a**b*» می‌شد و مدل هر تکه را جدا می‌دید).
+    out = re.sub(r"(\*+)\s+(\*+)",
+                 lambda m: " " if len(m.group(1)) == len(m.group(2))
+                 else m.group(1) + " " + m.group(2), out)
     out = re.sub(r"[ \t]{2,}", " ", out)
     return out.strip()
 
@@ -4816,6 +4824,34 @@ def _detect_two_columns(lines, page_width):
     return None
 
 
+def _dominant_span_size(spans):
+    """اندازهٔ غالب خط بر اساس طول متن اسپن‌ها، نه بزرگ‌ترین اسپن.
+
+    3.6.13: خط اول پاراگراف نقل‌قول یک اسپن NBSP با فونت بدنه داشت و
+    بقیه‌اش ریزفونت نقل‌قول بود؛ max اندازه خط را «بدنه» می‌کرد و
+    ادامهٔ همان نقل‌قول بلوک جدا می‌شد و جمله وسطش می‌برید.
+    """
+    weight = Counter()
+    for sp in spans:
+        text = (sp.get("text", "") or "").strip()
+        if text:
+            weight[float(sp.get("size", 0) or 0)] += len(text)
+    if not weight:
+        return max((float(sp.get("size", 0) or 0) for sp in spans),
+                   default=0.0)
+    return weight.most_common(1)[0][0]
+
+
+def _text_x0(spans, fallback):
+    """x آغاز نخستین اسپن معنادار؛ اسپن فاصله/NBSP تورفتگی پاراگراف
+    را پنهان نمی‌کند (3.6.13)."""
+    for sp in spans:
+        if (sp.get("text", "") or "").strip():
+            bbox = sp.get("bbox") or (fallback, 0, fallback, 0)
+            return float(bbox[0])
+    return float(fallback)
+
+
 def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
     """متن ساخت‌یافته از خروجی get_text('dict'): پاراگراف، عنوان یکپارچه،
     نقل‌قول بلوکی، فهرست، شرح تصویر، پانوشت، ایتالیک/بولد، نشان [^n]،
@@ -4842,7 +4878,8 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
             bbox = line.get("bbox") or spans[0].get("bbox") or (0, 0, 0, 0)
             raw_lines.append({
                 "spans": spans, "plain": plain, "bbox": tuple(bbox),
-                "size": max(float(sp.get("size", 0) or 0) for sp in spans),
+                "size": _dominant_span_size(spans),
+                "text_x0": _text_x0(spans, bbox[0]),
                 "baseline": max((sp.get("origin") or (0, bbox[3]))[1]
                                 for sp in spans),
                 "bold": any((int(sp.get("flags", 0) or 0) & 16)
@@ -4852,6 +4889,56 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
     if not raw_lines:
         return ""
     body_size = size_weight.most_common(1)[0][0] or 11.0
+    # 3.6.13: یک خط بصری گاه چند «خط» تک‌کلمه‌ای هم‌ارتفاع برمی‌گردد
+    # (واژه‌های پیونددار EPUB؛ روی کتاب نمونه ۲۸ صفحه و ۲۱۹ تکه، و
+    # فاصلهٔ افقی در خط‌های کشیده‌شده تا ۸۸ هم می‌رسید). هر تکه
+    # به‌خاطر x بزرگش «نقل‌قول تورفته» حساب می‌شد و اسم‌ها تکه‌تکه
+    # و هر کدام در خط جدا می‌آمدند. تکه‌های هم‌خط و هم‌اندازه، پیش
+    # از طبقه‌بندی به یک خط برمی‌گردند؛ از مرز ستون دوستونه هرگز
+    # رد نمی‌شویم و فاصلهٔ بیش از ربع پهنای صفحه هم چسبانده نمی‌شود.
+    _mid_pre = _detect_two_columns(raw_lines, width) if width else None
+
+    def _column_of(ln):
+        if not _mid_pre:
+            return 0
+        return 0 if ln["bbox"][2] <= _mid_pre + width * 0.04 else 1
+
+    merged_lines = []
+    for ln in sorted(raw_lines,
+                     key=lambda l: (round(l["bbox"][1], 1), l["bbox"][0])):
+        prev = merged_lines[-1] if merged_lines else None
+        gap = (ln["bbox"][0] - prev["bbox"][2]) if prev else None
+        if (prev is not None
+                and abs(ln["bbox"][1] - prev["bbox"][1])
+                <= max(2.0, body_size * 0.25)
+                and abs(ln["baseline"] - prev["baseline"])
+                <= max(2.5, body_size * 0.35)
+                and -2.0 <= gap <= max(18.0, width * 0.25)
+                and _column_of(ln) == _column_of(prev)
+                and max(ln["size"], prev["size"])
+                <= 1.2 * max(1.0, min(ln["size"], prev["size"]))):
+            spans = list(prev["spans"])
+            nxt_spans = [dict(sp) for sp in ln["spans"]]
+            if (spans and nxt_spans
+                    and not spans[-1].get("text", "").endswith((" ", "-"))
+                    and not nxt_spans[0].get("text", "").startswith(" ")):
+                nxt_spans[0]["text"] = " " + nxt_spans[0].get("text", "")
+            spans.extend(nxt_spans)
+            bbox = (min(prev["bbox"][0], ln["bbox"][0]),
+                    min(prev["bbox"][1], ln["bbox"][1]),
+                    max(prev["bbox"][2], ln["bbox"][2]),
+                    max(prev["bbox"][3], ln["bbox"][3]))
+            prev["spans"] = spans
+            prev["plain"] = "".join(
+                sp.get("text", "") for sp in spans).strip()
+            prev["bbox"] = bbox
+            prev["size"] = _dominant_span_size(spans)
+            prev["text_x0"] = _text_x0(spans, bbox[0])
+            prev["baseline"] = max(prev["baseline"], ln["baseline"])
+            prev["bold"] = prev["bold"] or ln["bold"]
+        else:
+            merged_lines.append(dict(ln))
+    raw_lines = merged_lines
     # حاشیهٔ چپ بدنه: صدک پایین x0 خطوط هم‌اندازهٔ بدنه
     body_x = sorted(ln["bbox"][0] for ln in raw_lines
                     if abs(ln["size"] - body_size) <= body_size * 0.15)
@@ -4923,7 +5010,7 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
         plain, size, x0 = ln["plain"], ln["size"], ln["bbox"][0]
         margin = right_left if (mid and x0 >= mid - width * 0.04
                                 and (ln["bbox"][2] - x0) <= width * 0.62) else left
-        indent = x0 - margin
+        indent = ln.get("text_x0", x0) - margin
         # عنوان بخشِ «نام (سال-سال)» — الگوی همین کتاب و کتاب‌های مشابه
         if re.fullmatch(r"[A-Z][\w.'’\- ]{2,50}\s*\(\d{4}\s*[-–]\s*\d{4}\)"
                         r"\s*(\[\^\d{1,3}\]|\d{1,3})?", plain):
@@ -4963,13 +5050,13 @@ def structured_text_from_dict(page_dict, page_rect=None, boiler=None):
         if kind == "heading":
             text = re.sub(r"^\*+|\*+$", "", text).strip()
         gap = (ln["bbox"][1] - prev[1]["bbox"][3]) if prev else 0
-        indent = ln["bbox"][0] - left
+        indent = ln.get("text_x0", ln["bbox"][0]) - left
         new_para = True
         if prev and kind == prev[0] and kind in ("body", "quote", "footnote"):
             # ادامهٔ پاراگراف: بدون تورفتگی آغازین و فاصلهٔ عمودی عادی.
             # تورفتگی نسبت به خط قبلی سنجیده می‌شود تا خط‌های نقل‌قول
             # (همه تورفته) هر کدام پاراگراف جدا نشوند.
-            prev_indent = prev[1]["bbox"][0] - left
+            prev_indent = prev[1].get("text_x0", prev[1]["bbox"][0]) - left
             first_line_indent = (indent - prev_indent
                                  >= max(8.0, body_size * 0.75))
             if not first_line_indent and gap <= body_size * 1.15:
