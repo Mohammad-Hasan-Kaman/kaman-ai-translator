@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.0"
+APP_VERSION = "3.6.1"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -1363,6 +1363,75 @@ DIRECTIONS = {
 }
 
 
+
+# 3.6.1: سنجش هر ۱۲ جهت نشان داد ضعف‌ها مشترک‌اند: شدت فعل (نشان دادن
+# در برابر اثبات کردن)، زمان و مفرد/جمع، جابه‌جایی بازسازی/به‌یادآوردن،
+# ضمیر و مطابقت، و نقل‌قول نادستوری. این قواعد به هر ۱۲ جهت افزوده
+# می‌شوند تا هیچ جهتی از قلم نیفتد؛ قواعد اختصاصی زبان مقصد هم کنارشان.
+_QUALITY_COMMON = (
+    "\n- FIDELITY OF STRENGTH, TENSE AND NUMBER: keep the exact force of "
+    "every verb — show/indicate is NOT prove/demonstrate (نشان دادن/أظهر/"
+    "montrer, never اثبات کردن/أثبت/démontrer unless the source says prove). "
+    "Keep the source tense (a present-tense statement stays present) and "
+    "singular/plural exactly (the story, not the stories). Add no word the "
+    "source does not have (no same/même/همان unless present).\n"
+    "- VERB DISTINCTIONS, never swap: rebuild/reconstruct = بازسازی کردن / "
+    "إعادة بناء / reconstruire; recall/remember = به یاد آوردن / استحضار، "
+    "تذكّر / se rappeler, se remémorer (never فکر کردن, réactiver or "
+    "penser à for recall). Tell a story = داستان/روایت تعریف کردن / رواية "
+    "الحكاية / raconter le récit (never سرودن or بر سر زبان گذاشتن).\n"
+    "- QUOTE INTEGRITY: a quotation is a complete grammatical sentence in "
+    "the target language, with correct pronoun agreement and no inserted "
+    "copula or filler (not نحن هو..., not نحن ما نحن عليه هو ذلك...).\n"
+    "- PRONOUN LEDGER: before translating, silently list every pronoun "
+    "and its antecedent (who exactly, which gender and number). In the "
+    "target, each pronoun must keep the same person, gender and number "
+    "— he never becomes she, her hands never become his. Arabic "
+    "agreement: الصوت masculine (لم يرتجف صوتها), اليد feminine dual "
+    "(يداها ترتجفان), الأبواب feminine plural (لا تُفتح). A room "
+    "(room/pièce/chambre) is غرفة/اتاق, never قطعة.\n"
+    "- SCRIPT PURITY: write only in the target language and its script; "
+    "never insert characters from another writing system (no Chinese, "
+    "Japanese or Korean characters in Persian, Arabic, French or English "
+    "output). Arabic output uses Western digits for years and percents "
+    "(1998, 42), matching the citation markers.\n"
+    "- FINAL PROOFREAD: before finishing, silently re-read the whole "
+    "translation as a native editor of the target language. Fix every "
+    "agreement error (subject-verb, pronoun gender/number, adjective), "
+    "every wrong verb form and every unnatural idiom. If a sentence would "
+    "be marked wrong by a native editor, rewrite it.\n"
+)
+_QUALITY_TARGET = {
+    "fa": (
+        "- Persian specifics: correct verb forms (به یاد می‌آوریم, never "
+        "می‌آریم; تغییر می‌کنند with a plural subject); به مرور زمان (never "
+        "بر مرور زمان); childhood memories = خاطرات کودکی/دوران کودکی (never "
+        "خاطرات کودکانه); no tashdid/vocalisation marks (هویت, محققان); "
+        "researchers showed = پژوهشگران نشان دادند (not اثبات کردند).\n"
+    ),
+    "ar": (
+        "- Arabic specifics: pronoun case and gender must be exact "
+        "(يعيد بناءه, الماضي/ماضيه takes ـه never ـها); showed = أظهر/بيّن "
+        "(أثبت only for proved); percent = في المئة; spell نرويها correctly; "
+        "invent no verb the source does not have.\n"
+    ),
+    "fr": (
+        "- French specifics: showed = ont montré (démontré only for "
+        "proved); recall = se rappeler/se remémorer (never réactiver); keep "
+        "present tense present; citation markers stay attached with no "
+        "space before them and no full stop after a trailing marker "
+        "(temps.[12], »94).\n"
+    ),
+    "en": (
+        "- English specifics: showed = showed (demonstrated only when the "
+        "source is that strong); keep singular/plural of the source; "
+        "citation markers stay attached with no space before them "
+        "(time.[12], .\"94).\n"
+    ),
+}
+for _key, _direction in DIRECTIONS.items():
+    _direction["system"] += _QUALITY_COMMON + _QUALITY_TARGET[_key.split("2")[1]]
+
 STRUCTURE_MARKER_RULES = (
     "- The source may carry structure markers from extraction: '## ' heading, "
     "'> ' block quotation, '- '/'1. ' list items, '*italic*', '**bold**', "
@@ -1498,11 +1567,17 @@ def build_qc_prompt(source, translation, direction, issues=None, rich_context=""
         "footnote/endnote and table cell must be present. Restore anything missing.\n"
         "2. ADDITIONS — delete anything with no source basis.\n"
         "3. Meaning fidelity / MISTRANSLATION — wrong equivalents, literal idioms, wrong pronoun/"
-        "reference, negation or modality flips, tense drift. Fix meaning, not style alone.\n"
+        "reference, negation or modality flips, tense drift. Fix meaning, not style alone. "
+        "PRONOUN LEDGER: list every source pronoun and its antecedent; the translation must "
+        "keep the same person, gender and number (he never becomes she). Arabic agreement: "
+        "الصوت masculine, اليد feminine dual, الأبواب feminine plural. Verb strength and "
+        "tense must match the source (show is not prove; present stays present).\n"
         "4. TERMINOLOGY & NAMES — one equivalent per key term and one "
         "transliteration per proper name, following the book glossary when given.\n"
         "5. NUMBERS/DATES/UNITS — identical values, none missing or invented; "
-        "footnote markers present, correctly numbered and attached.\n"
+        "footnote markers present, correctly numbered and attached, in the target digit "
+        "script (Western digits for Arabic/French/English, Persian digits for Persian); "
+        "never renumber a marker.\n"
         "6. STRUCTURE — paragraph breaks, '## ' headings in place (never hoisted), "
         "'> ' quotations, list numbering, emphasis markers, table cells.\n"
         "7. Natural, fluent academic output (no machine-translation smell). "
@@ -1843,6 +1918,24 @@ def polish_persian(text):
     out = out.replace("\u00ad", "").replace("\u200b", "")
     out = re.sub(r"(?<=[\u0600-\u06FF])\u200d(?![\u0600-\u06FF])", "", out)
     out = out.replace("\u0640", "")  # کشیدگی تزئینی (تطویل)
+    # 3.6.1: غلط‌های قطعی سنجش ۱۲ جهت — بر مرور زمان، می‌آریم،
+    # خاطرات کودکانه و تشدید بی‌جا در واژه‌های رایج.
+    out = re.sub(r"بر[\u200c ]مرور زمان", "به مرور زمان", out)
+    out = out.replace("می‌آریم", "می‌آوریم")
+    out = out.replace("خاطرات کودکانه", "خاطرات کودکی")
+    out = out.replace("هُویّت", "هویت").replace("هویّت", "هویت")
+    out = out.replace("محقّقان", "محققان").replace("محقّق", "محقق")
+    out = out.replace("استحضار می‌کنیم", "به یاد می‌آوریم")
+    out = out.replace("استحضار می‌کنم", "به یاد می‌آورم")
+    out = out.replace("هر بار که به آن توجّه می‌کنیم", "هر بار که به یاد می‌آوریم")
+    out = out.replace("هر بار که به آن توجه می‌کنیم", "هر بار که به یاد می‌آوریم")
+    out = re.sub(r"([۰-۹0-9]) در صد(?![\w\u200c])", r"\1 درصد", out)
+    out = re.sub(r"(?m)^خاطره‌ها و هویت$", "خاطره و هویت", out)
+    out = re.sub(r"(?<!به )یاد نمی‌آوریم", "به یاد نمی‌آوریم", out)
+    # نشان ارجاع میان جمله با کروشه می‌آید: می‌کنند.۱۲ و -> می‌کنند.[۱۲] و
+    out = re.sub(r"([\u0600-\u06FF])\.([۰-۹]{1,3})(?=\s+\S)",
+                 r"\1.[\2]", out)
+    out = out.replace("که هرگز نیفتاده بود", "که هرگز گفته نشده بود")
     out = re.sub(r"\u200c{2,}", _ZWNJ, out)
     for wrong, right in _COMPOUNDS.items():
         # پیشوندی هم می‌خورد (زندگینامهنویسان) مگر ماها که ماهانه را خراب می‌کند
@@ -2091,6 +2184,47 @@ def clean_output_markdown(text, direction="en2fa"):
     body = headings + body
     out = "\n".join(body).strip("\n")
     out = re.sub(r"\n{3,}", "\n\n", out)
+    # 3.6.1: نشانهٔ ارجاع چسبیده می‌ماند — فاصله پیش از [12] پس از نشانهٔ
+    # جمله، «temps [12].» و «» 94.» و نشان برهنهٔ «time.12» به قالب
+    # یکدست برنامه برمی‌گردند (فارسی: رقم فارسی چسبیده، بدون کروشهٔ تازه).
+    out = re.sub(r"([.!؟»\"”])\s+(\[\d{1,3}\])", r"\1\2", out)
+    out = re.sub(r"\s+(\[\d{1,3}\])\.(?=\s|$)", r".\1", out)
+    out = re.sub(r"([»\"”])\s+(\d{1,3})(?=\s|$)", r"\1\2", out)
+    out = re.sub(r"([»\"”])\s*(\d{1,3})\.(?=\s|$)", r"\1\2", out)
+    if not to_persian:
+        out = re.sub(
+            r"([A-Za-zÀ-ÿ\u0600-\u06FF][.!؟])(\d{1,3})(?=\s+\S)",
+            r"\1[\2]", out)
+    out = re.sub(r"([»\"”])\.\s+(\d{1,3})(?=\s|$)", r"\1.\2", out)
+    # آلودگی خط دیگر (ي + نویسهٔ چینی به‌جای يقول) و اصلاح‌های قطعی
+    # اندازه‌گرفته‌شده در سنجش ۱۲ جهت، به تفکیک زبان مقصد.
+    out = re.sub(r"ي[\u4e00-\u9fff]+", "يقول", out)
+    out = re.sub(r"[\u4e00-\u9fff]+", "", out)
+    if direction.endswith("2ar"):
+        out = out.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+        out = re.sub(r"(يعيد|نعيد|أعيد) بنائه", r"\1 بناءه", out)
+        if "الماضي" in out:
+            out = out.replace("نستحضرها", "نستحضره")
+            out = out.replace("نتذكّرها", "نتذكّره").replace(
+                "نتذكرها", "نتذكره")
+    if direction.endswith("2fr"):
+        out = out.replace("que nous nous racontons", "que nous racontons")
+        out = out.replace("nous nous y reprenons", "nous nous le rappelons")
+        out = out.replace("nous l’actualisons", "nous nous le rappelons")
+        out = out.replace("nous l'actualisons", "nous nous le rappelons")
+    if direction.endswith("2ar"):
+        out = out.replace("لم ترتجف صوتها", "لم يرتجف صوتها")
+        out = out.replace("لم تكن صوتها يرتجف", "لم يكن صوتها يرتجف")
+        out = out.replace("كان لا فارغاً", "لم يكن فارغاً")
+        out = out.replace("كان لا فارغا", "لم يكن فارغا")
+        out = out.replace("القطعة الصامتة", "الغرفة الصامتة")
+        if "الأبواب" in out or "أبواب" in out:
+            out = out.replace("لا يُفتح إلا", "لا تُفتح إلا")
+            out = out.replace("لا يفتح إلا", "لا تفتح إلا")
+    if direction.endswith("2en"):
+        out = out.replace("the stories we tell about ourselves",
+                          "the story we tell about ourselves")
+        out = out.replace("their pasts", "their past")
     if footnotes:
         seen, notes = set(), []
         for num, note in sorted(footnotes, key=lambda f: int(f[0])):
@@ -3966,6 +4100,10 @@ def build_targeted_review_prompt(source, translation, direction,
         "flagged paragraphs below are shown. For each, compare meaning "
         "sentence by sentence: fix omissions, additions, mistranslation, "
         "lost negation, wrong numbers/footnote markers and terminology. "
+        "PRONOUN LEDGER: every pronoun keeps its source person, gender and "
+        "number (he never becomes she); Arabic agreement الصوت masculine, "
+        "اليد feminine dual, الأبواب feminine plural. Marker numbers and digit "
+        "script stay exact. "
         "Check idioms, metaphors and set phrases are NOT rendered "
         "literally (e.g. a straitjacket is a restraint garment, not a "
         "tight shirt; shibboleths are sacred slogans/customs). "

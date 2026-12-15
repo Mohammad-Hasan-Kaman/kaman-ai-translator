@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.1 (2026-12-15)
+
+- All 12 translation directions measured on the same sample and hardened to the same quality bar: shared prompt rules for verb strength (show is not prove), tense, singular/plural, rebuild-vs-recall distinctions, quote integrity and a final native-editor proofread, plus target-language specifics for Persian, Arabic, French and English.
+- Deterministic output cleanup: citation markers stay attached in one consistent form, and measured Persian errors (بر مرور زمان, می‌آریم, خاطرات کودکانه, stray tashdid) are fixed in post-processing.
+
 ## 3.6.0 (2026-12-15)
 
 - French added as a translation language: French to/from Persian, English and Arabic (12 directions in total), selectable in the source/target language menus.
