@@ -1,5 +1,8 @@
+# Runtime dependencies of Kaman AI Translator 3.6.18.
+# The Windows installer already bundles all of these; this file is
+# for running from source:  pip install -r requirements.txt
 PyQt6>=6.6.0
-PyMuPDF>=1.23.0
+PyMuPDF>=1.24.0
 Pillow>=10.0.0
-google-genai>=0.1.0
+google-genai>=1.0.0
 pydantic>=2.0.0

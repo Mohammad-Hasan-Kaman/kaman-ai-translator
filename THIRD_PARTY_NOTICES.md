@@ -35,6 +35,62 @@ code is licensed under the GNU General Public License v3.0 (see `LICENSE`).
 
 ---
 
+## Python libraries bundled in the installer
+
+The Windows installer bundles the following libraries, unmodified.
+Each keeps its own license; the complete license text of each project
+is available at its linked repository, and the corresponding source
+of this app is published in this repository under GPL-3.0.
+
+### PyQt6 and Qt 6 — Riverbank Computing / The Qt Company
+- **License:** GNU General Public License v3.0 (PyQt6; Qt 6 is also
+  available under LGPL-3.0, and this app is distributed under
+  GPL-3.0, which covers both)
+- **Repositories:** https://github.com/PyQt6/PyQt6 and https://code.qt.io/cgit/qt/qtbase.git
+- **Used for:** the desktop user interface.
+- **Modifications:** none.
+
+### PyMuPDF and MuPDF — Artifex Software
+- **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
+- **Repositories:** https://github.com/pymupdf/PyMuPDF and https://github.com/ArtifexSoftware/mupdf
+- **Used for:** reading and rendering PDF/EPUB book pages.
+- **Modifications:** none.
+
+### Pillow — Pillow contributors
+- **License:** MIT-CMU (HPND-style permissive license)
+- **Repository:** https://github.com/python-pillow/Pillow
+- **Used for:** image handling for scanned pages.
+- **Modifications:** none.
+
+### Google Gen AI SDK (google-genai) — Google
+- **License:** Apache License 2.0
+- **Repository:** https://github.com/googleapis/python-genai
+- **Used for:** the optional Google Gemini translation engine, with
+  the user's own API key.
+- **Modifications:** none.
+
+### Pydantic — Pydantic contributors
+- **License:** MIT License
+- **Repository:** https://github.com/pydantic/pydantic
+- **Used for:** data validation inside the Google Gen AI SDK.
+- **Modifications:** none.
+
+### Python — Python Software Foundation
+- **License:** Python Software Foundation License (PSF-2.0)
+- **Repository:** https://github.com/python/cpython
+- **Used for:** the runtime bundled into the Windows executable.
+- **Modifications:** none.
+
+### PyInstaller bootloader — PyInstaller contributors
+- **License:** GNU General Public License v2.0 or later, with the
+  PyInstaller bootloader exception that explicitly permits
+  distributing the bootloader with any program
+- **Repository:** https://github.com/pyinstaller/pyinstaller
+- **Used for:** packaging the app as a Windows executable.
+- **Modifications:** none.
+
+---
+
 ## Aether — full license text
 
                     GNU AFFERO GENERAL PUBLIC LICENSE
