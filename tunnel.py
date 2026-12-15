@@ -49,6 +49,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -60,6 +61,19 @@ import urllib.request
 import psiphon_servers
 
 AETHER_VERSION = "2.5.0"
+
+
+def secure_ssl_context():
+    """زمینهٔ TLS امن برای همهٔ اتصال‌های شبکهٔ برنامه (3.6.4).
+
+    حداقل TLS 1.2 تحمیل می‌شود و بررسی گواهی/نام میزبان روشن
+    می‌ماند؛ هیچ مسیر شبکه‌ای نسخهٔ ناامن TLS (1.0/1.1) نمی‌خواهد.
+    هشدار Program Compatibility Assistant ویندوز در 2026-12-15
+    همین را گزارش کرده بود.
+    """
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
 APP_DATA_FOLDER = "Kaman AI Translator"
 
 # بازهٔ پورت مترجم: ۱۸۳۲–۱۸۴۴. کمند بازهٔ ۱۸۱۹–۱۸۳۱ را اسکن و adopt
@@ -435,6 +449,8 @@ def _http_get_raw(url, timeout_s, proxy=None, no_proxy=False):
         # یک ProxyHandler خالی یعنی «بدون پروکسی»؛ برخلاف opener
         # پیش‌فرض که پروکسی را از محیط/رجیستری می‌خواند.
         handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(urllib.request.HTTPSHandler(
+        context=secure_ssl_context()))
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(url, method="GET")
     try:
@@ -594,6 +610,14 @@ class TunnelManager:
         self._status_hold_depth = 0
         self._status_hold_lock = threading.Lock()
         self._held_status = None
+        # 3.6.4: شمارهٔ ترتیب هر وضعیت. انتشار بیرون از قفل نگه‌داری
+        # انجام می‌شد و وضعیت میانیِ پیش از تست می‌توانست بعد از
+        # شروع تست (صف سیگنال Qt) یا بعد از وضعیت نهایی به برچسب
+        # برسد و نوسان بسازد. حالا هر وضعیت شماره دارد و تحویل
+        # فقط به ترتیب شماره انجام می‌شود؛ کهنه دور ریخته می‌شود.
+        self._status_seq = 0
+        self._status_delivered_seq = 0
+        self._status_delivery_lock = threading.Lock()
 
     def _set_route(self, provider, base_url, mode):
         """ثبت تصمیمِ مسیر برای ارائه‌دهنده/آدرس/حالتِ داده‌شده."""
@@ -704,6 +728,40 @@ class TunnelManager:
             except Exception:
                 pass
 
+    def status_hold_active(self):
+        """True وقتی انتشار وضعیت نگه داشته شده است (تست اتصال)."""
+        with self._status_hold_lock:
+            return self._status_hold_depth > 0
+
+    def acquire_status_hold(self):
+        """نگه‌داری انتشار وضعیت را همین حالا بگیر (3.6.4).
+
+        برمی‌گرداند تابعی برای آزاد کردن؛ آزاد کردن دوباره بی‌اثر
+        است. تست اتصال نگه‌داری را در لحظهٔ زدن دکمه (ساخت کارگر
+        روی ترد رابط) می‌گیرد، نه وقتی ترد دیمن تست شروع شد؛ وگرنه
+        تیک مانیتور یا تصمیم مسیر در فاصلهٔ شروع ترد به برچسب
+        می‌رسید. هنگام آزاد شدن بیرونی‌ترین نگه‌داری فقط وضعیت
+        واقعی نهایی یک بار منتشر می‌شود.
+        """
+        with self._status_hold_lock:
+            self._status_hold_depth += 1
+        released = []
+
+        def release():
+            if released:
+                return
+            released.append(True)
+            status = None
+            with self._status_hold_lock:
+                self._status_hold_depth -= 1
+                if self._status_hold_depth == 0:
+                    status = self._held_status
+                    self._held_status = None
+            if status is not None:
+                self._deliver_status(status)
+
+        return release
+
     @contextlib.contextmanager
     def hold_status(self):
         """انتشار وضعیت به رابط را تا پایان بلوک نگه دار (3.6.3).
@@ -713,18 +771,23 @@ class TunnelManager:
         شدن بیرونی‌ترین نگه‌داری یک بار منتشر می‌شود. last_status
         در تمام مدت به‌روز می‌ماند تا نگهبان مرگ تونل کور نشود.
         """
-        with self._status_hold_lock:
-            self._status_hold_depth += 1
+        release = self.acquire_status_hold()
         try:
             yield
         finally:
-            status = None
-            with self._status_hold_lock:
-                self._status_hold_depth -= 1
-                if self._status_hold_depth == 0:
-                    status = self._held_status
-                    self._held_status = None
-            if status is not None and self.on_status:
+            release()
+
+    def _deliver_status(self, status):
+        """وضعیت را فقط اگر از آخرین وضعیت تحویل‌شده تازه‌تر است
+        به رابط بده (3.6.4). تحویل زیر قفل جدا انجام می‌شود تا دو
+        ترد وضعیت‌ها را برعکس ترتیب به برچسب نرسانند."""
+        seq = status.get("_seq") or 0
+        with self._status_delivery_lock:
+            if seq and seq <= self._status_delivered_seq:
+                return
+            if seq:
+                self._status_delivered_seq = seq
+            if self.on_status:
                 try:
                     self.on_status(status)
                 except Exception:
@@ -756,16 +819,15 @@ class TunnelManager:
         }
         if extra:
             status.update(extra)
-        self.last_status = dict(status)
         with self._status_hold_lock:
+            self._status_seq += 1
+            status["_seq"] = self._status_seq
             held = self._status_hold_depth > 0
             if held:
                 self._held_status = dict(status)
-        if not held and self.on_status:
-            try:
-                self.on_status(status)
-            except Exception:
-                pass
+        self.last_status = dict(status)
+        if not held:
+            self._deliver_status(status)
         return status
 
     def http_proxy_url(self):
@@ -2288,6 +2350,14 @@ class TunnelManager:
         دیگری بود."""
         if tunnel_cfg is not None:
             self._settings = normalize_tunnel(tunnel_cfg)
+        # 3.6.4: حین تست اتصال (نگه‌داری وضعیت) مانیتور تونل را
+        # بازسازی نمی‌کند؛ بازسازی وسط تست وضعیت‌های میانی
+        # می‌ساخت و برچسب نوسان می‌کرد. تیک بعدی بعد از تست
+        # مسیر را دوباره می‌سنجد.
+        if self.status_hold_active():
+            self._log("refresh: connection test in progress, "
+                      "skipping tick")
+            return self.last_status
         # 3.4.19: تشخیص IP بیرون قفل — سه درخواست شبکه (هرکدام تا ۵
         # ثانیه) نباید قفل مدیر را نگه دارد و note_direct/ensure را
         # پشت خودش نگه دارد.
@@ -2389,6 +2459,20 @@ class TunnelManager:
                 self.http_proxy_url(), 12,
                 ["https://www.google.com/generate_204"]))
         if not alive:
+            # 3.6.4: بازسازی زیر نگه‌داری وضعیت می‌رود تا برچسب
+            # وسط بازسازی خطا/در حال بررسی/اتصال امن نوسان نکند؛
+            # فقط نتیجهٔ نهایی یک بار می‌رسد.
+            with self.hold_status():
+                return self._rebuild_dead_proxy_locked(mode, route_provider,
+                                                       route_base_url)
+        if changed:
+            self._fetch_exit_ip()
+            self._emit()
+        return self._emit()
+
+    def _rebuild_dead_proxy_locked(self, mode, route_provider,
+                                   route_base_url):
+        if True:
             # 3.4.18 (مورد ۲، پروب زنده): فرزندِ یتیمِ سایفون را
             # هم بکش — بعد از مرگ aether زنده می‌ماند و روی درگاهِ
             # پروکسی گوش می‌دهد ولی جواب نمی‌دهد؛ verifyِ بعدی به

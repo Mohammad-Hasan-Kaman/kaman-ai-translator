@@ -1900,6 +1900,13 @@ class ApiTestWorker(QThread):
         self.timeout_s = max(1, int(timeout_s))
         self._cancel_event = threading.Event()
         self._deadline = None
+        # 3.6.4: نگه‌داری وضعیت از همین لحظه (زدن دکمهٔ تست روی
+        # ترد رابط) گرفته می‌شود، نه وقتی ترد دیمن تست شروع شد؛
+        # در فاصلهٔ شروع ترد، تیک مانیتور و تصمیم مسیر به برچسب
+        # می‌رسیدند و نوسان دیده می‌شد. آزاد شدن در پایان واقعی
+        # ترد تست است (لغو/سقف هم وضعیت میانی آزاد نمی‌کند).
+        self._release_status_hold = \
+            tunnel.TunnelManager.get().acquire_status_hold()
 
     def cancel(self):
         self._cancel_event.set()
@@ -1911,25 +1918,26 @@ class ApiTestWorker(QThread):
 
     def _run_test(self, box):
         # 3.6.3: برچسب اتصال حین تست نوسان نمی‌کند. حل مسیر و تلاش
-        # اجباری تونل وضعیت‌های میانی منتشر می‌کنند (در حال بررسی،
+        # اجباری تونل وضعیت‌های میانی می‌سازند (در حال بررسی،
         # مستقیم، دوباره در حال بررسی، اتصال امن) و تیک مانیتور هم
-        # وسطشان می‌آید؛ همه نگه داشته می‌شوند و فقط وضعیت واقعی
-        # نهایی در پایان تست یک بار به برچسب می‌رسد. نگه‌داری روی
-        # همین ترد واقعی است، پس لغو هم وضعیت میانی آزاد نمی‌کند.
-        with tunnel.TunnelManager.get().hold_status():
-            try:
-                engine = _make_engine_with_route(
-                    self.cfg, budget_s=self.timeout_s,
-                    lock_timeout_s=self.timeout_s)
-                engine.should_continue = self._continue
-                (ok, msg), _engine = _call_with_location_retry(
-                    self.cfg, engine, lambda e: e.test(),
-                    should_continue=self._continue,
-                    budget_s=self.timeout_s,
-                    lock_timeout_s=self.timeout_s)
-                box["result"] = (ok, msg)
-            except BaseException as exc:  # noqa: BLE001
-                box["error"] = exc
+        # وسطشان منتشر می‌شد؛ نگه‌داری از لحظهٔ ساخت کارگر گرفته
+        # شده و فقط وضعیت واقعی نهایی در پایان تست یک بار به
+        # برچسب می‌رسد. لغو/سقف هم وضعیت میانی آزاد نمی‌کند.
+        try:
+            engine = _make_engine_with_route(
+                self.cfg, budget_s=self.timeout_s,
+                lock_timeout_s=self.timeout_s)
+            engine.should_continue = self._continue
+            (ok, msg), _engine = _call_with_location_retry(
+                self.cfg, engine, lambda e: e.test(),
+                should_continue=self._continue,
+                budget_s=self.timeout_s,
+                lock_timeout_s=self.timeout_s)
+            box["result"] = (ok, msg)
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            self._release_status_hold()
 
     def run(self):
         self._deadline = time.monotonic() + self.timeout_s
@@ -4292,6 +4300,16 @@ class ModernTranslatorApp(QMainWindow):
             f"color: {color}; font-size: 10pt;")
 
     def _on_tunnel_status(self, status):
+        # 3.6.4: وضعیت کهنه یا وضعیت میانیِ رسیده از صف سیگنال Qt
+        # حین تست اتصال به برچسب نمی‌رسد. وضعیت نهایی تست بعد از
+        # آزاد شدن نگه‌داری می‌آید و شماره‌اش از همه تازه‌تر است.
+        seq = status.get("_seq")
+        if seq is not None:
+            if seq <= getattr(self, "_tunnel_last_seq", 0):
+                return
+            if tunnel.TunnelManager.get().status_hold_active():
+                return
+            self._tunnel_last_seq = seq
         state = status.get("state", "checking")
         # 3.4.18 (مورد ۲): زمانِ آخرین انتشار را ثبت کن تا نگهبانِ
         # کهنگی (در _on_tunnel_refresh_tick) بفهمد مانیتور گیر کرده
@@ -4422,6 +4440,11 @@ class ModernTranslatorApp(QMainWindow):
         # را به خطا می‌بریم تا دکمهٔ «تلاش دوباره» دیده شود. وضعیت
         # «در حال بررسی» را دست نمی‌زنیم — نردبان ممکن است در حال
         # بالا آوردن تونل باشد.
+        # 3.6.4: حین تست اتصال تیک مانیتور نه خطای کهنگی تحمیل
+        # می‌کند نه بازسازی شروع می‌کند؛ انتشار وضعیت نگه داشته
+        # شده و آخرین انتشار عمداً تازه نمی‌شود.
+        if tunnel.TunnelManager.get().status_hold_active():
+            return
         last_emit = getattr(self, "_tunnel_last_emit", None)
         last_state = getattr(self, "_tunnel_last_state", "checking")
         if (last_emit is not None

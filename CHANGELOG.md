@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.4 (2026-12-15)
+
+- The connection pill still oscillated during the connection test in 3.6.3: the status hold was only taken when the test thread started, monitor ticks rebuilt the tunnel around the test, and stale statuses queued in Qt could land mid-test. The hold is now taken the moment the test button is pressed, every status carries a sequence number so stale deliveries are dropped, the monitor does not rebuild the tunnel during a test, and a dead-proxy rebuild collapses into its single final state. Only the real final state reaches the pill, once.
+- Every network path now enforces TLS 1.2 or newer with certificate and hostname verification (urllib probes, engine requests, the Gemini httpx client, core downloads and the build-time Aether fetch), after Windows Program Compatibility Assistant warned that the app connected with insecure TLS versions.
+
 ## 3.6.3 (2026-12-15)
 
 - The connection pill no longer oscillates during the connection test (checking, direct, checking again, secure connection). Intermediate route decisions and monitor ticks during the test are held back, and only the real final state is shown once the test finishes. The per-provider pill contract is unchanged: secure connection only when the current provider is not directly reachable.

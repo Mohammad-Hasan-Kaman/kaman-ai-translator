@@ -24,6 +24,7 @@ import os
 import shutil
 import sys
 import tempfile
+import ssl
 import urllib.request
 import zipfile
 
@@ -50,6 +51,12 @@ WANTED = (
      "LICENSES/psiphon-tunnel-core-THIRD-PARTY-NOTICES.txt"),
     ("LICENSES/THIRD-PARTY-NOTICES.txt", "LICENSES/THIRD-PARTY-NOTICES.txt"),
 )
+
+
+def _secure_ctx():
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
 
 
 def _sha256_of(path):
@@ -91,7 +98,7 @@ def main():
         req = urllib.request.Request(
             BASE_URL, headers={"User-Agent": "kaman-ai-translator"}
         )
-        with urllib.request.urlopen(req, timeout=900) as resp, \
+        with urllib.request.urlopen(req, timeout=900, context=_secure_ctx()) as resp, \
                 open(zip_path, "wb") as fh:
             shutil.copyfileobj(resp, fh)
         actual = _sha256_of(zip_path)

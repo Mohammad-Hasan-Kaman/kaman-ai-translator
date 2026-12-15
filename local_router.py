@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import ssl
 import urllib.request
 
 ROUTER_PORT = 20128
@@ -236,8 +237,11 @@ def router_models_ok(timeout_s=60):
     """True وقتی /v1/models جواب می‌دهد (بدون پروکسی؛ سرویس لوکال
     است)."""
     req = urllib.request.Request(ROUTER_API, method="GET")
+    _ctx = ssl.create_default_context()
+    _ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}))
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=_ctx))
     try:
         with opener.open(req, timeout=timeout_s) as resp:
             return 200 <= resp.status < 300

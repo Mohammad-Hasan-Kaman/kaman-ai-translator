@@ -31,6 +31,7 @@ import zipfile
 from email.utils import formatdate, parsedate_to_datetime
 
 import psiphon_servers
+import tunnel
 
 AETHER_REPO = "CluvexStudio/Aether"
 AETHER_ASSET = "aether-windows-x86_64.zip"
@@ -136,13 +137,15 @@ class CoreUpdater:
         last_error = None
         last_http = None
         for _name, proxy in self._routes():
+            https = urllib.request.HTTPSHandler(
+                context=tunnel.secure_ssl_context())
             if proxy:
                 opener = urllib.request.build_opener(
                     urllib.request.ProxyHandler(
-                        {"http": proxy, "https": proxy}))
+                        {"http": proxy, "https": proxy}), https)
             else:
                 opener = urllib.request.build_opener(
-                    urllib.request.ProxyHandler({}))
+                    urllib.request.ProxyHandler({}), https)
             req = urllib.request.Request(
                 url, headers={"User-Agent": "kaman-ai-translator-updater",
                               **(headers or {})})

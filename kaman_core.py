@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.3"
+APP_VERSION = "3.6.4"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -2693,12 +2693,15 @@ def _url_opener(proxy_url=""):
     بدون پروکسی صریح، پروکسی‌های محیطی (HTTPS_PROXY) مثل رفتار پیش‌فرض
     urlopen خوانده می‌شوند تا تنظیمات سیستمی کاربر حفظ شود.
     """
+    https = urllib.request.HTTPSHandler(
+        context=tunnel.secure_ssl_context())
     if (proxy_url or "").strip():
         proxy = proxy_url.strip()
         return urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}),
+            https)
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler(urllib.request.getproxies()))
+        urllib.request.ProxyHandler(urllib.request.getproxies()), https)
 
 
 class BaseEngine:
@@ -2821,10 +2824,13 @@ class GeminiEngine(BaseEngine):
             # Allows a user-configured Gemini-native API gateway/proxy. The
             # official Google endpoint remains the default when left blank.
             http_options["base_url"] = base_url.rstrip("/")
+        # 3.6.4: حداقل TLS 1.2 برای کلاینت httpx جمینای هم تحمیل
+        # می‌شود؛ هیچ اتصالی نسخهٔ ناامن TLS نمی‌خواهد.
+        _tls = {"verify": tunnel.secure_ssl_context()}
         if (proxy_url or "").strip():
             proxy = proxy_url.strip()
-            http_options["client_args"] = {"proxy": proxy}
-            http_options["async_client_args"] = {"proxy": proxy}
+            http_options["client_args"] = {"proxy": proxy, **_tls}
+            http_options["async_client_args"] = {"proxy": proxy, **_tls}
         elif _is_loopback_url(base_url):
             # A loopback gateway lives on this machine: it must be reached
             # directly. google-genai's httpx client otherwise honors the
@@ -2832,8 +2838,12 @@ class GeminiEngine(BaseEngine):
             # it; a local VPN/proxy refuses loopback targets (HTTP 503)
             # and the gateway is never contacted. trust_env=False stops
             # that fallback for loopback endpoints only.
-            http_options["client_args"] = {"trust_env": False}
-            http_options["async_client_args"] = {"trust_env": False}
+            http_options["client_args"] = {"trust_env": False, **_tls}
+            http_options["async_client_args"] = {
+                "trust_env": False, **_tls}
+        else:
+            http_options["client_args"] = dict(_tls)
+            http_options["async_client_args"] = dict(_tls)
         self.client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(**http_options),
