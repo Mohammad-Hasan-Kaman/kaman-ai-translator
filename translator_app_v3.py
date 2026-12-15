@@ -164,6 +164,25 @@ def install_crash_guard():
 
 install_crash_guard()
 
+
+def refresh_cursor_under_mouse():
+    """Force Qt to recompute the OS cursor for the widget under the mouse.
+
+    3.6.16: when a modal dialog closes (or a panel appears) under a
+    stationary mouse, Qt/Windows can leave the previous window's cursor
+    shape on screen until the mouse crosses a widget boundary - the
+    stored widget cursors are right, the visible one is stale. Pushing
+    and immediately popping an override cursor makes Qt recompute the
+    platform cursor from the widget actually under the mouse. One-shot
+    at dialog close; no timer, no sweep, no event fighting. A real
+    wait-cursor override in progress is left untouched.
+    """
+    if QApplication.overrideCursor() is not None:
+        return
+    QApplication.setOverrideCursor(Qt.CursorShape.ArrowCursor)
+    QApplication.restoreOverrideCursor()
+
+
 # ============================== تم برنامه ==============================
 # زبان بصری: «کاغذ و جوهر» — خنثی‌های گرمِ کاغذی/جوهری، یک لهجهٔ واحد
 # (آبیِ جوهرِ نوشتار) فقط برای کنش اصلی، پیشرفت و انتخاب. ردیف‌های ابزار
@@ -2801,6 +2820,9 @@ class SettingsDialog(QDialog):
         self.lbl_tunnel_browser_addr.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        # 3.6.16 cursor contract: selectable labels are not text inputs,
+        # so they keep the normal arrow (selection still works).
+        self.lbl_tunnel_browser_addr.setCursor(Qt.CursorShape.ArrowCursor)
         addr_row.addWidget(self.lbl_tunnel_browser_addr, 1)
         self.btn_copy_browser_addr = QPushButton(S("tunnel_browser_addr_copy"))
         # تا وقتی نشانی واقعی نیامده دکمه خاموش است؛ تازه‌سازی بعد از
@@ -2913,6 +2935,7 @@ class SettingsDialog(QDialog):
         self.lbl_data_dir.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        self.lbl_data_dir.setCursor(Qt.CursorShape.ArrowCursor)
         data_row.addWidget(self.lbl_data_dir, 1)
         self.btn_open_data = QPushButton(S("open_folder"))
         self.btn_open_data.setToolTip(S("open_folder_tip"))
@@ -4785,6 +4808,20 @@ class ModernTranslatorApp(QMainWindow):
 
         self.txt_source = QTextEdit()
         self.txt_source.setReadOnly(True)
+        # 3.6.16 cursor contract (root fix, no layered fighting): Qt
+        # puts an I-beam on every QTextEdit viewport at construction,
+        # which is why the GitHub logic (3.4.15, restored in 3.6.15)
+        # shows the typing cursor over the read-only source panel too.
+        # The owner contract is I-beam only in the translation box and
+        # the normal arrow everywhere else. The shape is declared once,
+        # here at construction, on the viewport only - never on the
+        # QTextEdit widget itself, so its scrollbars and frame inherit
+        # the arrow. Probes on this Qt build show the viewport shape is
+        # not re-asserted by Qt on enter/hover/move/press/drag/focus,
+        # theme or language change, show/hide or settings open/close,
+        # so no subclass, timer, sweep or event filter is needed.
+        # Text selection/copy are untouched.
+        self.txt_source.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self.txt_source.setFont(QFont("Georgia", 11))
         self.txt_source.setVisible(False)
         self.txt_source.setPlaceholderText(S("source_placeholder"))
@@ -4798,6 +4835,9 @@ class ModernTranslatorApp(QMainWindow):
         self.lbl_output_title.setStyleSheet("font-weight: bold;")
         self.txt_output = QTextEdit()
         self.txt_output.setReadOnly(True)
+        # Translation box: the one place the I-beam belongs. Declared
+        # on the viewport only, so the scrollbars/frame stay arrow.
+        self.txt_output.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self.txt_output.setFont(QFont("Georgia", 12))
         self.txt_output.setText(S("output_placeholder"))
         translation_column.addWidget(self.lbl_output_title)
@@ -5119,6 +5159,7 @@ class ModernTranslatorApp(QMainWindow):
             dlg.exec()
         finally:
             self._settings_open = False
+            refresh_cursor_under_mouse()
 
     def on_settings_saved(self, new_cfg):
         self.cfg = new_cfg
@@ -5215,6 +5256,7 @@ class ModernTranslatorApp(QMainWindow):
         file_path, _ = QFileDialog.getOpenFileName(
             self, S("open_title"), "", "Books (*.pdf *.epub)"
         )
+        refresh_cursor_under_mouse()
         if not file_path:
             return
         old_doc, old_view = self.doc, self.view_doc
