@@ -3,6 +3,7 @@
 **Translate a whole PDF or EPUB book — one page or the entire book — between Persian, English, Arabic and French, using the AI provider you choose.**
 
 Works with Gemini, Anthropic Claude, or any OpenAI-compatible server.
+The interface is available in Persian, English and Arabic.
 
 Kaman AI Translator is a Windows desktop app for long documents. A chat
 window loses context, drifts in terminology from chapter to chapter, and
