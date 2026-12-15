@@ -1433,6 +1433,10 @@ def _call_with_location_retry(cfg, engine, action,
         if not proxy:
             raise
         new_engine = make_engine(cfg, proxy_url=proxy)
+        # 3.6.6: موتور تازهٔ تلاش مکانی همان لغو و حالت تست را
+        # می‌گیرد؛ وگرنه لغو/سقف تست روی موتور دوم اثر نمی‌کرد.
+        new_engine.should_continue = should_continue
+        new_engine.test_mode = getattr(engine, "test_mode", False)
         return _run_with_tunnel_watch(
             cfg, new_engine, action, manager,
             should_continue=should_continue), new_engine
@@ -1924,15 +1928,29 @@ class ApiTestWorker(QThread):
         # شده و فقط وضعیت واقعی نهایی در پایان تست یک بار به
         # برچسب می‌رسد. لغو/سقف هم وضعیت میانی آزاد نمی‌کند.
         try:
+            # 3.6.6: لغو/سقف پیش از شروع حل مسیر هم همان‌جا تمام
+            # می‌شود؛ وگرنه ترد دیرشروع‌شده بعد از آزاد شدن
+            # نگه‌داری، وضعیت میانی به برچسب می‌رساند.
+            if not self._continue():
+                raise CancelledError()
+            # 3.6.6: بودجهٔ هر مرحله باقی‌ماندهٔ سقف کلی است، نه
+            # سقف کامل برای هر مرحله؛ وگرنه حل مسیر + تست روی هم
+            # از ۱۲۰ ثانیه می‌گذشتند و ترد رهاشده نگه‌داری برچسب
+            # را دقیقه‌ها نگه می‌داشت.
+            def _remaining():
+                if self._deadline is None:
+                    return self.timeout_s
+                return max(1, int(self._deadline - time.monotonic()))
             engine = _make_engine_with_route(
-                self.cfg, budget_s=self.timeout_s,
-                lock_timeout_s=self.timeout_s)
+                self.cfg, budget_s=_remaining(),
+                lock_timeout_s=min(_remaining(), 30))
             engine.should_continue = self._continue
+            engine.test_mode = True
             (ok, msg), _engine = _call_with_location_retry(
                 self.cfg, engine, lambda e: e.test(),
                 should_continue=self._continue,
-                budget_s=self.timeout_s,
-                lock_timeout_s=self.timeout_s)
+                budget_s=_remaining(),
+                lock_timeout_s=min(_remaining(), 30))
             box["result"] = (ok, msg)
         except BaseException as exc:  # noqa: BLE001
             box["error"] = exc

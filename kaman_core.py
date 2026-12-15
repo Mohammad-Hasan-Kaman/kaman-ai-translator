@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.5"
+APP_VERSION = "3.6.6"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -2711,6 +2711,13 @@ class BaseEngine:
     # 3.5.20: لغو فوری — translate_page این callback را می‌گذارد؛
     # False یعنی کاربر لغو کرده و هیچ درخواست/تلاش تازه‌ای نباید شروع شود.
     should_continue = None
+    # 3.6.6: حالت تست اتصال — یک درخواست، بدون تلاش دوباره و با
+    # سقف‌های کوتاه؛ تست نباید تا سقف ۱۲۰ ثانیه‌ای رابط بی‌جواب
+    # بماند (دو درخواست × چهار تلاش × خواب، گزارش 2026-12-15).
+    test_mode = False
+
+    def _max_attempts(self):
+        return 1 if getattr(self, "test_mode", False) else 4
 
     def _note_request(self):
         with _REQUEST_COUNT_LOCK:
@@ -2874,16 +2881,19 @@ class GeminiEngine(BaseEngine):
         from google.genai.errors import APIError
         config = self._generation_config(system, json_mode)
         models = [self.model]
+        # 3.6.6: در تست اتصال مدل جایگزین هم امتحان نمی‌شود؛ یک
+        # درخواست و نتیجهٔ همان، وگرنه تست دقیقه‌ها طول می‌کشد.
         # Google may temporarily return 503 for a hot model. Only when using
         # the shipped default, fall back to another stable structured-output
         # model; custom model choices remain under the user's control.
-        if self.model == "gemini-4-hydrogen" and self.allow_fallback:
+        if (self.model == "gemini-4-hydrogen" and self.allow_fallback
+                and not getattr(self, "test_mode", False)):
             models.append("gemini-3.8-flash")
         last_err = None
         for model_index, model in enumerate(models):
             delay = 5
             try_next_model = False
-            for attempt in range(4):
+            for attempt in range(self._max_attempts()):
                 self._check_cancel()
                 try:
                     self._note_request()
@@ -2940,7 +2950,7 @@ class GeminiEngine(BaseEngine):
                     ) from err
                 except Exception as err:  # noqa: BLE001
                     last_err = err
-                    if attempt < 3:
+                    if attempt + 1 < self._max_attempts():
                         self._sleep_cancellable(delay)
                         delay *= 2
                         continue
@@ -3101,7 +3111,9 @@ class OpenAICompatEngine(BaseEngine):
         )
         delay = 5
         last_error = None
-        for attempt in range(4):
+        if getattr(self, "test_mode", False):
+            timeout = min(timeout, 30)
+        for attempt in range(self._max_attempts()):
             self._check_cancel()
             try:
                 self._note_request()
@@ -3119,7 +3131,7 @@ class OpenAICompatEngine(BaseEngine):
                     raise QuotaExhaustedError(
                         msg("server_quota", detail=body)
                     ) from exc
-                if exc.code in (500, 502, 503) and attempt < 3:
+                if exc.code in (500, 502, 503) and attempt + 1 < self._max_attempts():
                     self._sleep_cancellable(delay)
                     delay *= 2
                     last_error = exc
@@ -3134,7 +3146,7 @@ class OpenAICompatEngine(BaseEngine):
                         msg("server_connect_failed", url=self.base_url,
                             detail=exc.reason)
                     ) from exc
-                if attempt < 3:
+                if attempt + 1 < self._max_attempts():
                     self._sleep_cancellable(delay)
                     delay *= 2
                     continue
@@ -3153,7 +3165,7 @@ class OpenAICompatEngine(BaseEngine):
                 # پاسخ سرور per-request فرق می‌کند، پس مثل
                 # URLError/Timeout دوباره تلاش می‌کنیم.
                 last_error = exc
-                if attempt < 3:
+                if attempt + 1 < self._max_attempts():
                     self._sleep_cancellable(delay)
                     delay *= 2
                     continue
@@ -3218,7 +3230,7 @@ class OpenAICompatEngine(BaseEngine):
         variants.append({**payload, "stream": True})
         delay = 5
         last_error = None
-        for attempt in range(4):
+        for attempt in range(self._max_attempts()):
             self._check_cancel()
             rejected_all = True
             for variant in list(variants):
@@ -3236,7 +3248,7 @@ class OpenAICompatEngine(BaseEngine):
                     if exc.code == 429:
                         raise QuotaExhaustedError(
                             msg("server_quota", detail=exc.body[:300])) from exc
-                    if exc.code in (500, 502, 503) and attempt < 3:
+                    if exc.code in (500, 502, 503) and attempt + 1 < self._max_attempts():
                         break
                     raise TranslationError(
                         msg("server_http_error", code=exc.code,
@@ -3266,7 +3278,7 @@ class OpenAICompatEngine(BaseEngine):
                     break
             if rejected_all:
                 break
-            if attempt < 3:
+            if attempt + 1 < self._max_attempts():
                 self._sleep_cancellable(delay)
                 delay *= 2
                 continue
@@ -3279,6 +3291,15 @@ class OpenAICompatEngine(BaseEngine):
                     "server_http_error", code=last_error.code,
                     detail=last_error.body[:300])) from last_error
             raise TranslationError(msg("server_error", detail=last_error))
+        # 3.6.6: در تست اتصال بعد از شکست استریم، مسیر غیراستریمی
+        # با تلاش‌های خودش شروع نمی‌شود؛ همان خطا همان‌جا برمی‌گردد.
+        if getattr(self, "test_mode", False) and last_error is not None:
+            if isinstance(last_error, _HTTPStatusError):
+                raise TranslationError(msg(
+                    "server_http_error", code=last_error.code,
+                    detail=last_error.body[:300])) from last_error
+            raise TranslationError(
+                msg("server_error", detail=last_error)) from last_error
         # سرور استریم را رد کرد: مسیر غیراستریمی قبلی
         if json_mode:
             # درخواست JSONِ ساختاریافته؛ بعضی سرورها پشتیبانی نمی‌کنند → تلاش مجدد بدون آن
@@ -3346,9 +3367,10 @@ class OpenAICompatEngine(BaseEngine):
         )
         try:
             self._note_request()
+            first_cap = (30 if getattr(self, "test_mode", False)
+                         else self.STREAM_FIRST_CONTENT_SEC)
             resp = self._run_cancellable(
-                lambda: self._opener.open(
-                    req, timeout=self.STREAM_FIRST_CONTENT_SEC))
+                lambda: self._opener.open(req, timeout=first_cap))
         except CancelledError:
             raise
         except urllib.error.HTTPError as exc:
@@ -3359,7 +3381,7 @@ class OpenAICompatEngine(BaseEngine):
             raise _HTTPStatusError(exc.code, body) from exc
         except TimeoutError as exc:
             raise TranslationError(
-                msg("server_stall", sec=self.STREAM_FIRST_CONTENT_SEC)) from exc
+                msg("server_stall", sec=first_cap)) from exc
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if "text/event-stream" not in ctype:
             try:
@@ -3394,10 +3416,15 @@ class OpenAICompatEngine(BaseEngine):
             while True:
                 self._check_cancel()
                 now = time.time()
-                if now - started > self.STREAM_TOTAL_CAP_SEC:
+                total_cap = (45 if getattr(self, "test_mode", False)
+                             else self.STREAM_TOTAL_CAP_SEC)
+                if now - started > total_cap:
                     raise TranslationError(msg("server_timeout"))
-                budget = (self.STREAM_FIRST_CONTENT_SEC if not parts
-                          else self.STREAM_STALL_SEC)
+                budget = ((30 if getattr(self, "test_mode", False)
+                           else self.STREAM_FIRST_CONTENT_SEC)
+                          if not parts
+                          else (30 if getattr(self, "test_mode", False)
+                                else self.STREAM_STALL_SEC))
                 wait = min(0.2, budget - (now - last_data))
                 if wait <= 0:
                     raise TranslationError(msg("server_stall", sec=budget))
@@ -3488,11 +3515,11 @@ class OpenAICompatEngine(BaseEngine):
                     detail=msg("server_connect_failed",
                                url=self.base_url,
                                detail="local server is not reachable"))
-        ok, message = super().test()
-        if not ok:
-            return ok, message
-        # تست واقعی‌تر: خروجی ساخت‌یافته (JSON) — همان چیزی که ترجمهٔ کتاب
-        # لازم دارد؛ تست تک‌کلمه‌ای با کانتکست کوچک هم پاس می‌شود و کافی نیست.
+        # 3.6.6: تست اتصال فقط یک درخواست می‌فرستد. پیش از این اول
+        # تست تک‌کلمه‌ای و بعد تست JSON می‌رفت و هر کدام چهار تلاش
+        # با خواب داشتند؛ روی سرور لوکال کند، تست تا سقف ۱۲۰ ثانیه
+        # بی‌جواب می‌ماند (گزارش 2026-12-15). همان درخواست JSON هم
+        # اتصال را ثابت می‌کند هم خروجی ساخت‌یافته را.
         try:
             raw = self.generate(
                 'Return ONLY this JSON object: {"body_text": "OK"}',
@@ -3503,6 +3530,7 @@ class OpenAICompatEngine(BaseEngine):
                 return False, msg("test_json_fail")
         except TranslationError as exc:
             return False, msg("test_fail", detail=str(exc))
+        message = msg("test_ok", reply="OK")
         if "localhost" in self.base_url or "127.0.0.1" in self.base_url:
             message += msg("test_local_hint")
         return True, message
@@ -3546,7 +3574,9 @@ class AnthropicEngine(BaseEngine):
         )
         delay = 5
         last_error = None
-        for attempt in range(4):
+        if getattr(self, "test_mode", False):
+            timeout = min(timeout, 30)
+        for attempt in range(self._max_attempts()):
             self._check_cancel()
             try:
                 self._note_request()
@@ -3568,7 +3598,7 @@ class AnthropicEngine(BaseEngine):
                     ) from exc
                 if exc.code == 429:
                     raise QuotaExhaustedError(msg("anthropic_quota")) from exc
-                if exc.code in (500, 502, 503) and attempt < 3:
+                if exc.code in (500, 502, 503) and attempt + 1 < self._max_attempts():
                     self._sleep_cancellable(delay)
                     delay *= 2
                     last_error = exc
@@ -3578,7 +3608,7 @@ class AnthropicEngine(BaseEngine):
                 ) from exc
             except urllib.error.URLError as exc:
                 last_error = exc
-                if attempt < 3:
+                if attempt + 1 < self._max_attempts():
                     self._sleep_cancellable(delay)
                     delay *= 2
                     continue

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.6 (2026-12-15)
+
+- The connection test gave no answer: it sent two generate requests (a one-word test, then a JSON test), each with up to four attempts and backoff sleeps, and route resolution and the test each got the full 120-second budget, so on a slow local server the test ran to the cap with no result and the pill hold froze the monitor for minutes. The test now sends a single request in a dedicated test mode — no retries, no fallback model, short stream/post caps — each phase gets only the remaining budget, and a fresh engine from the location retry inherits cancel and test mode. The 120-second cap, cancel, live elapsed counting and the fixed pill during the test are unchanged.
+
 ## 3.6.5 (2026-12-15)
 
 - The connection pill still flipped to direct during the connection test in 3.6.4 and then back to secure connection: resolving the test route could tear the tunnel down and publish a direct final state, and the monitor then rebuilt the tunnel. A connection test is now only a probe — it does not tear the tunnel down, does not take over route ownership and does not publish intermediate states; the pill stays completely fixed during the test and only the real final state is shown once. Statuses without a sequence number are also held back during a test, and a status emitted before the test but delivered after it started is held instead of shown.
