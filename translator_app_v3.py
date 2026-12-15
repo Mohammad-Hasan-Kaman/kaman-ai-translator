@@ -574,6 +574,7 @@ STRINGS = {
         "test_btn": "تست اتصال",
         "test_cancel_btn": "لغو تست",
         "test_cancelled": "تست اتصال لغو شد.",
+        "test_failed_simple": "تست اتصال انجام نشد؛ اتصال و تنظیمات را بررسی کنید و کمی بعد دوباره امتحان کنید.",
         "test_timeout": "تست اتصال در {n} ثانیه تمام نشد؛ اتصال یا تونل پاسخ نمی‌دهد. دوباره امتحان کنید.",
         "test_busy": "اتصال امن هنوز در حال بررسی است؛ کمی صبر کنید و دوباره تست کنید.",
         "save_btn": "ذخیره",
@@ -860,6 +861,7 @@ STRINGS = {
         "test_btn": "Test connection",
         "test_cancel_btn": "Cancel test",
         "test_cancelled": "Connection test cancelled.",
+        "test_failed_simple": "The connection test could not be completed; check the connection and settings, then try again in a little while.",
         "test_timeout": "The connection test did not finish within {n} seconds; the connection or tunnel is not responding. Try again.",
         "test_busy": "The secure connection is still being checked; wait a moment and test again.",
         "save_btn": "Save",
@@ -1080,6 +1082,7 @@ STRINGS = {
         'test_busy': 'ما يزال الاتصال الآمن قيد الفحص؛ انتظر قليلاً ثم اختبر مجدداً.',
         'test_cancel_btn': 'إلغاء الاختبار',
         'test_cancelled': 'أُلغي اختبار الاتصال.',
+        "test_failed_simple": "تعذر إكمال اختبار الاتصال؛ تحقق من الاتصال والإعدادات ثم حاول مرة أخرى بعد قليل.",
         'test_timeout': 'لم ينتهِ اختبار الاتصال خلال {n} ثانية؛ الاتصال أو النفق لا يستجيب. حاول مجدداً.',
         'testing': 'جارٍ اختبار الاتصال…',
         'testing_elapsed': 'جارٍ اختبار الاتصال… ({n} من {m} ثانية)',
@@ -1983,8 +1986,10 @@ class ApiTestWorker(QThread):
             elif isinstance(exc, TimeoutError) \
                     and str(exc) == "tunnel-busy":
                 self.done.emit(False, S("test_busy"))
-            else:
+            elif isinstance(exc, core.TranslationError):
                 self.done.emit(False, str(exc))
+            else:
+                self.done.emit(False, S("test_failed_simple"))
             return
         ok, msg = box.get("result", (False, S("test_busy")))
         self.done.emit(ok, msg)

@@ -33,7 +33,7 @@ import pymupdf  # PyMuPDF (نام جدید؛ fitz فقط نام قدیمی اس�
 import tunnel  # اتصال امن خودکار (Aether) — ماژول مستقل، بدون Qt
 
 APP_NAME = "kaman-ai-translator"
-APP_VERSION = "3.6.6"
+APP_VERSION = "3.6.7"
 
 # 3.5.21: سقف هم‌زمانی درخواست‌های مدل در کل برنامه (تکه‌ها و
 # صفحه‌های موازی روی هم). تعداد کل درخواست‌ها عوض نمی‌شود، فقط
@@ -158,7 +158,7 @@ _MSGS = {
             "سرور {sec} ثانیه هیچ داده‌ای نفرستاد؛ مسیر بالادستی گیر کرده است. "
             "دوباره تلاش کنید یا مدل/سرور دیگری را امتحان کنید."
         ),
-        "server_error": "خطای سرور: {detail}",
+        "server_error": "سرور پاسخ درستی نداد؛ کمی بعد دوباره امتحان کنید.",
         "parse_error": (
             "خروجی مدل قابل تحلیل نبود (JSON نامعتبر و body_text هم قابل استخراج نشد).\n"
             "علت‌های محتمل:\n"
@@ -189,34 +189,36 @@ _MSGS = {
         ),
         "gemini_key_error": "کلید Gemini معتبر نیست یا دسترسی Generative Language API برای آن فعال نیست. کلید و فعال بودن API را بررسی کنید.",
         "gemini_model_error": "مدل Gemini «{model}» در دسترس این کلید نیست یا شناسهٔ آن معتبر نیست. شناسهٔ مدل را بررسی کنید یا فیلد مدل را خالی بگذارید تا مدل پیش‌فرض امتحان شود.",
-        "gemini_http_error": "اتصال Gemini با خطای دسترسی/API ({code}) رد شد. کلید، دسترسی API و محدودیت‌های منطقه‌ای/شبکه را بررسی کنید. جزئیات: {detail}",
+        "gemini_http_error": "اتصال Gemini با خطای دسترسی/API ({code}) رد شد. کلید، دسترسی API و محدودیت‌های منطقه‌ای/شبکه را بررسی کنید.",
         "gemini_proxy_invalid": "آدرس پراکسی باید با http:// یا https:// شروع شود و میزبان/درگاه معتبر داشته باشد.",
-        "gemini_blocked": "Google پاسخ Gemini را به‌دلیل فیلتر ایمنی رد کرد ({reason}). متن مبدأ را بررسی کنید یا از مدلی/سرویسی استفاده کنید که این محتوای کتاب را می‌پذیرد.",
-        "gemini_network_error": "ارتباط با Google Gemini برقرار نشد یا بیش از حد طول کشید. اینترنت، پراکسی/فایروال و دسترسی منطقه‌ای را بررسی کنید. اگر از IP ایران استفاده می‌کنید، ممکن است محدودیت دسترسی Google دخیل باشد. جزئیات: {detail}",
+        "gemini_blocked": "Google پاسخ Gemini را به‌دلیل فیلتر ایمنی رد کرد. متن مبدأ را بررسی کنید یا از مدلی/سرویسی استفاده کنید که این محتوای کتاب را می‌پذیرد.",
+        "gemini_network_error": "ارتباط با Google Gemini برقرار نشد یا بیش از حد طول کشید. اینترنت، پراکسی/فایروال و دسترسی منطقه‌ای را بررسی کنید. اگر از IP ایران استفاده می‌کنید، ممکن است محدودیت دسترسی Google دخیل باشد.",
         "gemini_fallback": "مدل پیش‌فرض شلوغ بود؛ اتصال با مدل جایگزین {model} موفق شد.",
         "gemini_quota": "سهمیه یا محدودیت نرخ API گوگل پر شد (خطای 429). کمی بعد دوباره ادامه دهید.",
-        "gemini_server_busy": "سرور گوگل موقتاً پاسخ نداد و چند تلاش خودکار هم نتیجه نداد. صفحه‌های ترجمه‌شده ذخیره شده‌اند؛ کمی بعد ادامه دهید تا از همان‌جا ادامه پیدا کند.",
-        "gemini_api_error": "خطای API جمینای ({code}): {detail}",
-        "gemini_error": "خطای API جمینای: {detail}",
+        "gemini_server_busy": "مدل شلوغ است؛ کمی بعد دوباره امتحان کنید.",
+        "model_busy": "مدل شلوغ است؛ کمی بعد دوباره امتحان کنید.",
+        "engine_error": "ارتباط با موتور ترجمه انجام نشد؛ اتصال و تنظیمات را بررسی کنید و کمی بعد دوباره امتحان کنید.",
+        "gemini_api_error": "ارتباط با جمینای انجام نشد ({code})؛ کمی بعد دوباره امتحان کنید.",
+        "gemini_error": "ارتباط با جمینای انجام نشد؛ کمی بعد دوباره امتحان کنید.",
         "gemini_recitation": "مدل به دلیل گارد کپی‌رایت (finish_reason=RECITATION) پاسخی برنگرداند. این بخش برای بازبینی دستی علامت‌گذاری شد.",
         "gemini_no_response": "پاسخی از سرور جمینای دریافت نشد.",
         "anthropic_key_empty": "کلید API آنتروپیک تنظیم نشده است. از دکمهٔ «تنظیمات» آن را وارد کنید.",
         "anthropic_key_missing": "کلید API آنتروپیک تنظیم نشده است.",
         "anthropic_key_error": "کلید Anthropic معتبر نیست. کلید را بررسی کنید.",
         "anthropic_model_error": "مدل Claude «{model}» در دسترس این کلید نیست یا شناسهٔ آن معتبر نیست. شناسهٔ مدل را بررسی کنید.",
-        "anthropic_http_error": "درخواست Anthropic با خطای دسترسی/API ({code}) رد شد. کلید و دسترسی API را بررسی کنید. جزئیات: {detail}",
-        "anthropic_api_error": "خطای API آنتروپیک ({code}): {detail}",
-        "anthropic_network_error": "ارتباط با Anthropic برقرار نشد یا بیش از حد طول کشید. اینترنت و دسترسی شبکه را بررسی کنید. جزئیات: {detail}",
+        "anthropic_http_error": "درخواست Anthropic با خطای دسترسی/API ({code}) رد شد. کلید و دسترسی API را بررسی کنید.",
+        "anthropic_api_error": "ارتباط با Anthropic انجام نشد ({code})؛ کمی بعد دوباره امتحان کنید.",
+        "anthropic_network_error": "ارتباط با Anthropic برقرار نشد یا بیش از حد طول کشید. اینترنت و دسترسی شبکه را بررسی کنید.",
         "anthropic_quota": "سهمیه یا محدودیت نرخ Anthropic پر شد (خطای 429). کمی بعد دوباره ادامه دهید.",
         "anthropic_base_url_empty": "آدرس سرور Anthropic (Base URL) خالی است.",
         "anthropic_base_url_invalid": "آدرس سرور Anthropic معتبر نیست. یک آدرس http یا https کامل وارد کنید.",
-        "server_quota": "سرور درخواست‌ها را محدود کرد (429):\n{detail}",
-        "server_http_error": "خطای HTTP {code} از سرور:\n{detail}",
-        "server_connect_failed": "اتصال به سرور برقرار نشد ({url}):\n{detail}",
-        "model_list_failed": "دریافت فهرست مدل‌ها از {url} ممکن نشد: {detail}",
+        "server_quota": "سرور درخواست‌ها را محدود کرد؛ کمی بعد دوباره امتحان کنید.",
+        "server_http_error": "سرور درخواست را رد کرد (HTTP {code})؛ کلید، مدل و نشانی سرور را بررسی کنید.",
+        "server_connect_failed": "اتصال به سرور برقرار نشد؛ نشانی سرور و اتصال اینترنت را بررسی کنید.",
+        "model_list_failed": "دریافت فهرست مدل‌ها ممکن نشد؛ نشانی سرور و اتصال اینترنت را بررسی کنید.",
         "model_none_returned": "سرور هیچ شناسهٔ مدلی برنگرداند ({url}). یک مدل روی سرور بارگذاری یا انتخاب کنید، یا شناسه‌اش را در تنظیمات وارد کنید.",
         "model_chat_not_identified": "فهرست سرور قابلیت گفت‌وگوی هیچ مدلی را مشخص نمی‌کند. شناسهٔ مدل مناسب گفت‌وگو را در تنظیمات → مدل وارد کنید؛ انتخاب خودکار انجام نشد.",
-        "key_decrypt_failed": "بازگردانی کلید API رمزنگاری‌شده شکست خورد (احتمالاً کلید روی حساب کاربری دیگری ذخیره شده است):\n{detail}",
+        "key_decrypt_failed": "بازگردانی کلید API رمزنگاری‌شده شکست خورد؛ احتمالاً کلید روی حساب کاربری دیگری ذخیره شده است. کلید را دوباره وارد کنید.",
         "legacy_job_archived": "{n} ترجمهٔ ذخیره‌شده از نسخهٔ قدیمی زبان مقصد مشخصی نداشت؛ برای جلوگیری از نمایش ترجمه با زبان اشتباه، نگه‌داری شد اما برای این زبان دوباره ترجمه می‌شود.",
     },
     "en": {
@@ -235,7 +237,7 @@ _MSGS = {
             "The server sent no data for {sec} seconds; the upstream route "
             "is stuck. Try again or use another model/server."
         ),
-        "server_error": "Server error: {detail}",
+        "server_error": "The server did not return a valid response; please try again in a little while.",
         "parse_error": (
             "The model output could not be parsed (invalid JSON and no extractable body_text).\n"
             "Likely causes:\n"
@@ -266,78 +268,82 @@ _MSGS = {
         ),
         "gemini_key_error": "The Gemini API key is invalid, or the Generative Language API is not enabled for it. Check the key and API access.",
         "gemini_model_error": "Gemini model '{model}' is unavailable to this key or the model ID is invalid. Check its ID, or leave Model blank to try the default model.",
-        "gemini_http_error": "Gemini rejected the request ({code}). Check the API key, API access, and regional/network restrictions. Details: {detail}",
+        "gemini_http_error": "Gemini rejected the request ({code}). Check the API key, API access, and regional/network restrictions.",
         "gemini_proxy_invalid": "The proxy URL must start with http:// or https:// and include a valid host and port.",
-        "gemini_blocked": "Google blocked the Gemini response with a safety filter ({reason}). Review the source passage or use a model/service that permits this book content.",
-        "gemini_network_error": "Could not reach Google Gemini before the request timed out. Check your internet connection, proxy/firewall, and regional availability. If you are using an Iran IP, Google access restrictions may be involved. Details: {detail}",
+        "gemini_blocked": "Google blocked the Gemini response with a safety filter. Review the source passage or use a model/service that permits this book content.",
+        "gemini_network_error": "Could not reach Google Gemini before the request timed out. Check your internet connection, proxy/firewall, and regional availability. If you are using an Iran IP, Google access restrictions may be involved.",
         "gemini_fallback": "The default model was busy; connection succeeded with fallback model {model}.",
         "gemini_quota": "Google API quota or rate limit reached (error 429). Wait a bit, then resume.",
-        "gemini_server_busy": "Google's server did not answer in time and automatic retries did not help. Finished pages are saved; resume in a bit to continue from the same place.",
-        "gemini_api_error": "Gemini API error ({code}): {detail}",
-        "gemini_error": "Gemini API error: {detail}",
+        "gemini_server_busy": "The model is busy; please try again in a little while.",
+        "model_busy": "The model is busy; please try again in a little while.",
+        "engine_error": "The translation engine could not be reached; check the connection and settings, then try again in a little while.",
+        "gemini_api_error": "The Gemini request failed ({code}); please try again in a little while.",
+        "gemini_error": "The Gemini request failed; please try again in a little while.",
         "gemini_recitation": "The model returned no text because of the copyright guard (finish_reason=RECITATION). This section was marked for manual review.",
         "gemini_no_response": "No response was received from the Gemini server.",
         "anthropic_key_empty": "The Anthropic API key is not set. Enter it from the Settings button.",
         "anthropic_key_missing": "The Anthropic API key is not set.",
         "anthropic_key_error": "The Anthropic API key is invalid. Check the key.",
         "anthropic_model_error": "Claude model '{model}' is unavailable to this key or the model ID is invalid. Check its ID.",
-        "anthropic_http_error": "The Anthropic request was rejected ({code}). Check the API key and API access. Details: {detail}",
-        "anthropic_api_error": "Anthropic API error ({code}): {detail}",
-        "anthropic_network_error": "Could not reach Anthropic before the request timed out. Check your internet connection and network access. Details: {detail}",
+        "anthropic_http_error": "The Anthropic request was rejected ({code}). Check the API key and API access.",
+        "anthropic_api_error": "The Anthropic request failed ({code}); please try again in a little while.",
+        "anthropic_network_error": "Could not reach Anthropic before the request timed out. Check your internet connection and network access.",
         "anthropic_quota": "Anthropic quota or rate limit reached (error 429). Wait a bit, then resume.",
         "anthropic_base_url_empty": "The Anthropic server address (Base URL) is empty.",
         "anthropic_base_url_invalid": "The Anthropic server address is not valid. Enter a full http or https address.",
-        "server_quota": "The server rate-limited the requests (429):\n{detail}",
-        "server_http_error": "HTTP {code} error from the server:\n{detail}",
-        "server_connect_failed": "Could not connect to the server ({url}):\n{detail}",
-        "model_list_failed": "Could not list models from {url}: {detail}",
+        "server_quota": "The server rate-limited the requests; please try again in a little while.",
+        "server_http_error": "The server rejected the request (HTTP {code}); check the key, model, and server address.",
+        "server_connect_failed": "Could not connect to the server; check the server address and internet connection.",
+        "model_list_failed": "Could not list models; check the server address and internet connection.",
         "model_none_returned": "The server returned no model IDs at {url}. Load/select a model on the server or enter its ID in Settings.",
         "model_chat_not_identified": "No model in the server catalog has explicit chat capability metadata. Enter a chat-capable model ID in Settings -> Model; no model was selected automatically.",
-        "key_decrypt_failed": "Failed to decrypt the saved API key (it was probably stored under a different user account):\n{detail}",
+        "key_decrypt_failed": "Failed to decrypt the saved API key; it was probably stored under a different user account. Enter the key again.",
         "legacy_job_archived": "{n} saved page translations from an older version had no target-language metadata. They were preserved, but this language will be translated again to prevent mixing languages.",
     },
     "ar": {
-        'anthropic_api_error': 'خطأ واجهة Anthropic ({code}): {detail}',
+        "anthropic_api_error": "فشل طلب Anthropic ({code})؛ حاول مرة أخرى بعد قليل.",
         'anthropic_base_url_empty': 'عنوان خادم Anthropic (العنوان الأساسي) فارغ.',
         'anthropic_base_url_invalid': 'عنوان خادم Anthropic غير صالح. أدخل عنوان http أو https كاملاً.',
-        'anthropic_http_error': 'رُفض طلب Anthropic ({code}). تحقق من مفتاح الواجهة ووصولها. التفاصيل: {detail}',
+        "anthropic_http_error": "رُفض طلب Anthropic ({code}). تحقق من مفتاح الواجهة ووصولها.",
         'anthropic_key_empty': 'مفتاح Anthropic غير مضبوط. أدخله من زر الإعدادات.',
         'anthropic_key_error': 'مفتاح Anthropic غير صالح. تحقق من المفتاح.',
         'anthropic_key_missing': 'مفتاح Anthropic غير مضبوط.',
         'anthropic_model_error': "نموذج Claude \u200f'{model}' غير متاح لهذا المفتاح أو معرف النموذج غير صالح. تحقق من معرفه.",
-        'anthropic_network_error': 'تعذر الوصول إلى Anthropic قبل انتهاء مهلة الطلب. تحقق من اتصالك بالإنترنت ووصول الشبكة. التفاصيل: {detail}',
+        "anthropic_network_error": "تعذر الوصول إلى Anthropic قبل انتهاء مهلة الطلب. تحقق من اتصالك بالإنترنت ووصول الشبكة.",
         'anthropic_quota': 'بلغت حصة Anthropic أو حد المعدل (خطأ 429). انتظر قليلاً ثم استأنف.',
         'base_url_empty': 'عنوان الخادم (العنوان الأساسي) فارغ.',
         'empty_response': 'أعاد الخادم رداً فارغاً.',
-        'gemini_api_error': 'خطأ واجهة Gemini ({code}): {detail}',
-        'gemini_blocked': 'حجب Google رد Gemini بمرشح سلامة ({reason}). راجع المقطع المصدر أو استخدم نموذجاً/خدمة تسمح بمحتوى هذا الكتاب.',
-        'gemini_error': 'خطأ واجهة Gemini: {detail}',
+        "gemini_api_error": "فشل طلب Gemini ({code})؛ حاول مرة أخرى بعد قليل.",
+        "gemini_blocked": "حجب Google رد Gemini بمرشح سلامة. راجع المقطع المصدر أو استخدم نموذجاً/خدمة تسمح بمحتوى هذا الكتاب.",
+        "gemini_error": "فشل طلب Gemini؛ حاول مرة أخرى بعد قليل.",
         'gemini_fallback': 'كان النموذج الافتراضي مشغولاً؛ نجح الاتصال بالنموذج البديل {model}.',
-        'gemini_http_error': 'رفض Gemini الطلب ({code}). تحقق من مفتاح الواجهة ووصولها والقيود الإقليمية/الشبكية. التفاصيل: {detail}',
+        "gemini_http_error": "رفض Gemini الطلب ({code}). تحقق من مفتاح الواجهة ووصولها والقيود الإقليمية/الشبكية.",
         'gemini_key_empty': 'مفتاح Google غير مضبوط. أدخله من زر الإعدادات.',
         'gemini_key_error': 'مفتاح Gemini غير صالح، أو واجهة Generative Language غير مفعّلة له. تحقق من المفتاح ووصول الواجهة.',
         'gemini_key_missing': 'مفتاح Google غير مضبوط.',
         'gemini_location': 'الوصول إلى Gemini غير متاح أو مقيد من هذا الموقع/العنوان. إذا كنت تتصل من إيران، فقد يكون القيد الإقليمي هو السبب. استخدم شبكة/منطقة مدعومة أو اختر خادماً متوافقاً مع OpenAI.',
         'gemini_model_error': "نموذج Gemini \u200f'{model}' غير متاح لهذا المفتاح أو معرف النموذج غير صالح. تحقق من معرفه، أو اترك النموذج فارغاً لتجربة النموذج الافتراضي.",
-        'gemini_network_error': 'تعذر الوصول إلى Google Gemini قبل انتهاء مهلة الطلب. تحقق من اتصالك بالإنترنت والوكيل/جدار الحماية والتوفر الإقليمي. إذا كنت تستخدم عنواناً إيرانياً، فقد تكون قيود وصول Google متورطة. التفاصيل: {detail}',
+        "gemini_network_error": "تعذر الوصول إلى Google Gemini قبل انتهاء مهلة الطلب. تحقق من اتصالك بالإنترنت والوكيل/جدار الحماية والتوفر الإقليمي. إذا كنت تستخدم عنواناً إيرانياً، فقد تكون قيود وصول Google متورطة.",
         'gemini_no_response': 'لم يصل أي رد من خادم Gemini.',
         'gemini_proxy_invalid': 'يجب أن يبدأ عنوان الوكيل بـ http:// أو https:// وأن يحوي مضيفاً ومنفذاً صالحين.',
         'gemini_quota': 'بلغت حصة Google أو حد المعدل (خطأ 429). انتظر قليلاً ثم استأنف.',
         'gemini_recitation': 'لم يُعد النموذج أي نص بسبب حارس حقوق النشر (finish_reason=RECITATION). عُلّم هذا القسم للمراجعة اليدوية.',
-        'gemini_server_busy': 'لم يجب خادم Google في الوقت المناسب ولم تنفع المحاولات التلقائية. الصفحات المنتهية محفوظة؛ استأنف بعد قليل للمتابعة من المكان نفسه.',
-        'key_decrypt_failed': 'فشل فك تشفير مفتاح الواجهة المحفوظ (ربما حُفظ تحت حساب مستخدم مختلف):\n{detail}',
+        "gemini_server_busy": "النموذج مشغول؛ حاول مرة أخرى بعد قليل.",
+        "model_busy": "النموذج مشغول؛ حاول مرة أخرى بعد قليل.",
+        "engine_error": "تعذر الوصول إلى محرك الترجمة؛ تحقق من الاتصال والإعدادات ثم حاول مرة أخرى بعد قليل.",
+        "key_decrypt_failed": "فشل فك تشفير مفتاح الواجهة المحفوظ؛ ربما حُفظ تحت حساب مستخدم مختلف. أدخل المفتاح مرة أخرى.",
         'legacy_job_archived': '{n} من ترجمات الصفحات المحفوظة من إصدار أقدم لم تكن لها بيانات لغة الهدف. تم الاحتفاظ بها، لكن هذه اللغة ستُترجم من جديد لمنع اختلاط اللغات.',
         'missing_pydantic': 'تبعية pydantic مفقودة. ثبّت متطلبات التطبيق بأمر pip install -r requirements.txt.',
         'model_chat_not_identified': 'لا يحمل أي نموذج في كتالوج الخادم بيانات قدرة محادثة صريحة. أدخل معرف نموذج قادر على المحادثة في الإعدادات ← النموذج؛ لم يُختر أي نموذج تلقائياً.',
         'model_empty': 'أدخل اسم نموذج أو دع التطبيق يكتشف واحداً من الخادم.',
-        'model_list_failed': 'تعذر سرد النماذج من {url}: {detail}',
+        "model_list_failed": "تعذر سرد النماذج؛ تحقق من عنوان الخادم واتصال الإنترنت.",
         'model_none_returned': 'لم يُعد الخادم أي معرف نموذج عند {url}. حمّل/اختر نموذجاً على الخادم أو أدخل معرفه في الإعدادات.',
         'model_not_set': 'لم يُضبط اسم نموذج (الإعدادات ← النموذج).',
         'parse_error': 'تعذر تحليل مخرجات النموذج (JSON غير صالح ولا يوجد body_text قابل للاستخراج).\nالأسباب المحتملة:\n1. النموذج أضعف من أن ينتج مخرجات منظمة — اختر نموذجاً أقوى (لخادم محلي، مثال qwen2.5:14b أو أكبر، أو محرك Gemini).\n2. قُطع الرد — نافذة سياق Ollama الافتراضية صغيرة؛ ارفع num_ctx (مثال: 16384) أو قلّل حجم الجزء.',
-        'server_connect_failed': 'تعذر الاتصال بالخادم ({url}):\n{detail}',
-        'server_error': 'خطأ في الخادم: {detail}',
-        'server_http_error': 'خطأ HTTP {code} من الخادم:\n{detail}',
-        'server_quota': 'حدّ الخادم من الطلبات (429):\n{detail}',
+        "server_connect_failed": "تعذر الاتصال بالخادم؛ تحقق من عنوان الخادم واتصال الإنترنت.",
+        "server_error": "لم يرجع الخادم رداً صحيحاً؛ حاول مرة أخرى بعد قليل.",
+        "server_http_error": "رفض الخادم الطلب (HTTP {code})؛ تحقق من المفتاح والنموذج وعنوان الخادم.",
+        "server_quota": "حدّ الخادم من الطلبات؛ حاول مرة أخرى بعد قليل.",
         'server_stall': 'لم يرسل الخادم أي بيانات لمدة {sec} ثانية؛ المسار العلوي عالق. حاول من جديد أو استخدم نموذجاً/خادماً آخر.',
         'server_timeout': 'انتهت مهلة الاتصال بالخادم.',
         'test_fail': 'فشل الاتصال ❌\n{detail}',
@@ -353,6 +359,18 @@ def msg(key, **kwargs):
     table = _MSGS.get(_UI_LANG, _MSGS["fa"])
     text = table.get(key) or _MSGS["fa"][key]
     return text.format(**kwargs) if kwargs else text
+
+
+def _server_http_message(code):
+    """3.6.7: پیام سادهٔ خطای HTTP سرور؛ بدنهٔ خام هرگز نمایش
+    داده نمی‌شود و شلوغی سرور پیام روشن خودش را دارد."""
+    try:
+        code_int = int(code)
+    except (TypeError, ValueError):
+        code_int = 0
+    if code_int in (500, 502, 503, 504):
+        return msg("model_busy")
+    return msg("server_http_error", code=code)
 
 
 # --------------------------------------------------------------------------
@@ -473,7 +491,7 @@ def decrypt_secret(stored: str) -> str:
         if stored.startswith(_PREFIX_B64):
             return base64.b64decode(stored[len(_PREFIX_B64):]).decode("utf-8")
     except Exception as exc:
-        raise TranslationError(msg("key_decrypt_failed", detail=exc))
+        raise TranslationError(msg("key_decrypt_failed"))
     return stored  # قالب قدیمی: متن ساده
 
 
@@ -2788,10 +2806,12 @@ class BaseEngine:
             )
             ok_text = (out or "").strip()[:60] or ("(خالی)" if get_language() == "fa" else "(فارغ)" if get_language() == "ar" else "(empty)")
             return True, msg("test_ok", reply=ok_text)
+        except CancelledError:
+            raise
         except TranslationError as exc:
             return False, msg("test_fail", detail=str(exc))
-        except Exception as exc:  # noqa: BLE001
-            return False, msg("test_fail", detail=str(exc))
+        except Exception:  # noqa: BLE001
+            return False, msg("test_fail", detail=msg("engine_error"))
 
 
 def _is_connection_refused(exc):
@@ -2881,18 +2901,18 @@ class GeminiEngine(BaseEngine):
         from google.genai.errors import APIError
         config = self._generation_config(system, json_mode)
         models = [self.model]
-        # 3.6.6: در تست اتصال مدل جایگزین هم امتحان نمی‌شود؛ یک
-        # درخواست و نتیجهٔ همان، وگرنه تست دقیقه‌ها طول می‌کشد.
-        # Google may temporarily return 503 for a hot model. Only when using
-        # the shipped default, fall back to another stable structured-output
-        # model; custom model choices remain under the user's control.
-        if (self.model == "gemini-4-hydrogen" and self.allow_fallback
-                and not getattr(self, "test_mode", False)):
+        # 3.6.7: گزینهٔ مدل جایگزین در تست اتصال هم محترم است.
+        # هنگام 503 (و بقیهٔ شلوغی سرور در تست) همان لحظه مدل
+        # جایگزین امتحان می‌شود؛ بدون خواب و تلاش دوباره روی مدل
+        # اصلی، تا سرعت تست حفظ شود. فقط اگر جایگزین هم نشد
+        # پیام سادهٔ شلوغی می‌آید، نه خطای خام جمینای.
+        if self.model == "gemini-4-hydrogen" and self.allow_fallback:
             models.append("gemini-3.8-flash")
-        last_err = None
+        test_mode = bool(getattr(self, "test_mode", False))
         for model_index, model in enumerate(models):
             delay = 5
             try_next_model = False
+            has_next_model = model_index + 1 < len(models)
             for attempt in range(self._max_attempts()):
                 self._check_cancel()
                 try:
@@ -2909,9 +2929,12 @@ class GeminiEngine(BaseEngine):
                 except CancelledError:
                     raise
                 except APIError as err:
-                    last_err = err
                     detail = str(err)
                     folded = detail.casefold()
+                    try:
+                        code_int = int(err.code)
+                    except (TypeError, ValueError):
+                        code_int = 0
                     code = str(err.code)
                     if any(marker in folded for marker in (
                         "user location is not supported", "location is not supported",
@@ -2927,42 +2950,46 @@ class GeminiEngine(BaseEngine):
                         "model", "not found", "not supported for generatecontent",
                     )):
                         raise TranslationError(msg("gemini_model_error", model=model)) from err
-                    max_attempts = 0 if err.code in (429, 504) else 3
-                    if err.code in (429, 500, 502, 503, 504) and attempt < max_attempts:
-                        self._sleep_cancellable(delay)
-                        delay *= 2
-                        continue
-                    if err.code == 429:
+                    if code_int == 429:
                         # 3.5.18: quota is gone; retrying or switching
                         # model on the same account only burns more.
                         raise QuotaExhaustedError(msg("gemini_quota")) from err
-                    if err.code in (500, 502, 503, 504):
-                        if model_index + 1 < len(models):
+                    if code_int in (500, 502, 503, 504):
+                        if has_next_model and (
+                                test_mode or code_int in (503, 504)):
+                            try_next_model = True
+                            break
+                        if not test_mode and code_int in (500, 502, 503) \
+                                and attempt < 3:
+                            self._sleep_cancellable(delay)
+                            delay *= 2
+                            continue
+                        if has_next_model:
                             try_next_model = True
                             break
                         raise TransientServerError(
-                            msg("gemini_server_busy"), code=err.code
+                            msg("model_busy"), code=code_int
                         ) from err
                     if code in ("400", "401", "403", "404"):
-                        raise TranslationError(msg("gemini_http_error", code=code, detail=detail)) from err
+                        raise TranslationError(
+                            msg("gemini_http_error", code=code)) from err
                     raise TranslationError(
-                        msg("gemini_api_error", code=err.code, detail=err)
+                        msg("gemini_api_error", code=err.code)
                     ) from err
                 except Exception as err:  # noqa: BLE001
-                    last_err = err
-                    if attempt + 1 < self._max_attempts():
+                    if not test_mode and attempt + 1 < self._max_attempts():
                         self._sleep_cancellable(delay)
                         delay *= 2
                         continue
-                    if model_index + 1 < len(models):
+                    if has_next_model and not test_mode:
                         try_next_model = True
                         break
                     raise TranslationError(
-                        msg("gemini_network_error", detail=err)
+                        msg("gemini_network_error")
                     ) from err
             if try_next_model:
                 continue
-        raise TranslationError(msg("gemini_error", detail=last_err))
+        raise TranslationError(msg("gemini_error"))
 
     def test(self):
         ok, message = super().test()
@@ -3058,7 +3085,7 @@ class OpenAICompatEngine(BaseEngine):
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             raise TranslationError(
                 f"{msg('model_not_set')}\n{msg('model_empty')}\n"
-                f"{msg('model_list_failed', url=url, detail=exc)}"
+                f"{msg('model_list_failed')}"
             ) from exc
         items = payload.get("data", []) if isinstance(payload, dict) else []
         if not items and isinstance(payload, dict):
@@ -3129,7 +3156,7 @@ class OpenAICompatEngine(BaseEngine):
                     pass
                 if exc.code == 429:
                     raise QuotaExhaustedError(
-                        msg("server_quota", detail=body)
+                        msg("server_quota")
                     ) from exc
                 if exc.code in (500, 502, 503) and attempt + 1 < self._max_attempts():
                     self._sleep_cancellable(delay)
@@ -3137,21 +3164,20 @@ class OpenAICompatEngine(BaseEngine):
                     last_error = exc
                     continue
                 raise TranslationError(
-                    msg("server_http_error", code=exc.code, detail=body)
+                    _server_http_message(exc.code)
                 ) from exc
             except urllib.error.URLError as exc:
                 last_error = exc
                 if _is_connection_refused(exc):
                     raise TranslationError(
-                        msg("server_connect_failed", url=self.base_url,
-                            detail=exc.reason)
+                        msg("server_connect_failed")
                     ) from exc
                 if attempt + 1 < self._max_attempts():
                     self._sleep_cancellable(delay)
                     delay *= 2
                     continue
                 raise TranslationError(
-                    msg("server_connect_failed", url=self.base_url, detail=exc.reason)
+                    msg("server_connect_failed")
                 ) from exc
             except TimeoutError as exc:
                 # 3.4.19: تایم‌اوت خواندن یعنی بالادست گیر کرده است؛
@@ -3170,8 +3196,8 @@ class OpenAICompatEngine(BaseEngine):
                     delay *= 2
                     continue
                 raise TranslationError(
-                    msg("server_error", detail=last_error)) from exc
-        raise TranslationError(msg("server_error", detail=last_error))
+                    msg("server_error")) from exc
+        raise TranslationError(msg("server_error"))
 
     @staticmethod
     def _extract_content(resp):
@@ -3247,12 +3273,11 @@ class OpenAICompatEngine(BaseEngine):
                     rejected_all = False
                     if exc.code == 429:
                         raise QuotaExhaustedError(
-                            msg("server_quota", detail=exc.body[:300])) from exc
+                            msg("server_quota")) from exc
                     if exc.code in (500, 502, 503) and attempt + 1 < self._max_attempts():
                         break
                     raise TranslationError(
-                        msg("server_http_error", code=exc.code,
-                            detail=exc.body[:300])) from exc
+                        _server_http_message(exc.code)) from exc
                 except TranslationError:
                     # سکوت/تایم‌اوت (server_stall) — بدون تلاش مجدد
                     raise
@@ -3268,9 +3293,7 @@ class OpenAICompatEngine(BaseEngine):
                     # 3.5.8: اتصال ردشده (سرور محلی خاموش) قطعی است؛
                     # retry فقط تست اتصال را ۴۶ ثانیه می‌کرد.
                     if _is_connection_refused(exc):
-                        raise TranslationError(msg(
-                            "server_connect_failed", url=self.base_url,
-                            detail=getattr(exc, "reason", exc))) from exc
+                        raise TranslationError(msg("server_connect_failed")) from exc
                     # قطع اتصال (سریع و مشخص) مثل قبل دوباره تلاش می‌شود؛
                     # سکوتِ بدون داده این‌جا نمی‌آید (server_stall است).
                     last_error = exc
@@ -3283,23 +3306,17 @@ class OpenAICompatEngine(BaseEngine):
                 delay *= 2
                 continue
             if isinstance(last_error, urllib.error.URLError):
-                raise TranslationError(msg(
-                    "server_connect_failed", url=self.base_url,
-                    detail=last_error.reason)) from last_error
+                raise TranslationError(msg("server_connect_failed")) from last_error
             if isinstance(last_error, _HTTPStatusError):
-                raise TranslationError(msg(
-                    "server_http_error", code=last_error.code,
-                    detail=last_error.body[:300])) from last_error
-            raise TranslationError(msg("server_error", detail=last_error))
+                raise TranslationError(_server_http_message(last_error.code)) from last_error
+            raise TranslationError(msg("server_error"))
         # 3.6.6: در تست اتصال بعد از شکست استریم، مسیر غیراستریمی
         # با تلاش‌های خودش شروع نمی‌شود؛ همان خطا همان‌جا برمی‌گردد.
         if getattr(self, "test_mode", False) and last_error is not None:
             if isinstance(last_error, _HTTPStatusError):
-                raise TranslationError(msg(
-                    "server_http_error", code=last_error.code,
-                    detail=last_error.body[:300])) from last_error
+                raise TranslationError(_server_http_message(last_error.code)) from last_error
             raise TranslationError(
-                msg("server_error", detail=last_error)) from last_error
+                msg("server_error")) from last_error
         # سرور استریم را رد کرد: مسیر غیراستریمی قبلی
         if json_mode:
             # درخواست JSONِ ساختاریافته؛ بعضی سرورها پشتیبانی نمی‌کنند → تلاش مجدد بدون آن
@@ -3512,9 +3529,7 @@ class OpenAICompatEngine(BaseEngine):
             if not reachable:
                 return False, msg(
                     "test_fail",
-                    detail=msg("server_connect_failed",
-                               url=self.base_url,
-                               detail="local server is not reachable"))
+                    detail=msg("server_connect_failed"))
         # 3.6.6: تست اتصال فقط یک درخواست می‌فرستد. پیش از این اول
         # تست تک‌کلمه‌ای و بعد تست JSON می‌رفت و هر کدام چهار تلاش
         # با خواب داشتند؛ روی سرور لوکال کند، تست تا سقف ۱۲۰ ثانیه
@@ -3528,8 +3543,12 @@ class OpenAICompatEngine(BaseEngine):
             )
             if not isinstance(parse_json_response(raw), dict):
                 return False, msg("test_json_fail")
+        except CancelledError:
+            raise
         except TranslationError as exc:
             return False, msg("test_fail", detail=str(exc))
+        except Exception:  # noqa: BLE001
+            return False, msg("test_fail", detail=msg("engine_error"))
         message = msg("test_ok", reply="OK")
         if "localhost" in self.base_url or "127.0.0.1" in self.base_url:
             message += msg("test_local_hint")
@@ -3603,8 +3622,10 @@ class AnthropicEngine(BaseEngine):
                     delay *= 2
                     last_error = exc
                     continue
+                if exc.code in (500, 502, 503, 504):
+                    raise TranslationError(msg("model_busy")) from exc
                 raise TranslationError(
-                    msg("anthropic_http_error", code=exc.code, detail=body)
+                    msg("anthropic_http_error", code=exc.code)
                 ) from exc
             except urllib.error.URLError as exc:
                 last_error = exc
@@ -3613,7 +3634,7 @@ class AnthropicEngine(BaseEngine):
                     delay *= 2
                     continue
                 raise TranslationError(
-                    msg("anthropic_network_error", detail=exc.reason)
+                    msg("anthropic_network_error")
                 ) from exc
             except TimeoutError as exc:
                 # 3.4.19: تایم‌اوت خواندن یعنی بالادست گیر کرده است؛
@@ -3621,7 +3642,7 @@ class AnthropicEngine(BaseEngine):
                 # برابر می‌کند (600 ثانیه × ۴ تلاش، بی‌صدا). همان‌جا
                 # با خطای واضح تمام شو.
                 raise TranslationError(msg("server_timeout")) from exc
-        raise TranslationError(msg("anthropic_network_error", detail=last_error))
+        raise TranslationError(msg("anthropic_network_error"))
 
     @staticmethod
     def _extract_text(resp):
@@ -3975,13 +3996,13 @@ def translate_page(engine, page_obj, cfg, direction, context_tail="",
         if should_continue and not should_continue():
             raise CancelledError()
         if quota_stop.is_set():
-            raise QuotaExhaustedError(msg("server_quota", detail=""))
+            raise QuotaExhaustedError(msg("server_quota"))
         # 3.5.21: سقف هم‌زمانی سراسری؛ انتظار برای جا لغوپذیر است.
         while not _REQUEST_SEMAPHORE.acquire(timeout=0.1):
             if should_continue and not should_continue():
                 raise CancelledError()
             if quota_stop.is_set():
-                raise QuotaExhaustedError(msg("server_quota", detail=""))
+                raise QuotaExhaustedError(msg("server_quota"))
         before = getattr(engine, "request_count", 0) or 0
         try:
             result = engine.generate(*args, **kwargs)

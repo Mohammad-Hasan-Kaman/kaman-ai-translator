@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.7 (2026-12-15)
+
+- Engine errors are never shown raw: a Gemini 503 in the connection test printed the full English UNAVAILABLE payload, because test mode's single attempt exhausted the retry loop and fell through to the raw final error. Server-busy errors (500/502/503/504) now show a simple localized message — the model is busy, try again in a little while — in Persian, English and Arabic, and every other engine error (Gemini, OpenAI-compatible, Anthropic, model listing, connection and key errors) shows a simple localized message with no raw server body or exception text.
+- The Gemini fallback-model option is honored in the connection test again: on 503 the fallback model is tried immediately in both the test and translation, with no sleep or same-model retries, so the test stays fast; the simple busy message appears only if the fallback also fails.
+
 ## 3.6.6 (2026-12-15)
 
 - The connection test gave no answer: it sent two generate requests (a one-word test, then a JSON test), each with up to four attempts and backoff sleeps, and route resolution and the test each got the full 120-second budget, so on a slow local server the test ran to the cap with no result and the pill hold froze the monitor for minutes. The test now sends a single request in a dedicated test mode — no retries, no fallback model, short stream/post caps — each phase gets only the remaining budget, and a fresh engine from the location retry inherits cancel and test mode. The 120-second cap, cancel, live elapsed counting and the fixed pill during the test are unchanged.

@@ -93,7 +93,7 @@ def test_small_chunk_retries_then_succeeds(monkeypatch):
 
 def test_final_message_is_simple_persian():
     core.set_language("fa")
-    message = core.msg("gemini_server_busy")
+    message = core.msg("model_busy")
     assert "504" not in message
     assert "DEADLINE" not in message
-    assert "ذخیره" in message
+    assert message == "مدل شلوغ است؛ کمی بعد دوباره امتحان کنید."
