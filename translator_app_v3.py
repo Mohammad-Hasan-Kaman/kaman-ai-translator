@@ -1910,19 +1910,26 @@ class ApiTestWorker(QThread):
                      or time.monotonic() < self._deadline))
 
     def _run_test(self, box):
-        try:
-            engine = _make_engine_with_route(
-                self.cfg, budget_s=self.timeout_s,
-                lock_timeout_s=self.timeout_s)
-            engine.should_continue = self._continue
-            (ok, msg), _engine = _call_with_location_retry(
-                self.cfg, engine, lambda e: e.test(),
-                should_continue=self._continue,
-                budget_s=self.timeout_s,
-                lock_timeout_s=self.timeout_s)
-            box["result"] = (ok, msg)
-        except BaseException as exc:  # noqa: BLE001
-            box["error"] = exc
+        # 3.6.3: برچسب اتصال حین تست نوسان نمی‌کند. حل مسیر و تلاش
+        # اجباری تونل وضعیت‌های میانی منتشر می‌کنند (در حال بررسی،
+        # مستقیم، دوباره در حال بررسی، اتصال امن) و تیک مانیتور هم
+        # وسطشان می‌آید؛ همه نگه داشته می‌شوند و فقط وضعیت واقعی
+        # نهایی در پایان تست یک بار به برچسب می‌رسد. نگه‌داری روی
+        # همین ترد واقعی است، پس لغو هم وضعیت میانی آزاد نمی‌کند.
+        with tunnel.TunnelManager.get().hold_status():
+            try:
+                engine = _make_engine_with_route(
+                    self.cfg, budget_s=self.timeout_s,
+                    lock_timeout_s=self.timeout_s)
+                engine.should_continue = self._continue
+                (ok, msg), _engine = _call_with_location_retry(
+                    self.cfg, engine, lambda e: e.test(),
+                    should_continue=self._continue,
+                    budget_s=self.timeout_s,
+                    lock_timeout_s=self.timeout_s)
+                box["result"] = (ok, msg)
+            except BaseException as exc:  # noqa: BLE001
+                box["error"] = exc
 
     def run(self):
         self._deadline = time.monotonic() + self.timeout_s

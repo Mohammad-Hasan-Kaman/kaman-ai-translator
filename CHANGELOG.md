@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.3 (2026-12-15)
+
+- The connection pill no longer oscillates during the connection test (checking, direct, checking again, secure connection). Intermediate route decisions and monitor ticks during the test are held back, and only the real final state is shown once the test finishes. The per-provider pill contract is unchanged: secure connection only when the current provider is not directly reachable.
+
 ## 3.6.2 (2026-12-15)
 
 - Targeted agreement and pronoun-gender repair pass for Arabic/French directions and the three directions measured just under the quality bar (fa2ar, fa2fr, ar2fr): a second pass fixes only pronoun reference, gender/number agreement and tense, with a strict acceptance gate (numbers, footnote markers and paragraph count must not change). Two different people never merge, and gender-neutral Persian او keeps one consistent gender. Healthy directions get no extra request.

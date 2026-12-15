@@ -44,6 +44,7 @@ httpx[socks]، نه PySocks): Gemini از plumbing موجودِ proxy استفا
 رابط کاربری از طریق callbackهای on_status/on_log به آن وصل می‌شود.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -586,6 +587,13 @@ class TunnelManager:
         # کرده است (اصلی یا جایگزین کاربر، 3.5.10)؛ None یعنی هنوز
         # حل نشده و identity_dir() پوشهٔ اصلی را می‌دهد.
         self._identity_dir = None
+        # 3.6.3: نگه‌داشتن انتشار وضعیت (تست اتصال). حین نگه‌داری،
+        # _emit وضعیت آخر را ذخیره می‌کند ولی on_status صدا زده
+        # نمی‌شود؛ هنگام آزاد شدن بیرونی‌ترین نگه‌داری فقط وضعیت
+        # نهایی یک بار می‌رسد تا برچسب اتصال نوسان نکند.
+        self._status_hold_depth = 0
+        self._status_hold_lock = threading.Lock()
+        self._held_status = None
 
     def _set_route(self, provider, base_url, mode):
         """ثبت تصمیمِ مسیر برای ارائه‌دهنده/آدرس/حالتِ داده‌شده."""
@@ -696,6 +704,32 @@ class TunnelManager:
             except Exception:
                 pass
 
+    @contextlib.contextmanager
+    def hold_status(self):
+        """انتشار وضعیت به رابط را تا پایان بلوک نگه دار (3.6.3).
+
+        وضعیت‌های میانی (در حال بررسی/مستقیم/دوباره در حال بررسی)
+        به برچسب اتصال نمی‌رسند؛ فقط وضعیت واقعی نهایی هنگام آزاد
+        شدن بیرونی‌ترین نگه‌داری یک بار منتشر می‌شود. last_status
+        در تمام مدت به‌روز می‌ماند تا نگهبان مرگ تونل کور نشود.
+        """
+        with self._status_hold_lock:
+            self._status_hold_depth += 1
+        try:
+            yield
+        finally:
+            status = None
+            with self._status_hold_lock:
+                self._status_hold_depth -= 1
+                if self._status_hold_depth == 0:
+                    status = self._held_status
+                    self._held_status = None
+            if status is not None and self.on_status:
+                try:
+                    self.on_status(status)
+                except Exception:
+                    pass
+
     def _emit(self, extra=None):
         # 3.4.18: هر انتشار، «آخرین بررسی» را همان‌جا می‌زند — پیش از
         # این فقط مسیرهای ensure/teardown زمان می‌زدند و تیک دوره‌ای
@@ -723,7 +757,11 @@ class TunnelManager:
         if extra:
             status.update(extra)
         self.last_status = dict(status)
-        if self.on_status:
+        with self._status_hold_lock:
+            held = self._status_hold_depth > 0
+            if held:
+                self._held_status = dict(status)
+        if not held and self.on_status:
             try:
                 self.on_status(status)
             except Exception:
