@@ -269,6 +269,3 @@ libraries (PyQt6/Qt 6, PyMuPDF/MuPDF, Pillow, the Google Gen AI SDK
 and Pydantic) and the Python runtime. Full texts and source links
 are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and ship in
 the installer.
-![Kaman AI Translator](assets/translator-banner.jpg)
-
-<p 
