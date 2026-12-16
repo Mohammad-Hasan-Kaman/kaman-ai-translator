@@ -1,3 +1,7 @@
+![Kaman AI Translator](assets/translator-banner.jpg)
+
+<p align="center">Telegram channel: <a href="https://t.me/mohaka_programmer">@mohaka_programmer</a></p>
+
 # Kaman AI Translator
 
 **Translate a whole PDF or EPUB book — one page or the entire book — between Persian, English, Arabic and French, using the AI provider you choose.**
@@ -14,7 +18,6 @@ finished page immediately so you can pause, resume, or recover after a
 quota stop without losing work.
 
 - Website: [mhkaman.com](https://mhkaman.com)
-- Telegram channel: [@mohaka_programmer](https://t.me/mohaka_programmer)
 - Download: the Windows installer attached to the
   [latest release](../../releases/latest) — the installer is the only
   file you need, and the only executable published with each release.
@@ -261,3 +264,6 @@ libraries (PyQt6/Qt 6, PyMuPDF/MuPDF, Pillow, the Google Gen AI SDK
 and Pydantic) and the Python runtime. Full texts and source links
 are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and ship in
 the installer.
+![Kaman AI Translator](assets/translator-banner.jpg)
+
+<p 
