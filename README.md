@@ -156,7 +156,7 @@ you configured** (and for the "Get key" page window described above):
 
 - **Automatic (default):** your own connection is tried first; the
   secure route opens only when the provider is actually unreachable.
-  Local servers always stay direct.
+  Local servers stay direct by default; an optional localhost setting, off unless you turn it on, can route a local service's own upstream traffic through the secure connection while the app itself still talks to localhost directly.
 - **Always secure / Always direct:** you can force either behaviour.
   With "Always direct" the secure connection stays fully off.
 - The header badge always shows the real current route in plain words
