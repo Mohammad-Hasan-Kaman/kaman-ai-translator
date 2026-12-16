@@ -9,6 +9,11 @@
 Works with Gemini, Anthropic Claude, or any OpenAI-compatible server.
 The interface is available in Persian, English and Arabic.
 
+**No separate VPN is needed.** If your provider is filtered or
+sanctioned on your connection, the app's optional built-in secure
+connection reaches it for you — used only for this app's own provider
+requests. If your provider is reachable directly, it stays off.
+
 Kaman AI Translator is a Windows desktop app for long documents. A chat
 window loses context, drifts in terminology from chapter to chapter, and
 loses everything when it crashes. This app is built around those failure
