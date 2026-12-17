@@ -1,5 +1,10 @@
 # Changelog
 
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## 3.6.18 (2026-12-15)
 
 - Three owner reports fixed together. (1) Mouse cursor wrong again after saving settings: the settings dialog closes under a stationary mouse that is usually over a text panel, and the cursor refresh pushed and popped Arrow, leaving the visible OS cursor as Arrow even over the translation box - the one place the I-beam belongs - until the mouse crossed a widget boundary; the stored shapes were right, the visible one was wrong, exactly after a save. The refresh now pushes the shape that belongs under the mouse, the cursor contract (I-beam only in the translation box, arrow everywhere else) is re-asserted on settings save/close and on theme re-apply, and if it still does not hold the app tells the user to close and reopen it instead of continuing with a broken cursor. (2) Whole-book translation went to the next page before finishing the current one, for OpenAI, Claude and Gemini alike (parallel pages since 3.5.21: page 95 could be seen while 93/94 were still translating). Pages now translate strictly one at a time in order for every provider: a page is fully translated, saved and delivered before the next page starts, and the context tail chains from the previous page. (3) The tunnel dropping mid-book killed the translation. It now rebuilds itself - even when the using-tunnel flag was stale and the helper process dead, which the old forced-ensure mistook for "already up" - and the same page continues with a fresh engine on the correct route (a local engine stays direct to localhost with the tunnel only for the local service's upstream, on the same fixed port; other providers go through the new tunnel proxy), bounded to three recoveries per page so quota is never burned by an endless retry. The periodic monitor also no longer kills the tunnel under an in-flight request when its probe fails; if the tunnel is really dead the translation watchdog sees it and the rebuild-and-continue path handles it. No option was removed and settings/keys are untouched.
@@ -11,9 +16,23 @@
 ## 3.6.16 (2026-12-15)
 
 - Mouse cursor fixed at the root, with the owner's contract kept: I-beam only inside the translation box, the normal arrow everywhere else, and settings text inputs keep their own I-beam. The running instance was proven to be 3.6.15, so the GitHub logic restored there really was what he saw: Qt puts an I-beam on every QTextEdit viewport at construction, so both read-only panels showed the typing cursor. The shape is now declared once at construction on each panel's viewport only (source arrow, translation I-beam) - never on the widget itself, so scrollbars and frames inherit the arrow - with no subclass, timer, whole-window sweep or event filter. Probes on this Qt build show Qt does not re-assert the viewport shape on enter/hover/move/press/drag/focus, theme/language change, show/hide, or settings open/close/save, so the earlier layered repairs were fighting a re-assertion that does not happen and only added flicker and inherited I-beams on scrollbars/containers. Selectable settings labels keep the arrow. Closing the settings dialog or returning from the file dialog now also forces Qt to recompute the OS cursor for the widget under a stationary mouse, so a stale shape from the closed dialog cannot linger. Selection/copy, the 3.6.14 crash guard, the 3.6.13 layout repair and every option are unchanged.
+
 ## 3.6.15 (2026-12-15)
 
 - Mouse-cursor logic reverted, at the owner's order, to exactly the last GitHub release (3.4.15): both text panels are plain QTextEdit again and the app sets no widget cursor anywhere; the only cursor code left is the wait-cursor override during long operations, as in 3.4.15. Every later cursor repair is discarded (3.5.12 arrow on read-only panels, 3.5.13 hover re-assert, 3.5.14 post-settings enforcement, 3.5.22 whole-window sweep, 3.5.23 fixed-cursor subclass, 3.6.14 whole-window contract). Everything else is unchanged, including the 3.6.14 crash guard and the 3.6.13 layout repair.
+
+## 3.6.14 (2026-12-15)
+
+- Crash guard: the app had no error guard, so an unhandled exception in a
+  Qt slot killed the whole program (the same crash signature had occurred
+  six times that day across 3.6.2–3.6.9). Slot and thread errors are now
+  logged to `crash.log` in the config folder and the app stays alive.
+  Closing is also safer: running workers are detached cleanly instead of
+  being dropped with the window.
+- Mouse-cursor contract enforced across the whole main window (I-beam only
+  in the translation box, arrow everywhere else, including scrollbars and
+  containers). This approach was replaced again in 3.6.15/3.6.16; the crash
+  guard remains.
 
 ## 3.6.13 (2026-12-15)
 
@@ -70,7 +89,7 @@
 ## 3.6.1 (2026-12-15)
 
 - All 12 translation directions measured on the same sample and hardened to the same quality bar: shared prompt rules for verb strength (show is not prove), tense, singular/plural, rebuild-vs-recall distinctions, quote integrity and a final native-editor proofread, plus target-language specifics for Persian, Arabic, French and English.
-- Deterministic output cleanup: citation markers stay attached in one consistent form, and measured Persian errors (بر مرور زمان, می‌آریم, خاطرات کودکانه, stray tashdid) are fixed in post-processing.
+- Deterministic output cleanup: citation markers stay attached in one consistent form, and measured Persian errors (measured wording errors and stray diacritics) are fixed in post-processing.
 
 ## 3.6.0 (2026-12-15)
 
@@ -90,6 +109,62 @@
 
 - Fixed the typing cursor returning in the main window again: the cursor guard now sweeps the whole main window on every relevant event and on a light timer, so a reset after Settings closes, a theme/language change, or opening a file cannot survive even with a stationary mouse. I-beam stays only in the translation box; settings inputs keep theirs.
 
+## 3.5.21 (2026-12-14)
+
+- Parallel translation: sections of a page, and whole-book pages, now
+  translate in parallel with a global cap of 3 simultaneous model requests
+  in all three engines — same total request count and quality, much less
+  waiting (a dense max-quality page about half the time, a whole book up
+  to about 3x faster). A user-set request delay keeps the old sequential
+  spacing exactly. Note: whole-book page order was tightened again in
+  3.6.18, where pages went back to strictly one at a time in order.
+
+## 3.5.20 (2026-12-14)
+
+- Instant cancel: cancelling a translation no longer waits for the
+  in-flight request, the review pass or retry sleeps. The in-flight
+  request is abandoned, saved pages stay untouched, and single-page
+  translation got a cancel button too.
+
+## 3.5.19 (2026-12-14)
+
+- Output layout: fixed reading order on two-column pages (full-width
+  headings and footnotes no longer land mid-text), footnotes are separated
+  from the body instead of mixing into it, section headings no longer glue
+  to footnote numbers, and mixed Latin/Persian digits and quote boundaries
+  render correctly.
+
+## 3.5.18 (2026-12-14)
+
+- Quota guard: a quota error (429) now stops immediately in all three
+  engines — no retry and no fallback model on the same exhausted account —
+  with a simple localized message and saved pages kept for resume. Each
+  section has a hard 8-minute cap, retries are spaced wider, and the real
+  request count for the current page is shown live.
+- Arabic interface language added (278 UI strings and 48 core messages),
+  with right-to-left layout alongside Persian; English stays left-to-right.
+
+## 3.5.17 (2026-12-14)
+
+- Transient server errors (Gemini 500/502/503/504) no longer dead-end a
+  page: fewer attempts on the same large request, a large section is
+  split smaller and continued, and the raw English server detail is
+  replaced by a simple localized message.
+
+## 3.5.16 (2026-12-14)
+
+- Output formatting: raw Markdown markers from model replies are converted
+  to final plain text in every direction, footnote definitions move to the
+  end of the page numbered like their markers, Latin titles and names
+  inside Persian text are direction-isolated so word order and punctuation
+  render correctly, and Persian punctuation is normalized.
+
+## 3.5.15 (2026-12-14)
+
+- Connection name order: the secure connection now tries `chatgpt.com`
+  first, then `grok.com`, then `scopus.com`, on every path, so a filtered
+  first name falls through to the next instead of failing.
+
 ## 3.5.14 (2026-12-13)
 
 - Fixed the typing cursor returning in the main window after uploading a file and opening/closing Settings: the arrow is now re-asserted after Qt's own mouse handling, and no I-beam is allowed anywhere in the main window.
@@ -100,10 +175,10 @@
 
 ## 3.5.12 (2026-12-13)
 
-- نشانگر موس روی پنل‌های فقط‌خواندنی متن مبدأ و خروجی ترجمه دیگر
-  به حالت تایپ (I-beam) درنمی‌آید و پیکان اصلی می‌ماند؛ نشانگر تایپ
-  فقط روی ورودی‌های متنی واقعی تنظیمات است. انتخاب و کپی متن
-  خروجی همچنان کار می‌کند.
+- The mouse cursor over the read-only source and translation panels no
+  longer turns into the typing (I-beam) cursor; it stays the normal
+  arrow. The typing cursor appears only over real text inputs in
+  Settings. Selecting and copying the output still works.
 
 ## 3.5.11 (2026-12-13)
 
@@ -116,93 +191,441 @@
 
 ## 3.5.10 (2026-12-13)
 
-- «اتصال امن برقرار نشد» وقتی فایل‌های هویت اتصال امن مالکشان Administrators مانده و کاربر عادی حتی جابه‌جایشان هم نمی‌تواند بکند، دیگر نردبان را نمی‌کشد: همهٔ تلاش‌ها (gool و h3 و h2 و بقیه) به زیرپوشهٔ هویتیِ متعلق به کاربر در همان پوشهٔ aether می‌روند و اتر آنجا هویت تازه می‌سازد؛ انتخاب ثبت می‌شود تا اجرای بعدی همان هویت گرم را ادامه دهد و فایل‌های قفل‌شدهٔ اصلی دست نمی‌خورند.
-- برنامه تک‌نمونه‌ای شد: اجرای دوم — حتی نسخهٔ دیگری با نام exe متفاوت — نمونهٔ دوم با تونل دوم نمی‌سازد؛ پنجرهٔ موجود جلو می‌آید یا با پیام روشن بسته می‌شود. موتکس نام‌دار مستقل از نام exe و نسخه است.
+- "Secure connection could not be established" no longer drags the
+  route ladder when the secure-connection identity files are owned by
+  Administrators and a normal user cannot even move them: every attempt
+  (gool, h3, h2 and the rest) now goes to a user-owned identity
+  subfolder inside the same aether folder, where Aether creates a fresh
+  identity; the choice is recorded so the next run continues with the
+  same warm identity, and the locked original files are left untouched.
+- The app is now single-instance: a second launch — even another
+  version with a different exe name — does not create a second instance
+  with a second tunnel; the existing window comes to the front, or the
+  second launch closes with a clear message. The named mutex is
+  independent of the exe name and version.
+
+## 3.5.9 (2026-12-13)
+
+- Secure-connection attempts can no longer hang on an interactive question
+  from the bundled core: the transport is pinned on every attempt
+  (including MASQUE over HTTP/3), IPv4 is pinned, and the helper's input is
+  closed so no question can wait forever.
 
 ## 3.5.8 (2026-12-13)
 
-- اصلاح گیر کردن «در حال بررسی» و تست اتصال: فایل‌های هویت اتصال امن اگر از اجرای elevated قبلی با مالک Administrators مانده باشند، پیش از نردبان کنار گذاشته می‌شوند تا اتر هویت تازه با مالکیت کاربر بسازد (علت Access is denied). نردبان مسیر سقف کلی دارد و بعد از دو مرگ پیاپی با همان خطای محلی با خطای روشن تمام می‌شود، نه بعد از هشت‌ونیم دقیقه.
+- Fixed the stuck "Checking" state and connection test: if the
+  secure-connection identity files are left owned by Administrators
+  from an earlier elevated run, they are set aside before the ladder so
+  Aether creates a fresh user-owned identity (the cause of "Access is
+  denied"). The route ladder has an overall cap and, after two
+  consecutive deaths with the same local error, ends with a clear error
+  instead of after eight and a half minutes.
 
 ## 3.5.7 (2026-12-13)
 
-- گزینهٔ «بازنشانی به تنظیمات پیش‌فرض» به تنظیمات اضافه شد، هم‌تراز با کمند: با تأیید روشن، همهٔ گزینه‌ها به پیش‌فرض برمی‌گردند (تم و زبان هم)، ولی کلیدهای API، آدرس‌های سرور و پروفایل موتورها حفظ می‌شوند و مدل Gemini روی gemini-4-hydrogen می‌نشیند. نتیجه همان لحظه روی دیسک ثبت و در همان پنجره نشان داده می‌شود.
+- A "Reset to default settings" option was added to Settings, matching
+  Kamand: after a clear confirmation, every option returns to its
+  default (theme and language too), but API keys, server addresses and
+  engine profiles are kept, and the Gemini model is set to
+  gemini-4-hydrogen. The result is written to disk immediately and
+  shown in the same window.
 
 ## 3.5.6 (2026-12-13)
 
-- مهاجرت مدل Gemini کامل شد: پروفایل موجودی که روی هر مدل قدیمی شناخته‌شده مانده باشد (از جمله gemini-3.6-flash که دستی انتخاب شده باشد) هنگام بالا آمدن به gemini-4-hydrogen ارتقا پیدا می‌کند و روی دیسک ثبت می‌شود؛ مدل سفارشی ناشناخته دست نمی‌خورد.
+- Gemini model migration completed: an existing profile left on any
+  known old model (including a manually chosen gemini-3.6-flash) is
+  upgraded to gemini-4-hydrogen on startup and recorded on disk; an
+  unknown custom model is left untouched.
 
 ## 3.5.5 (2026-12-13)
 
-- باز شدن تنظیمات دیگر دیالوگ را هر بار از صفر نمی‌سازد: یک نمونهٔ آماده بعد از بالا آمدن برنامه در پس‌زمینه پیش‌ساخته و نگه داشته می‌شود و کلیک روی «تنظیمات» فقط همان را نشان می‌دهد؛ بستن هم پنهانش می‌کند. وضعیت گزینه‌ها هنگام هر نمایش از تنظیمات فعلی تازه می‌شود و با تغییر تم یا زبان نمونهٔ تازه ساخته می‌شود.
-- هسته‌های همراه با آخرین نسخهٔ رسمی نصب می‌شوند: اتر 2.5.0 (هش باینری با ریلیز رسمی یکی است) و فهرست سرورهای سایفون منتشرشده در 2026-12-13 با ۴۲۲ ورودی و امضای بررسی‌شده. نصب، هستهٔ تازه‌تری را که کاربر داخل برنامه آپدیت کرده پایین نمی‌آورد.
+- Opening Settings no longer builds the dialog from scratch every
+  time: a ready instance is pre-built in the background after startup
+  and kept; clicking "Settings" only shows it, and closing hides it.
+  Option states are refreshed from the current settings on every show,
+  and a fresh instance is built when the theme or language changes.
+- Bundled cores are installed at the latest official version: Aether
+  2.5.0 (binary hash identical to the official release) and the Psiphon
+  server list published 2026-12-13 with 422 entries and a verified
+  signature. Installing never downgrades a newer core the user updated
+  inside the app.
 
 ## 3.5.4 (2026-12-13)
 
-- سکتهٔ باز شدن تنظیمات برطرف شد: محتوای پنجره پیش از نمایش کامل نقاشی می‌شود و انیمیشن باز شدن ویندوز برای این پنجره خاموش است؛ دیگر پنجرهٔ کوچک خالی پیش از تنظیمات دیده نمی‌شود و پنجره یک‌باره با اندازه و جای نهایی باز می‌شود.
-- آپدیتر هسته‌ها پیشرفت نصب را زنده و مرحله‌ای نشان می‌دهد (بررسی، دانلود، بررسی درستی فایل، نصب، تست سلامت) و وضعیت با تعویض تب می‌ماند؛ بعد از نصب موفق همان لحظه «به‌روز است» و نسخهٔ تازه نشان داده می‌شود و نیازی به بررسی دستی نیست.
+- The Settings-opening stutter is fixed: the window content is fully
+  painted before it is shown and the Windows open animation is off for
+  this window, so no small empty window appears before Settings; the
+  window opens once, at its final size and place.
+- The core updater shows live, staged install progress (check,
+  download, file verification, install, health test) and the state
+  survives switching tabs; after a successful install it immediately
+  shows "Up to date" and the new version, with no manual re-check
+  needed.
 
 ## 3.5.3 (2026-12-13)
 
-- حاشیهٔ سیاه دور پنجرهٔ تنظیمات در تم روشن برطرف شد: پس‌زمینهٔ پنجره حالا از پالت تم می‌آید و قاب بومی ویندوز (نوار عنوان و حاشیه) هم با تم برنامه هماهنگ می‌شود؛ در هر دو تم لبهٔ پنجره دقیقاً رنگ پس‌زمینه است.
-- تنظیمات دیگر اول گوشهٔ صفحه باز و بعد جابه‌جا نمی‌شود: جای نهایی پنجره پیش از نمایش تنظیم می‌شود و پنجره یک‌باره وسط پنجرهٔ اصلی باز می‌شود.
-- نشان نحوهٔ اتصال (مستقیم/اتصال امن) با تغییر تم و زبان همان‌جا به‌روز می‌شود؛ پیش از این رنگ قرص و متن آن رنگ و زبان قبلی را نگه می‌داشت.
+- The black border around the Settings window in the light theme is
+  fixed: the window background now comes from the theme palette and the
+  native Windows frame (title bar and border) matches the app theme;
+  in both themes the window edge is exactly the background colour.
+- Settings no longer opens at a corner of the screen and then jumps:
+  the final window position is set before showing, and the window
+  opens once, centred on the main window.
+- The connection badge (Direct / Secure connection) updates in place
+  when the theme and language change; before, the pill colour and text
+  kept the previous colour and language.
 
 ## 3.5.2 (2026-12-13)
 
-- تب پیشرفتهٔ تنظیمات بازطراحی شد: هر گروه یک قاب جدا با سرگروه تمام‌عرض است؛ فلش و عنوان دو بخش جدا در یک ردیف‌اند و در چیدمان راست‌به‌چپ دیگر فلش روی متن نمی‌افتد و جهتش درست است (بسته رو به چپ، باز رو به پایین). بدنهٔ هر گروه زیر عنوان با تورفتگی از سمت شروع می‌نشیند. هیچ گزینه‌ای حذف نشد.
-- باز شدن تنظیمات یک‌باره و روان شد: تب‌ها در هر دو تم روشن و تیره استایل گرفتند (قبلاً صفحهٔ تب در تم تیره سفید دیده می‌شد و مثل پنجرهٔ دوم به نظر می‌رسید)؛ چیدمان و پنجرهٔ بومی پیش از نمایش نهایی می‌شوند و کارهای معوق (وضعیت هسته‌ها و نشانی اتصال امن) بعد از اولین نقاشی شروع می‌شوند تا پنجره دو مرحله‌ای باز نشود.
+- The Advanced settings tab was redesigned: each group is its own
+  frame with a full-width header; the arrow and title are separate
+  parts of one row, so in right-to-left layout the arrow no longer
+  overlaps the text and points the right way (left when closed, down
+  when open). Each group body sits indented from the start side under
+  its title. No option was removed.
+- Opening Settings became one smooth step: tabs are styled in both
+  light and dark themes (before, the tab page showed white in the dark
+  theme and looked like a second window); layout and the native window
+  are finalised before showing, and deferred work (core status and the
+  secure-connection address) starts after the first paint so the window
+  does not open in two stages.
 
 ## 3.5.1 (2026-12-13)
 
-- صفحهٔ تنظیمات مرتب شد، بدون حذف هیچ گزینه‌ای: تب‌ها به ترتیب پرکاربرد «ترجمه، کلید، اتصال، پیشرفته» آمدند؛ موتور و مدل، کیفیت و ساختار کتاب در تب ترجمه گروه‌بندی شدند؛ کلید دسترسی و نشانی سرویس در تب کلید کنار هم نشستند؛ و در تب پیشرفته گزینه‌های کم‌کاربرد (ظاهر برنامه، اتصال پیشرفته، هسته‌های متصل و آپدیت، داده‌های برنامه) در گروه‌های جمع‌شده قرار گرفتند که فقط وقت نیاز باز می‌شوند.
-- باز شدن تنظیمات دیگر سکته نمی‌کند: وضعیت هسته‌های متصل (اجرای `aether --version` و خواندن لیست سایفون) از سازندهٔ دیالوگ و ترد رابط بیرون رفت و بعد از نمایش پنجره در ترد جدا انجام می‌شود؛ تشخیص تم سیستم هم کش می‌شود. زمان ساخت+نمایش دیالوگ در پروب از ۰٫۲۲۳ به ۰٫۰۹۲ ثانیه و در حالت گرم از ۰٫۰۶۷ به ۰٫۰۳۹ ثانیه رسید.
+- The Settings page was reorganised without removing any option: tabs
+  in most-used order "Translation, Key, Connection, Advanced"; engine
+  and model, quality and book structure grouped in the Translation
+  tab; API key and service address side by side in the Key tab; and in
+  the Advanced tab the less-used options (app appearance, advanced
+  connection, connected cores and update, app data) sit in collapsed
+  groups that open only when needed.
+- Opening Settings no longer stutters: connected-core status (running
+  `aether --version` and reading the Psiphon list) moved out of the
+  dialog constructor and the UI thread and runs in a separate thread
+  after the window shows; system-theme detection is cached too.
+  Dialog build+show time in the probe fell from 0.223 to 0.092 seconds,
+  and warm from 0.067 to 0.039 seconds.
 
 ## 3.5.0 (2026-12-12)
 
-- استخراج ساخت‌یافته: متن صفحه دیگر تخت نیست — مرز پاراگراف، عنوان یکپارچه (##)، نقل‌قول بلوکی (>)، فهرست، شرح تصویر، ایتالیک/بولد و نشان پانوشت صریح [^n] از اسپن‌های فونت/مختصات برگردانده می‌شود؛ سربرگ/پابرگ تکرارشونده و لینک ناوبری «Back to text» حذف، کلمهٔ چسبیده (antiSemitism)، لیگاچر و بیضی فاصله‌دار اصلاح و ترتیب خواندن دوستونه رعایت می‌شود. برای EPUB ساختار بومی XHTML خوانده می‌شود (عنوان‌ها، نقل‌قول، ایتالیک، نشان و متن یادداشت پیوندی، TOC) و با صفحه تطبیق داده می‌شود. برای PDF سلامت لایهٔ متن سنجیده می‌شود (کدگذاری خراب، نویسهٔ گمشده، لیگاچر، فاصلهٔ گمشده): لایهٔ سالم متنی، خراب در حالت حداکثری ترکیبی متن+تصویر با آشتی به نفع تصویر، و اسکن تصویری ترجمه می‌شود؛ بوکمارک/TOC و جدول هم خوانده می‌شوند. پرامپت تصویری چیدمان‌محور شد (ستون، عنوان، پانوشت، سربرگ/پابرگ، جدول، فرمول، شرح تصویر، فهرست، نقل‌قول، چسباندن کلمات شکسته و اتصال نشان پانوشت).
-- بلوک ساختار کتاب پاک‌سازی می‌شود: تکه‌های یادداشت پایانی و عنوان‌های غلط شبیه TOC دیگر به پرامپت هر صفحه تزریق نمی‌شوند؛ تحلیل ساختار از TOC/بوکمارک و عنوان‌های بومی EPUB استفاده می‌کند.
-- حالت «کیفیت حداکثری» (پیش‌فرض تازه، در تنظیمات قابل تغییر به «سریع»؛ با همان مدل فعلی کاربر، بدون مدل گران‌تر): گذر دوم اقتصادی و هدفمند است — اول راستی‌آزمایی قطعی/ارزان پاراگراف‌به‌پاراگراف، صفحهٔ تمیز درخواست دوم ندارد و فقط پاراگراف‌های مشکوک با پرامپت فشرده بازبینی می‌شوند (هم‌ترازی ناممکن یا مشکوک بودن بیشتر صفحه: بازبینی کامل همان تکه)، واژه‌نامهٔ اصطلاحات و نام‌های خاص کتاب (نامزدهای قطعی + پاس AI ساختار) اعمال‌شده در همهٔ صفحات، راستی‌آزمایی قطعی حذف/اضافه (عدد، نشان پانوشت، عنوان، پاراگراف، طول) با نگه‌داشتن نسخهٔ بهتر، کانتکست غنی‌تر (فصل جاری + واژه‌نامه + نام‌ها + دنبالهٔ صفحهٔ قبل) و پرداخت گسترده‌تر نگارش فارسی (حذف نیم‌خط نرم و اصلاح ZWJ/ZWNJ و ترکیب‌های چسبیدهٔ اندازه‌گرفته‌شده). واژه‌نامه و ساختار کتاب یک بار ساخته و در job کش می‌شوند و برای هر صفحه از نو ساخته نمی‌شوند. حالت سریع همان مسیر تک‌گذر قبلی است.
-- fallback مدل جمینای دیگر بی‌صدا نیست: وقتی مدل جایگزین استفاده شود همان‌جا در وضعیت برنامه گزارش می‌شود و در تنظیمات قابل خاموش کردن است.
-- هستهٔ اتر به v2.5.0 به‌روز شد (همان مجموعهٔ 3.5.0، بدون تغییر شمارهٔ نسخه): باینری رسمی ریلیز با SHA-256 منتشرشده تأیید شد، vendor کنار exe و نسخهٔ داخل بسته هر دو تازه شدند و آپدیت‌کنندهٔ هسته‌ها نسخهٔ تازه را «به‌روز» گزارش می‌کند. قابلیت‌های تازهٔ اتر (خروجی خارجی h3 با هندشیک سایفون و انتخاب کشور خروجی gool) با اندازه‌گیری واقعی سنجیده شدند: gool با NAT64 هر چهار کشور GB/NL/FI/US را دقیق داد (برقراری گرم 3.7 تا 4.7 ثانیه، پاسخ 0.58 تا 0.95 ثانیه) و h3 با هندشیک آلمان کندتر و وابسته به سایفون بود.
-- نردبان مسیرها (همان مجموعهٔ 3.5.0): اول مسیر عادی (اینترنت خود کاربر) برای همان ارائه‌دهنده آزموده می‌شود؛ اگر بسته/رد شد (403/451/429/قطعی)، پلهٔ خروجی کشوری gool-GB با اتر خود مترجم بالا می‌آید و همان ارائه‌دهنده از خروجی GB دوباره آزموده می‌شود؛ اگر آن هم کار نکرد، تلاش‌های WARP قبلی و در آخر زنجیرهٔ سایفون. تونل فقط وقت نیاز بالا می‌آید و در حالت عادی هیچ تونلی بی‌دلیل روشن نمی‌ماند؛ قرص «اتصال امن» همچنان مال ارائه‌دهندهٔ فعلی است و با پلهٔ کشوری کشور خروجی (GB) را نشان می‌دهد. ثبت سرد هویت gool یک‌بار است و سقف زمانی جدا و پیام آماده‌سازی خروجی خارجی دارد؛ رسپی تلاش موفق قبلی دیگر جلوتر از پلهٔ کشوری نمی‌آید.
+- Structured extraction: page text is no longer flat — paragraph
+  boundaries, unified headings (##), block quotes (>), lists, figure
+  captions, italic/bold and explicit footnote markers [^n] are
+  recovered from font spans and coordinates; repeated headers/footers
+  and "Back to text" navigation links are removed, glued words
+  (antiSemitism), ligatures and spaced ellipses are fixed, and
+  two-column reading order is respected. For EPUB the native XHTML
+  structure is read (headings, quotes, italics, markers and linked
+  note text, TOC) and matched to the page. For PDF the text layer's
+  health is measured (broken encoding, missing glyphs, ligatures,
+  missing spaces): a healthy layer is used as text, a broken one in
+  maximum-quality mode as a text+image hybrid reconciled in favour of
+  the image, and scans are translated from the image; bookmarks/TOC
+  and tables are read too. The image prompt became layout-aware
+  (columns, headings, footnotes, headers/footers, tables, formulas,
+  captions, lists, quotes, rejoining broken words and attaching
+  footnote markers).
+- The book-structure block is cleaned: endnote fragments and wrong
+  TOC-like headings are no longer injected into every page's prompt;
+  structure analysis uses the TOC/bookmarks and native EPUB headings.
+- "Maximum quality" mode (the new default, switchable to "Fast" in
+  Settings; with the user's current model, no pricier model): the
+  second pass is economical and targeted — first a deterministic/cheap
+  paragraph-by-paragraph verification, a clean page gets no second
+  request and only suspect paragraphs are reviewed with a compact
+  prompt (impossible alignment or a mostly-suspect page: full review
+  of that chunk); a book-wide glossary of terms and proper names
+  (deterministic candidates + an AI structure pass) is applied on
+  every page; deterministic omission/addition verification (numbers,
+  footnote markers, headings, paragraphs, length) keeps the better
+  version; richer context (current chapter + glossary + names +
+  previous page tail) and broader deterministic Persian writing polish
+  (soft-hyphen removal, ZWJ/ZWNJ fixes and measured glued compounds).
+  The glossary and book structure are built once and cached in the job,
+  not rebuilt per page. Fast mode is the previous single-pass path.
+- Gemini model fallback is no longer silent: when the fallback model
+  is used it is reported in the app status at once, and it can be
+  turned off in Settings.
+- The Aether core was updated to v2.5.0 (same 3.5.0 set, no version
+  number change): the official release binary was verified against its
+  published SHA-256, both the vendor copy beside the exe and the copy
+  inside the package were refreshed, and the core updater reports the
+  new version as "up to date". Aether's new capabilities (h3 foreign
+  exit with a Psiphon handshake and gool exit-country selection) were
+  measured for real: gool with NAT64 gave all four countries
+  GB/NL/FI/US exactly (warm establishment 3.7 to 4.7 seconds, response
+  0.58 to 0.95 seconds), and h3 with a German handshake was slower and
+  Psiphon-dependent.
+- Route ladder (same 3.5.0 set): first the normal route (the user's
+  own internet) is tried for that provider; if it is blocked/refused
+  (403/451/429/outage), the gool-GB country-exit step comes up with the
+  translator's own Aether and the same provider is retried from the GB
+  exit; if that also fails, the previous WARP attempts and finally the
+  Psiphon chain. The tunnel comes up only when needed and no tunnel
+  stays on without reason in the normal state; the "Secure connection"
+  pill still belongs to the current provider and shows the exit
+  country (GB) on the country step. Cold gool identity registration is
+  one-time, with its own time cap and a foreign-exit preparation
+  message; a previous successful attempt's recipe no longer comes
+  before the country step.
 
 ## 3.4.19 (2026-12-12)
 
-- تایم‌اوت ترجمه: موتور OpenAI-compatible حالا پاسخ را استریمی می‌گیرد و پیشرفت زنده نشان می‌دهد؛ سکوت بالادست با سقف اولین محتوا/گیرکردن و خطای واضح تمام می‌شود و تایم‌اوت دوباره تلاش نمی‌شود تا درخواست ۶۰۰ ثانیه‌ای بی‌نتیجه تکرار نشود. قفل مدیر تونل برای مسیر لوکال سقف دارد و تشخیص IP بیرون قفل انجام می‌شود. در حالت تونل لوکال‌هاست، پورت ثابت 1844 مال شنوندهٔ HTTP سایفون است و پروکسی اصلی WARP روی همان پورت نمی‌نشیند تا اتر با تداخل پورت نمیرد؛ حالت مستقیم هم دیگر پشت نردبان تونلِ در حال اجرا نمی‌ایستد.
-- مدل پیش‌فرض جمینای `gemini-4-hydrogen` شد؛ پروفایل‌هایی که روی پیش‌فرض قبلی بودند مهاجرت می‌کنند و انتخاب دستی کاربر دست‌نخورده می‌ماند.
-- کیفیت استخراج و ترجمه: پرامپت‌ها و QC قانون نیم‌فاصله، پانوشت، بیضی، عنوان داخل متن و عنوان کتاب را صریح می‌گویند؛ استخراج پانوشت چسبیده را جدا می‌کند؛ پرداخت قطعی نگارش فارسی نقص‌های واقعی خروجی را اصلاح می‌کند؛ تصویر صفحه با وضوح بالاتر خوانده می‌شود؛ ساختار AI و دنبالهٔ کانتکست بزرگ‌تر پیش‌فرض شدند؛ عنوان‌های داخل متن در خروجی و HTML در جای خودشان می‌مانند.
-- آپدیت هسته‌های متصل: بخش تازه در تنظیمات برای هستهٔ اتر و لیست سرورهای سایفون؛ بررسی نسخهٔ upstream، دانلود از تونل خود برنامه یا مستقیم، تأیید SHA-256 اتر و امضای RSA لیست سایفون، پشتیبان پیش از جایگزینی، تست سلامت پس از جایگزینی، و در اختلال بازیابی نسخهٔ قبلی + پیام واضح برای دانلود و نصب آخرین نسخهٔ برنامه. لیست امضاشدهٔ سایفون همراه برنامه باندل شد تا اولین اتصال سایفون به دانلود لیست وابسته نباشد؛ هدف آپدیت vendor کنار exe نصب‌شده است، نه پوشهٔ موقت PyInstaller؛ بستن تونل برای تعویض هسته مدیر را قابل‌راه‌اندازی نگه می‌دارد تا تست سلامت و اتصال بعدی بالا بیایند.
+- Translation timeouts: the OpenAI-compatible engine now receives the
+  response as a stream and shows live progress; upstream silence ends
+  with first-content/stall caps and a clear error, and a timeout is not
+  retried, so a fruitless 600-second request is not repeated. The
+  tunnel-manager lock for the local route has a cap and IP detection
+  happens outside the lock. In localhost-tunnel mode, fixed port 1844
+  belongs to the Psiphon HTTP listener and the main WARP proxy does not
+  sit on the same port, so Aether does not die from a port conflict;
+  direct mode also no longer waits behind a running tunnel ladder.
+- The default Gemini model became `gemini-4-hydrogen`; profiles on the
+  previous default migrate, and a manual user choice is left untouched.
+- Extraction and translation quality: prompts and QC state the
+  half-space, footnote, ellipsis, in-text heading and book-title rules
+  explicitly; extraction separates glued footnotes; deterministic
+  Persian writing polish fixes real output defects; the page image is
+  read at higher resolution; AI structure and a larger context tail
+  became defaults; in-text headings stay in place in the output and
+  HTML.
+- Connected-core updates: a new Settings section for the Aether core
+  and the Psiphon server list; upstream version check, download through
+  the app's own tunnel or directly, Aether SHA-256 and Psiphon-list RSA
+  signature verification, backup before replacement, health test after
+  replacement, and on failure recovery of the previous version plus a
+  clear message to download and install the latest app version. The
+  signed Psiphon list is bundled with the app so the first Psiphon
+  connection does not depend on downloading the list; the update target
+  is the vendor folder beside the installed exe, not PyInstaller's temp
+  folder; closing the tunnel to swap a core keeps the manager
+  restartable so the health test and the next connection come up.
 
 ## 3.4.18 (2026-12-11)
 
-- شش مورد باز 3.4.17: (۱) حذف تسک sidecar از سشن ۱: مهاجرت اتر sidecar را می‌کشت ولی حذف `schtasks /delete` از سشن ۱ «Access denied» می‌خورد و تسک `9router-tunnel` (تریگر 23:59) می‌ماند و sidecar را دوباره زنده می‌کرد؛ حالا `_delete_task()` چهار روش به ترتیب امتحان می‌کند (مستقیم، `Unregister-ScheduledTask` از راه PowerShell، تسک یک‌بارمصرفِ تعاملی `kaman-del-sidecar`، تسک کمکی با «بالاترین سطح دسترسی» `/rl HIGHEST`) و نتیجهٔ هر روش را بررسی می‌کند، و `migrate_sidecar()` تسک را حتی وقتی اتر sidecar همین حالا زنده نیست هم حذف می‌کند و `ok` فقط وقتی True است که پورت‌ها آزاد شده باشند و تسک حذف شده باشد. روش چهارم از پروب زندهٔ همین نسخه آمد: تسک کمکیِ تعاملی هم «Access denied» خورد و فقط `/rl HIGHEST` حذف کرد (DEL-EXIT 0)؛ ثبتِ آن از برنامهٔ غیر-elevated هم بدون پرسش UAC انجام می‌شود. (پروب زندهٔ دوم: ساخت تسک `/rl HIGHEST` از سشن ۱ هم «Access denied» خورد — ثبتِ elevated فقط از توکنِ elevated ممکن است — و disable هم denied است؛ پس اگر تسک ماند، مهاجرت لانچرهای sidecar ‏(`9router-with-tunnel.cmd` و `9router-tunnel-aether.cmd`)‏ را به ‎`.disabled` تغییر نام می‌دهد (پاک نمی‌شوند) تا تسک در 23:59 چیزی برای اجرا نداشته باشد؛ حذفِ خودِ تسک فقط با توکنِ elevated — دستیِ کاربر یا اجرای برنامه به‌عنوان administrator — ممکن است.) (۲) تونل‌پایین: ترجمه از تونل مرده ۹٫۵+ دقیقه بی‌خطا آویزان می‌ماند و pill حدود ۱۳ دقیقه «اتصال امن» می‌ماند و «آخرین بررسی» یخ می‌زد، چون تیک مانیتور پروکسی زنده را فقط وقتی IP سیستم عوض شده بود می‌سنجید و `_emit` فقط در مسیرهای ensure/teardown زمان می‌زد؛ حالا `_emit` در هر انتشار «آخرین بررسی» را می‌زند و `last_status` را ذخیره می‌کند، مانیتور در هر تیک پروکسی را زنده‌سنجی می‌کند و پروکسی مرده همان‌جا کشته و خطا می‌شود (pill «اتصال امن نشد» + دکمهٔ «تلاش دوباره») و یک بار بازسازی می‌شود (موفق → pill برمی‌گردد؛ ناموفق → خطا می‌ماند و مکث ۱۲۰ ثانیه‌ای جلوی حلقهٔ بازسازی را می‌گیرد؛ برگشت بی‌صدا به مستقیم هرگز اتفاق نمی‌افتد)؛ نگهبان ترجمه (`_run_with_tunnel_watch`) درخواست را در ترد دیمن اجرا می‌کند و اگر مانیتور وسط درخواست مرگ تونل را اعلام کند، همان‌جا با خطای واضح «تونل قطع شد؛ ترجمه متوقف شد — با «تلاش دوباره» تونل را دوباره بسازید.» تمام می‌شود، نه پس از سقف ۶۰۰ ثانیه‌ای سوکت. (۳) ماندگاری لانچر PyInstaller پس از بستن (۵٫۸+ دقیقه؛ بیلد قدیمی ۱–۲ ثانیه): از `close3417i.log` ثابت شد فرزند همان‌جا مرده بود ولی دیالوگ Warning (هشدار «Failed to remove temporary directory» بوتلودر) باز مانده بود و لانچر تا کلیک کاربر می‌ماند (۲۰:۵۰ لانچر + Warning زنده، تا ۲۰:۵۸ هر دو رفته بودند)؛ پروب‌های بستنِ تازه (فقط WM_CLOSE به پنجرهٔ اصلی، و WM_CLOSE به پنجرهٔ اصلی + پنجرهٔ مخفی بوتلودر) هر دو در ۵ ثانیه تمیز مردند، پس مسیر عادی سالم است؛ `closeEvent` حالا نتیجهٔ `stop()` را می‌خواند و اگر aether یا سایفونش بعد از تسویهٔ ۸ ثانیه‌ای هنوز زنده‌اند یک دور اضافهٔ محدود می‌گیرد. (۴) خروجی تونل ایرانی (104.28.214.168): پروب زندهٔ خروجی‌ها (WARP با همان دستور برنامه، سایفون JP، مستقیم) روی Gemini و OpenRouter — نتیجه در گزارش پروب. (۵) pill با جمینای از راه GUI: هر ۷ کرکره (۵ تای دیالوگ تنظیمات + ۲ تای زبان پنجرهٔ اصلی) و pill و دکمهٔ تلاش دوباره حالا `objectName` و `accessibleName` یکتا دارند (پیش از این سه کرکرهٔ بی‌نامِ یکسان agent-desktop را `AMBIGUOUS_TARGET` می‌کرد). (۶) دیالوگ‌های تنظیمات کهنه: `open_settings` پیش از ساختن دیالوگ کانفیگ را از روی دیسک تازه می‌خواند، دیالوگِ بازِ دوم ساخته نمی‌شود (همانِ باز بالا می‌آید)، و `save()` کلیدهای غیر-دیالوگی را از روی دیسکِ تازه می‌گیرد تا اسنپ‌شاتِ کهنه مقدارِ تازه را برنگرداند. رگرسیون 3.4.16 + گزینهٔ «تونل برای لوکال‌هاست» سالم (OFF/ON/OFF با ترجمهٔ واقعی در پروب زنده). (پروب زندهٔ تونل‌پایین روی بیلد ۳: مانیتورِ منطق درست بود — تست VM مرگ پروکسی را خطا می‌دهد و بازسازی می‌کند — ولی زنده بعد از کشتن aether سیزده+ دقیقه pill روی «اتصال امن» ماند و «آخرین بررسی» روی 23:48:49 یخ زد، نه خطا، نه دکمهٔ تلاش دوباره، نه بازسازی، نه aether تازه؛ ترجمه هم سریع (~۳۰ ثانیه) ولی با خطای عمومیِ «connection refused» تمام شد، نه با «تونل قطع شد». علتِ مستقیم: نگهبان فقط وضعیتِ مانیتور (last_status) را می‌پایید و مانیتورِ گیرکرده هرگز «error» نکرد. رفع: نگهبان حالا زنده بودنِ تونل را مستقیم هم می‌سنجد (پروسس aether + درگاه پروکسی) و با مرگِ آن، حتی وقتی وضعیتِ مانیتور کهنه روی «اتصال امن» مانده، همان‌جا «تونل قطع شد» می‌دهد؛ تیک مانیتور نگهبانِ کهنگی هم دارد — اگر آخرین انتشار بیش از ~۱۰۰ ثانیه قدمت داشته باشد و آخرین وضعیت «اتصال امن»/«مستقیم» باشد، pill به خطا می‌رود و دکمهٔ «تلاش دوباره» دیده می‌شود (وضعیت «در حال بررسی» دست نمی‌خورد چون نردبان ممکن است در حال بالا آوردن باشد)؛ و ترد مانیتور دیگر خطا را بی‌صدا نمی‌بلعد — شروع/پایان/خطای ترد و شلوغیِ قفل در tunnel-monitor.log ثبت می‌شود. گزارشِ همین پروب نشان داد تیکِ 00:56:31 هرگز تمام نشد و هیچ ترد تازه‌ای (نه تیک، نه تلاش دوباره) بعد از آن ساخته نشد — مرجعِ تنها جلوی همه را می‌گرفت؛ حالا تردها در فهرست‌اند و تیک/تلاش دوباره/ارزیابیِ دوباره حتی وقتی تردِ قبلی گیر کرده هم تردِ تازه می‌سازند (مرجعِ تردِ تمام‌شده فقط بعد از isRunning()==False رها می‌شود؛ دسترسیِ هم‌زمان با قفلِ non-blocking کنترل می‌شود). علتِ ریشه‌ایِ گیر کردنِ ترد (پروب زندهٔ بیلد ۵، با tunnel-monitor.log ثابت شد): فرزندِ یتیمِ سایفون (psiphon-tunnel-core) بعد از مرگ aether زنده می‌ماند و روی درگاهِ پروکسی گوش می‌دهد ولی هرگز جواب نمی‌دهد — سیاه‌چاله‌ای که timeout سوکتِ urllib جلویش را نمی‌گیرد؛ تردِ تیکِ 01:35:49 پنج‌ونیم دقیقه در verify_proxy گیر کرد و قفلِ مدیر را نگه داشت، و کشتنِ دستیِ سایفون (PID 15048) همان‌جا ترد را آزاد کرد و تونل بازسازی شد («Connected via Psiphon in tunnel» در 01:41:26). رفع: (۱) verify_proxy حالا از `_http_get_bounded` استفاده می‌کند — فراخوانی در تردِ دیمن می‌دود و حداکثر timeout+۲ ثانیه منتظر می‌ماند، پس سوکتِ گیرکرده هرگز تردِ مانیتور را نگه نمی‌دارد؛ (۲) شاخهٔ پروکسیِ مرده حالا `_kill_proc(reap_psiphon=True)` می‌خواند تا سایفونِ یتیم هم با تونل بمیرد و درگاهِ پروکسی برای verifyِ بعدی سیاه‌چاله نماند. (بیلد ۷: با وجودِ محدود کردنِ همهٔ HTTP، تیکِ 02:28:18 دوباره گیر کرد و سایفونِ یتیم (PID 23172) باز زنده ماند؛ کشتنِ دستیِ سایفون دوباره ترد را آزاد کرد و تونل بازسازی شد. علتِ ریشه‌ایِ واقعی: فرزندِ سایفون لولهٔ stdout اتر را به ارث می‌برد؛ وقتی بعد از مرگ aether زنده می‌ماند، تردِ drain در ()readline گیر می‌کند و قفلِ BufferedReader را نگه می‌دارد، و proc.stdout.close() در `_kill_proc` همان‌جا deadlock می‌شود — ترد در شاخهٔ پروکسیِ مرده، پیش از emit خطا و پیش از reap سایفون، گیر می‌کرد. رفع: در `_kill_proc` سایفون اول کشته می‌شود (تا لوله EOF بگیرد و تردِ drain تمام شود) و stdout دیگر صریح بسته نمی‌شود (تردِ drainِ دیمن با EOF تمام می‌شود و __del__ پروسس لوله‌ها را موقع GC می‌بندد).)
+- The six open 3.4.17 items: (1) Sidecar task removal from session 1:
+  Aether migration killed the sidecar, but `schtasks /delete` from
+  session 1 got "Access denied" and the `9router-tunnel` task (23:59
+  trigger) stayed and revived the sidecar; `_delete_task()` now tries
+  four methods in order (direct, `Unregister-ScheduledTask` via
+  PowerShell, a one-shot interactive `kaman-del-sidecar` task, a helper
+  task with the highest privileges `/rl HIGHEST`) and checks each
+  method's result, and `migrate_sidecar()` deletes the task even when
+  the sidecar Aether is not currently alive, with `ok` true only when
+  the ports are free and the task is deleted. Live probes showed an
+  interactive helper task also gets "Access denied" and only
+  `/rl HIGHEST` deletes, while creating an elevated task from session 1
+  is itself denied and disable is denied too; so if the task remains,
+  migration renames the sidecar launchers (`9router-with-tunnel.cmd`
+  and `9router-tunnel-aether.cmd`) to `.disabled` (not deleted) so the
+  23:59 task has nothing to run; deleting the task itself needs an
+  elevated token — the user manually, or running the app as
+  administrator. (2) Tunnel down: a translation hung on a dead tunnel
+  for 9.5+ minutes with no error, the pill stayed on "Secure
+  connection" for about 13 minutes and "last checked" froze, because
+  the monitor tick only probed the live proxy when the system IP had
+  changed and `_emit` only stamped the time on ensure/teardown paths;
+  now `_emit` stamps "last checked" on every publish and stores
+  `last_status`, the monitor probes the proxy live on every tick, a
+  dead proxy is killed and errored at once (pill "Secure connection
+  failed" + a "Retry" button) and rebuilt once (success: the pill
+  returns; failure: the error stays and a 120-second pause prevents a
+  rebuild loop; a silent fallback to direct never happens); the
+  translation watchdog (`_run_with_tunnel_watch`) runs the request in a
+  daemon thread and, if the monitor declares the tunnel dead
+  mid-request, ends at once with a clear "tunnel dropped" error instead
+  of after the 600-second socket cap. The watchdog also probes tunnel
+  liveness directly (the Aether process + the proxy port), so a stale
+  monitor status cannot hide a dead tunnel; the monitor tick has a
+  staleness guard (a last publish older than ~100 seconds with a
+  "Secure connection"/"Direct" status moves the pill to error with the
+  Retry button, while "Checking" is left alone because a ladder may be
+  coming up); monitor-thread start/end/error and lock contention are
+  logged to tunnel-monitor.log instead of being swallowed; and ticks,
+  retries and re-evaluations spawn fresh threads even if a previous
+  thread is stuck (a finished thread's reference is released only after
+  isRunning()==False; concurrent access is controlled with a
+  non-blocking lock). Root cause of the stuck thread, proven live with
+  tunnel-monitor.log: an orphaned Psiphon child stays alive after
+  Aether dies, listening on the proxy port but never answering — a
+  black hole urllib's socket timeout does not stop — and later, the
+  Psiphon child inheriting Aether's stdout pipe made the drain thread
+  stick in readline() holding the BufferedReader lock, so
+  proc.stdout.close() in `_kill_proc` deadlocked before the error emit
+  and before reaping Psiphon. Fixes: `verify_proxy` uses
+  `_http_get_bounded` (daemon thread, waits at most timeout+2 seconds);
+  the dead-proxy branch reaps the orphaned Psiphon with the tunnel; and
+  in `_kill_proc` Psiphon is killed first so the pipe gets EOF and the
+  drain thread ends, and stdout is no longer closed explicitly.
+  (3) PyInstaller launcher lingering after close (5.8+ minutes; the old
+  build 1-2 seconds): the child had died at once but the bootloader's
+  "Failed to remove temporary directory" Warning dialog stayed open and
+  the launcher waited for a user click; fresh close probes (WM_CLOSE
+  to the main window only, and to the main plus hidden bootloader
+  windows) both died cleanly in 5 seconds, so the normal path is
+  healthy; `closeEvent` now reads `stop()`'s result and, if Aether or
+  its Psiphon is still alive after the 8-second settle, takes one extra
+  bounded round. (4) Iranian tunnel exit (104.28.214.168): live exit
+  probes (WARP with the app's own command, Psiphon JP, direct) against
+  Gemini and OpenRouter — results in the probe report. (5) Pill with
+  Gemini via the GUI: all 7 dropdowns (5 in the Settings dialog + 2
+  language selectors in the main window), the pill and the retry button
+  now have unique `objectName` and `accessibleName` values (before,
+  three identical unnamed dropdowns made agent-desktop report
+  `AMBIGUOUS_TARGET`). (6) Stale Settings dialogs: `open_settings`
+  re-reads the config from disk before building the dialog, a second
+  open dialog is not created (the open one is raised), and `save()`
+  takes non-dialog keys from a fresh disk read so a stale snapshot
+  cannot restore an old value. The 3.4.16 regression and the "Tunnel
+  for localhost" option are healthy (OFF/ON/OFF with real translation
+  in the live probe).
 
 ## 3.4.17 (2026-12-11)
 
-- گزینهٔ «تونل برای لوکال‌هاست» در تب «اتصال» (دستور کاربر ۲۰۲۶-۱۲-۱۱، ساخت فوری): یک گزینهٔ عمومی و اختیاری برای لوکال‌هاست — مخصوص 9Router نیست (اصلاحیهٔ کاربر: کاربر خودش برای localhost انتخاب می‌کند تونل روشن باشد یا خاموش). پیش‌فرض خاموش — تونلِ لوکال هرگز خودبه‌خود روشن نمی‌شود و حالت direct همیشه بر آن می‌چربد. وقتی روشن است: مترجم حتی با موتور لوکال تونل خودش را بالا نگه می‌دارد (مسیر `ensure()` برای لوکال باز شد؛ پیش از این «سرور لوکال هرگز به تونل نیاز ندارد» و تونل بالا نمی‌آمد)، سرویس‌های لوکال (9Router روی localhost:20128) با پروکسی HTTP همان تونل دوباره اجرا می‌شوند تا همهٔ ترافیک بالادستی‌شان از تونل برود، و pill برای موتور لوکال «اتصال امن» نشان می‌دهد (نه «مستقیم»)؛ حالت میانی «در حال بررسی» هم حفظ شده است. موتورِ خود برنامه همچنان مستقیم به localhost وصل می‌شود (پروکسی خالی — 127.0.0.1 از خروجی تونل به خود کاربر برنمی‌گردد) و صحت‌سنجی تونلِ لوکال فقط با مقصدهای عمومی انجام می‌شود. پروکسی HTTP تونل روی پورت ثابت 1844 پین شده است (آخرین پورت بازهٔ مترجم) تا با بازسازی تونل (تغییر IP، مانیتور) سرویس لوکال لازم نباشد دوباره راه‌اندازی شود؛ اگر 1844 گرفته شده باشد، نردبان با پورت آزاد ادامه می‌دهد و برنامه سرویس لوکال را به نشانی تازه وصل می‌کند. وقتی تونل پایین آمد: برگشت خودکار به مستقیم نیست — 9Router روی پروکسیِ مرده خطای واضح (`fetch failed`) می‌دهد و pill وضعیت را نشان می‌دهد. خاموش کردن گزینه: تونل متوقف و 9Router بدون پروکسی برمی‌گردد (مستقیم). بستن برنامه هم 9Router را — اگر با پروکسی تونل اجراش کرده باشیم — مستقیم برمی‌گرداند تا بعد از بستن روی پروکسیِ مرده نماند. راه‌اندازی موقتِ sidecar قبلی (اتر جدا روی 1851–1854 + تسک `9router-tunnel`) در اولین اجرای این نسخه جمع می‌شود (تسک حذف، اتر sidecar کشته، 9Router مستقیم شروع می‌شود) و بعد از آن تونلِ مدیریت‌شدهٔ مترجم تنها تونل است؛ دو تونل موازی نمی‌ماند. مدیریت 9Router در ماژول تازهٔ `local_router.py` است (بدون Qt؛ پیدا کردن node و cli.js، توقف/اجرای جدا بدون پنجرهٔ CMD، شمارش اتصال‌های بالادستی برای پروب). رفع کرشِ پروبِ همین نسخه (دو کرش 18:35 و 18:36، `0xc0000409` در `Qt6Core.dll` — با تحلیل دامپ کرش و دیس‌اسمبلی ثابت شد `qFatal` در destructor ترد بود: «QThread: Destroyed while thread is still running»): مرجع کارگر `_LocalRouterWorker` (startup و sync) پیش از این در اسلات `done` رها می‌شد، یعنی همان‌جا که ترد هنوز در حال خروج بود؛ حالا مرجع فقط در `finished` رها می‌شود (`deleteLater` + بررسی هویت فرستنده) و `done` فقط وضعیت را ثبت می‌کند؛ ۵ تست رگرسیون تازه دارد.
+- A "Tunnel for localhost" option in the Connection tab (user order
+  2026-12-11, built immediately): a general, optional localhost option
+  — not specific to 9Router (the user chooses whether the tunnel is on
+  or off for localhost). Off by default — the local tunnel never turns
+  on by itself, and direct mode always wins over it. When on: the
+  translator keeps its own tunnel up even with a local engine (the
+  `ensure()` path for local was opened; before, "a local server never
+  needs the tunnel" and the tunnel did not come up), local services
+  (9Router on localhost:20128) are restarted with that tunnel's HTTP
+  proxy so all their upstream traffic goes through the tunnel, and the
+  pill shows "Secure connection" for a local engine (not "Direct");
+  the intermediate "Checking" state is kept too. The app's own engine
+  still connects directly to localhost (empty proxy — 127.0.0.1 does
+  not come back to the user from the tunnel exit) and local-tunnel
+  verification uses only public destinations. The tunnel HTTP proxy is
+  pinned to fixed port 1844 (the last port of the translator's range)
+  so a tunnel rebuild (IP change, monitor) does not require restarting
+  the local service; if 1844 is taken, the ladder continues with a free
+  port and the app reconnects the local service to the new address.
+  When the tunnel goes down there is no automatic fallback to direct —
+  9Router on the dead proxy gives a clear error (`fetch failed`) and
+  the pill shows the state. Turning the option off stops the tunnel
+  and returns 9Router without a proxy (direct). Closing the app also
+  returns 9Router — if we started it with the tunnel proxy — to direct,
+  so it is not left on a dead proxy after closing. The previous
+  temporary sidecar setup (a separate Aether on 1851-1854 + the
+  `9router-tunnel` task) is cleaned up on this version's first run
+  (task deleted, sidecar Aether killed, 9Router started direct), after
+  which the translator's managed tunnel is the only tunnel; two
+  parallel tunnels do not remain. 9Router management lives in the new
+  `local_router.py` module (no Qt; finding node and cli.js, separate
+  stop/start with no CMD window, counting upstream connections for the
+  probe). This version's probe crash was fixed (two crashes at 18:35
+  and 18:36, `0xc0000409` in `Qt6Core.dll` — dump analysis and
+  disassembly proved a `qFatal` in the thread destructor: "QThread:
+  Destroyed while thread is still running"): the `_LocalRouterWorker`
+  reference (startup and sync) was released in the `done` slot, while
+  the thread was still exiting; now the reference is released only on
+  `finished` (`deleteLater` + sender-identity check) and `done` only
+  records state; 5 new regression tests.
 
 ## 3.4.16 (2026-12-11)
 
-- دیالوگ «ترجمهٔ خودکار کل کتاب»، پنج رفع که کاربر موقع تست 3.4.15 پیدا کرد: (۱) گزینه‌های «کل کتاب» و «ادامه/شروع از اول» دو انتخاب مستقل‌اند، نه چهار گزینهٔ یک لیست — پیش از این هر چهار رادیو والد یکسان داشتند و Qt آن‌ها را یک گروهِ شبه‌انحصاری می‌کرد: هم‌زمان «کل کتاب» و «ادامه…» تیک می‌خوردند، کلیک روی «محدودهٔ خاص» بی‌صدا «ادامه» را برمی‌داشت و «شروع از اول» محدوده را پاک می‌کرد؛ حالا دو QButtonGroup جدا هر بُعد را مستقل نگه می‌دارد و برچسب‌ها تفاوت را می‌گویند («کل کتاب — فقط صفحات ترجمه‌نشده ترجمه می‌شوند (۱۱۳ صفحه)»، «شروع از اول (ذخیرهٔ قبلی حذف می‌شود و از نو ترجمه می‌شود)»)؛ ایموجی 🔄 سر خط اطلاع ادامه هم حذف شد چون به‌صورت مربع آبیِ شبیه چک‌باکسِ تیک‌خورده رندر می‌شد. (۲) مقدار «تاخیر بین درخواست‌ها» با suffix اسپین‌باکس سمت چپ می‌افتاد و زیر فلش‌ها می‌رفت (تراز راستِ QLineEdit زیر استایل برنامه اثر نمی‌کرد؛ پروب پیکسلی) — واحد «ثانیه» حالا برچسبی جدا کنار اسپین است و عدد مثل دو اسپین دیگر راست‌چین است. (۳) سربرگ شروع ترجمه محدودهٔ واقعیِ این اجرا را نشان می‌دهد: با «ادامه»، اولین صفحهٔ ناتمام است (با ۵۶ صفحهٔ ذخیره‌شدهٔ پیوسته، ۵۷ — نه ۵۶)، نه صفحهٔ ۱. (۴) بخش «جداسازی اتصال برنامه از VPN سیستم» کامل از تنظیمات حذف شد (ایراد ۶، جایگزین ایراد ۴ که دو حالته کردن همین کمبو بود): کاربر در Kamand دید این بخش همان چیزی را می‌گوید که «حالت اتصال» می‌گوید؛ پس برچسب، کمبو، راهنما و ریستِ مرتبط حذف شدند و مقدار ذخیره‌شدهٔ قدیمی (auto/on/off) نادیده گرفته می‌شود. رفتار درست به حالت اتصال گره خورد: پروسس تونل (aether) همیشه بدون متغیرهای پروکسی VPN سیستم اسپاون می‌شود — همان رفتاری که جداسازیِ روشن داشت — چون تونل فقط وقتی ساخته می‌شود که واقعاً در حال استفاده است؛ در حالت مستقیم اصلاً تونلی نیست که جداسازی معنایی داشته باشد. پروب مستقیم و تشخیص IP هم مثل قبلِ جداسازیِ روشن، متغیرهای پروکسی سیستم را دور می‌زنند. (۵) نشان «اتصال امن» وابسته به ارائه‌دهندهٔ فعلی شد: پیش از این تونلِ بالا برای ارائه‌دهندهٔ قبلی، برای هر ارائه‌دهندهٔ بعدی هم همان مسیر را برمی‌گرداند و pill روی «اتصال امن» می‌ماند حتی وقتی ارائه‌دهندهٔ تازه مستقیم در دسترس بود؛ حالا مدیر مسیرِ تصمیم‌گرفته‌شده را به‌ازای ارائه‌دهنده/آدرس/حالت به خاطر می‌سپارد و با عوض شدن ارائه‌دهنده دسترسی مستقیم او را دوباره می‌سنجد — مستقیمِ تازه یعنی تخریب تونل و pill «مستقیم»، مسدود یعنی ماندن همان تونل. مانیتور دوره‌ای هم دیگر geminiِ ثابت را نمی‌سنجد (ارائه‌دهندهٔ فعلی را می‌گیرد) و ذخیرهٔ تنظیمات بلافاصله پس از ذخیره مسیر را برای ارائه‌دهندهٔ تازه ارزیابی می‌کند. سرور لوکال و پروکسی دستی هم که اصلاً از تونل نمی‌گذرند، pill را همان‌جا «مستقیم» می‌کنند (پیش از این pill روی «اتصال امن»ِ ارائه‌دهندهٔ قبلی می‌ماند چون resolve_proxy بدون ensure برمی‌گشت و مدیر هیچ وضعیتی emit نمی‌کرد).
+- The "Automatic whole-book translation" dialog, five fixes the user
+  found while testing 3.4.15: (1) The "Whole book" and
+  "Continue/start over" options are two independent choices, not four
+  options in one list — before, all four radios had the same parent
+  and Qt made them one pseudo-exclusive group: "Whole book" and
+  "Continue..." could be ticked at once, clicking "Specific range"
+  silently unticked "Continue", and "Start over" cleared the range;
+  now two separate QButtonGroups keep each dimension independent and
+  the labels state the difference ("Whole book — only untranslated
+  pages are translated (113 pages)", "Start over (the previous save is
+  deleted and translated anew)"); the emoji at the start of the
+  continue-info line was also removed because it rendered as a blue
+  square resembling a ticked checkbox. (2) The "Delay between
+  requests" value fell to the left with the spinbox suffix and went
+  under the arrows (the QLineEdit right alignment had no effect under
+  the app style; pixel probe) — the "seconds" unit is now a separate
+  label beside the spin and the number is right-aligned like the other
+  two spins. (3) The translation-start header shows this run's real
+  range: with "Continue" it is the first unfinished page (with 56
+  consecutive saved pages, 57 — not 56), not page 1. (4) The "Separate
+  the app connection from the system VPN" section was removed from
+  Settings entirely (issue 6, replacing issue 4, which was making that
+  combo two-state): the user saw in Kamand that this section says the
+  same thing as "Connection mode"; so the label, combo, hint and
+  related reset were removed and the old stored value (auto/on/off) is
+  ignored. Correct behaviour is tied to the connection mode: the
+  tunnel process (aether) is always spawned without the system VPN's
+  proxy variables — the same behaviour separation-on had — because the
+  tunnel is only built when actually in use; in direct mode there is no
+  tunnel for separation to mean anything. The direct probe and IP
+  detection also bypass the system proxy variables, as before with
+  separation on. (5) The "Secure connection" badge became dependent on
+  the current provider: before, a tunnel up for the previous provider
+  returned the same route for every next provider and the pill stayed
+  on "Secure connection" even when the new provider was directly
+  reachable; now the manager remembers the decided route per
+  provider/address/mode and, when the provider changes, re-probes its
+  direct reachability — fresh direct means tearing the tunnel down and
+  a "Direct" pill, blocked means keeping the same tunnel. The periodic
+  monitor also no longer probes a fixed Gemini (it takes the current
+  provider) and saving settings re-evaluates the route for the new
+  provider immediately after saving. A local server and a manual proxy,
+  which never go through the tunnel at all, set the pill to "Direct" at
+  once (before, the pill stayed on the previous provider's "Secure
+  connection" because resolve_proxy returned without ensure and the
+  manager emitted no status).
 
 ## 3.4.15 (2026-12-11)
 
-- هشدار «Failed to remove temporary directory» موقع بستن 3.4.14: بعد از مرگ پروسس پایتون، aether یتیم (PID 11812) و فرزند سایفونش (PID 6608) زنده ماندند و چون تصویرشان داخل `_MEI000017982` بود، bootloader نتوانست پوشهٔ موقت را پاک کند (دیالوگ Warning باز ماند؛ با handle64 ثابت شد هیچ هندل فایل دیگری _MEI را نگه نمی‌داشت و با کشتن یتیم‌ها پوشه پاک شد). علت‌ها: (۱) `stop()` فقط taskkill را شلیک می‌کرد و منتظر مرگ نمی‌ماند؛ (۲) فرزند سایفون با taskkill /T کشته نمی‌شود (سابقهٔ 3.4.11)؛ (۳) `stop()` به نردبانِ در حال اجرا نمی‌گفت بایستد، پس نردبان بعد از کشتن، aether تازه می‌ساخت؛ (۴) باینری aether از داخل _MEI اجرا می‌شد. رفع: `stop()` حالا لغو نرم می‌خواهد، پرچم خاموش شدن می‌گذارد، منتظر مرگ واقعی پروسس می‌ماند، لولهٔ stdout را می‌بندد، سایفونِ خودمان را جدا با والد می‌کشد و تا ۸ ثانیه تسویه می‌کند (برمی‌گرداند آیا چیزی نمانده)؛ `run_attempt` وسط خاموش شدن اسپاون نمی‌کند و `ensure()` نردبان تازه شروع نمی‌کند؛ `closeEvent` اول `request_stop()` می‌خواهد و تا ۱۰ ثانیه منتظر تیک مانیتور می‌ماند؛ `atexit` هم برای خروج‌های بدون closeEvent تونل را می‌کشد؛ و در اجرای نصب‌شده، aether اول از کپیِ کنار exe (`{app}\vendor\aether`) برداشته می‌شود، نه از _MEI — پس حتی فرزندِ نشت‌کرده هم نمی‌تواند پاک شدن _MEI را بگیرد. سایفون کمند (والد متفاوت) هرگز لمس نمی‌شود.
+- The "Failed to remove temporary directory" warning when closing
+  3.4.14: after the Python process died, an orphaned aether (PID 11812)
+  and its Psiphon child (PID 6608) stayed alive and, because their
+  image was inside `_MEI000017982`, the bootloader could not delete the
+  temp folder (the Warning dialog stayed open; handle64 proved no other
+  file handle held _MEI, and killing the orphans freed the folder).
+  Causes: (1) `stop()` only fired taskkill and did not wait for death;
+  (2) the Psiphon child is not killed by taskkill /T (3.4.11 history);
+  (3) `stop()` did not tell a running ladder to stop, so the ladder
+  built a fresh aether after the kill; (4) the aether binary ran from
+  inside _MEI. Fix: `stop()` now requests a soft cancel, sets the
+  shutdown flag, waits for the process's real death, closes the stdout
+  pipe, kills our own Psiphon separately with its parent and settles
+  for up to 8 seconds (returning whether anything remains);
+  `run_attempt` does not spawn during shutdown and `ensure()` does not
+  start a new ladder; `closeEvent` first requests `request_stop()` and
+  waits up to 10 seconds for a monitor tick; `atexit` also kills the
+  tunnel on exits without closeEvent; and in the installed run, aether
+  is taken first from the copy beside the exe
+  (`{app}endorether`), not from _MEI — so even a leaked child
+  cannot block _MEI deletion. Kamand's Psiphon (a different parent) is
+  never touched.
 
 ## 3.4.14 (2026-12-11)
 
-- دو باگ که کاربر موقع تست 3.4.13 پیدا کرد: (۱) پنجره‌های CMD موقع باز شدن برنامه و موقع کار هی باز و بسته می‌شدند — هر ۶ فراخوانی `subprocess.run` در `tunnel.py` (powershell/tasklist در `_system_vpn_active`، taskkill در `_kill_proc` و `_reap_stale_psiphon`، powershell در `_list_psiphon_processes`، tasklist در `_parent_is_live_aether`) بدون `CREATE_NO_WINDOW` بودند؛ حالا همه از هلپر تازهٔ `_no_window_kwargs()` می‌گیرند (`_spawn_attempt` و `launch_key_page` از قبل داشتند). (۲) قرص وضعیت در شروع «اتصال مستقیم» می‌نوشت با اینکه هنوز تشخیص نداده بود — حالت اولیه و حالت `checking` حالا «در حال بررسی» است (رشتهٔ تازهٔ `tunnel_status_checking` + تیپ، فارسی و انگلیسی) و بعد از اولین تیک مانیتور وضعیت واقعی (مستقیم/تونل/امن) نشان داده می‌شود.
+- Two bugs the user found while testing 3.4.13: (1) CMD windows kept
+  opening and closing while the app opened and worked — all 6
+  `subprocess.run` calls in `tunnel.py` (powershell/tasklist in
+  `_system_vpn_active`, taskkill in `_kill_proc` and
+  `_reap_stale_psiphon`, powershell in `_list_psiphon_processes`,
+  tasklist in `_parent_is_live_aether`) lacked `CREATE_NO_WINDOW`; now
+  all take the new `_no_window_kwargs()` helper (`_spawn_attempt` and
+  `launch_key_page` already had it). (2) The status pill wrote "Direct
+  connection" at startup although nothing had been detected yet — the
+  initial state and the `checking` state are now "Checking" (the new
+  `tunnel_status_checking` string + tip, in Persian and English), and
+  after the first monitor tick the real state (direct/tunnel/secure) is
+  shown.
 
 ## 3.4.13 (2026-12-10)
 
-- OPS-13 (پروب 3.4.11): تونلِ صفحهٔ دریافت کلید برای موتورِ لوکال بالا نمی‌آمد — `ensure()` با `is_local` بی‌صدا برمی‌گشت و هیچ aetherای اسپاون نمی‌شد؛ صفحه در ۶۰۰ ثانیه باز نشد. تابع تازهٔ `key_page_tunnel_provider()` در `tunnel.py`: وقتی موتور لوکال است، تونلِ صفحهٔ کلید با Gemini (راه‌دور) ساخته و صحت‌سنجی می‌شود؛ صفحهٔ کلید همیشه راه‌دور است و تونل ارائه‌دهنده‌محور نیست. موتور راه‌دور بدون تغییر می‌ماند.
-- OPS-14 (پروب 3.4.11، از 3.4.12): پس از شکستِ کاملِ نردبان، مانیتور دوره‌ای ۱۲۰ ثانیه مکث می‌کند تا pill روی «اتصال امن نشد» بماند؛ تلاشِ صریحِ کاربر و ذخیرهٔ تازهٔ تنظیمات از مکث رد می‌شوند.
-
-
-All notable changes to this project are documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+- OPS-13 (3.4.11 probe): the key-page tunnel did not come up for a
+  local engine — `ensure()` returned silently with `is_local` and no
+  aether was spawned; the page did not open in 600 seconds. New
+  `key_page_tunnel_provider()` function in `tunnel.py`: when the engine
+  is local, the key-page tunnel is built and verified with Gemini
+  (remote); the key page is always remote and its tunnel is not
+  provider-based. A remote engine is unchanged.
+- OPS-14 (3.4.11 probe, from 3.4.12): after a full ladder failure, the
+  periodic monitor pauses 120 seconds so the pill stays on "Secure
+  connection failed"; an explicit user retry and a fresh settings save
+  bypass the pause.
 
 ## [3.4.12] - 2026-12-10
 
@@ -211,13 +634,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OPS-14 on the 3.4.11 probe failed on one assertion
   (`pill_state_consistent`): the failure dialog itself worked and
   the tunnel failed in 8.7 s (was 146.9 s), but the pill still
-  showed «در حال اتصال امن…» when sampled — the 45 s monitor tick
+  showed "Connecting securely..." when sampled — the 45 s monitor tick
   had already started a fresh ladder after the failure, so the
   pill was mid-retry instead of in a terminal state. Root cause:
   fail-fast (3.4.11) shortened the ladder from ~500 s to ~40 s,
   turning the monitor's retry into a hot loop. Now the periodic
   monitor waits 120 s after a full ladder failure before building
-  a new ladder, and the pill stays on «اتصال امن نشد» (retry
+  a new ladder, and the pill stays on "Secure connection failed" (retry
   button visible) during the wait. Explicit user actions bypass
   the wait: the retry button, the key page, translation, and any
   fresh settings save. A cancelled ladder sets no wait.

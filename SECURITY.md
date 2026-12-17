@@ -62,7 +62,11 @@ only this app's requests to your configured provider (and the
 "Get key" page window) when that provider is unreachable directly —
 for example where it is filtered or sanctioned. It can be set to
 Automatic (default), Always secure, or Always direct (fully off).
-Local servers always stay direct. The route is provided by the
+Local servers stay direct by default; an optional localhost setting,
+off unless you turn it on, can route a local service's own upstream
+traffic through the secure connection while the app itself still talks
+to localhost directly. No separate VPN is needed. The route is
+provided by the
 open-source Aether core with Psiphon as a fallback exit, bundled
 unmodified as a separate process; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). All network paths

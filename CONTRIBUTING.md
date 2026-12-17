@@ -33,6 +33,8 @@ Requirements: Windows + Python 3.11+ (key encryption uses Windows DPAPI). No API
 | UI & workers | `translator_app_v3.py` | PyQt6, `QThread` workers with signals — never block the GUI thread |
 | Core | `kaman_core.py` | No Qt imports. Config + DPAPI encryption, prompts, chunking, structure analysis, engines, job store, exporters — fully testable headlessly |
 | Secure connection | `tunnel.py` | Optional route for this app's own provider requests only; this is a translation app, not a VPN |
+| Local services | `local_router.py`, `psiphon_servers.py` | Optional localhost routing (off by default) and the signed Psiphon server list |
+| Core updates | `updater.py`, `scripts/fetch_aether.py` | Verified Aether/Psiphon core updates; bundled cores stay unmodified |
 | Tests | `tests/` | Offline suite (fake engines, temporary profiles) |
 
 Long operations always run in a worker thread; the UI only reacts to signals.
