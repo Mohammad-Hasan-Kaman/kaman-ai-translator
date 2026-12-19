@@ -13,7 +13,7 @@ code is licensed under the GNU General Public License v3.0 (see `LICENSE`).
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
 - **Repository:** https://github.com/CluvexStudio/Aether
 - **Version used:** v2.5.0 (`aether.exe`, SHA-256 `c6d9c4d02a753360213726d200104216079729b46751f512c52559c131cd8cd0`)
-- **Used for:** the built-in secure-connection tunnel core (automatic WARP route) that lets the translator reach AI providers which are filtered or sanctioned in the user's country, with no VPN.
+- **Used for:** the built-in secure-connection tunnel core (automatic WARP route) that lets the translator reach AI providers which are filtered or sanctioned in the user's country, with no separate VPN needed.
 - **Modifications:** none (the official release binary is used unmodified and executed as an external process; it talks to the app only through a localhost socket).
 - **Corresponding source:** the complete corresponding source for this version is available at https://github.com/CluvexStudio/Aether (release v2.5.0). The full license text is reproduced below and also ships in the installer under `LICENSES/aether-LICENSE.txt`.
 
@@ -59,7 +59,7 @@ of this app is published in this repository under GPL-3.0.
 ### Pillow — Pillow contributors
 - **License:** MIT-CMU (HPND-style permissive license)
 - **Repository:** https://github.com/python-pillow/Pillow
-- **Used for:** image handling for scanned pages.
+- **Used for:** generating small user-interface control images at runtime.
 - **Modifications:** none.
 
 ### Google Gen AI SDK (google-genai) — Google

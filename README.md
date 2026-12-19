@@ -27,7 +27,7 @@ quota stop without losing work.
 - Website: [mhkaman.com](https://mhkaman.com)
 - Download: the Windows installer attached to the
   [latest release](../../releases/latest) — the installer is the only
-  file you need, and the only executable published with each release.
+  file you need; current releases publish only that installer.
 
 > **Please read before you start:** this app has no account system and
 > no server of its own. You bring your own API key from Gemini,
@@ -54,17 +54,25 @@ quota stop without losing work.
   one-by-one behaviour. If the secure connection drops mid-book, it
   rebuilds itself and the same page continues instead of the run
   failing.
-- Scanned or corrupted PDF pages fall back to image reading. EPUB books
-  use their native text layer. Truly blank pages are never sent, so
-  they never cost a request.
+- Scanned or corrupted PDF pages fall back to image reading (the
+  chosen model must be able to read images). For EPUB books the
+  rendered text is used, with the book's native XHTML text as a
+  fallback when the rendered extraction is poor. Truly blank pages
+  are never sent, so they never cost a request.
 
 ### Quality pipeline
 
-- **Maximum-quality mode (default):** a draft pass plus a review pass
-  with the same model. **Fast mode** uses one request per section and
-  takes roughly half the time.
-- Book-wide glossary and name consistency, a per-book structure
-  template (headings and recurring labels), omission/addition checks,
+- **Maximum-quality mode (default):** a draft pass, then deterministic
+  checks; only sections those checks flag get a targeted review pass
+  with the same model, so a clean section costs no second request.
+  **Fast mode** usually uses one request per section, but some
+  directions (Arabic/French targets and a few measured-weak ones) add
+  a targeted agreement/pronoun repair request. Request counts
+  therefore vary by book and direction; maximum-quality mode is not
+  simply twice fast mode.
+- With structure analysis on: a book-wide glossary and name
+  consistency and a per-book structure template (headings and
+  recurring labels). Omission/addition checks,
   and footnote-marker and negation preservation in every direction.
 - Clean final text: no raw Markdown markers, footnotes separated,
   sorted and placed at the end of the page, headings kept at the
@@ -81,7 +89,10 @@ quota stop without losing work.
   LM Studio, which keeps translation fully on your own machine.
 - Each engine keeps its own base URL, API key and model. Switching
   engines never mixes one engine's values into another.
-- A built-in **Test connection** sends one request, shows a live
+- A built-in **Test connection** normally sends one request (a busy
+  Gemini model may be retried on the fallback chain below, and a
+  blank OpenAI-compatible model field first asks the server for its
+  model list), shows a live
   elapsed counter, can be cancelled, and reports plainly which model
   actually answered. Server errors are shown as short, clear messages
   in your interface language — never as raw server text.
@@ -100,8 +111,9 @@ quota stop without losing work.
   and left-to-right layout in each. Themes: System / Dark / Light.
 - Settings in four tabs; resetting settings to defaults keeps your
   keys.
-- Export a page as TXT, the whole book as Markdown, or a complete
-  HTML book with page images (open it in a browser and print to PDF).
+- Export a page as TXT, the translated pages as Markdown, or a
+  complete HTML book of the translated pages with page images (open
+  it in a browser and print to PDF).
 - A per-page "Reviewed" mark, so you can track your own quality check.
 
 ## Your API key and your sign-in
@@ -115,7 +127,10 @@ Google/Anthropic sign-in goes.
   `%APPDATA%\kaman-ai-translator\`. Settings shows that exact folder
   and can open it for you. The key is never in the source code, never
   in a release, and never sent to the author — there is no author
-  server to send it to, and the app contains no telemetry.
+  server to send it to, and the app contains no telemetry. (If
+  Windows DPAPI itself fails, the app falls back to clearly labelled
+  base64 storage and logs the failure in `encrypt_fallback.log` in
+  that folder; delete and re-enter the key if you ever see that log.)
 - **The key is sent only to the provider you configured**, as part of
   the translation requests you start. If you use a local server
   (Ollama / LM Studio), requests — and the placeholder key those
@@ -133,8 +148,9 @@ Google/Anthropic sign-in goes.
   Google or Anthropic password; you sign in on the provider's page,
   and the app only receives the key you paste back into Settings.
 - **The separate browser window:** when the key page is opened through
-  the app's secure connection (below), Chrome/Edge use a separate
-  window with a dedicated browser profile, so that sign-in is kept
+  the app's secure connection (below) and your default browser is
+  Chromium-based (Chrome, Edge, Brave, Opera or Vivaldi), it uses a
+  separate window with a dedicated browser profile, so that sign-in is kept
   apart from your everyday browsing and is still there next time. You
   can clear those sign-ins at any time from Settings → Advanced. You
   can also skip this entirely: create the key in your normal browser
@@ -153,16 +169,28 @@ whole computer, your browser, or any other program anywhere.
 Some users cannot reach Gemini or Claude directly from their own
 connection because the provider is filtered or sanctioned in their
 country. For that case the app includes an optional built-in secure
-connection, used **only for this app's own requests to the provider
-you configured** (and for the "Get key" page window described above):
+connection, used **only for this app's own traffic**: requests to the
+provider you configured, the "Get key" page window described above,
+short connectivity/exit checks while the route is being verified, and
+— only when you press it in Settings → Advanced — the manual update
+check/download for the bundled Aether core and Psiphon server list
+(from their official GitHub/S3 locations, verified before use). No
+book text or API key is sent in those checks or downloads:
 
 - **Automatic (default):** your own connection is tried first; the
   secure route opens only when the provider is actually unreachable.
-  Local servers stay direct by default; an optional localhost setting, off unless you turn it on, can route a local service's own upstream traffic through the secure connection while the app itself still talks to localhost directly.
+  Local servers stay direct by default. An optional "Tunnel for
+  localhost" setting, off unless you turn it on, keeps the tunnel up
+  for a local engine and re-launches the local 9Router service (if
+  present) through it so 9Router's own upstream traffic uses the
+  secure connection, while the app itself still talks to localhost
+  directly; it does not reroute arbitrary local services such as
+  Ollama or LM Studio.
 - **Always secure / Always direct:** you can force either behaviour.
   With "Always direct" the secure connection stays fully off.
 - The header badge always shows the real current route in plain words
-  (Direct / Secure connection / Connecting… / Offline). If the secure
+  (Direct / Secure connection / Connecting… / Secure connection
+  failed / Offline). If the secure
   route cannot come up, the app falls back to a direct connection and
   says so — never silently.
 - The secure route is provided by the open-source **Aether** core
@@ -171,8 +199,10 @@ you configured** (and for the "Get key" page window described above):
   app, and fully independent of any other program on your computer.
   See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for licenses
   and source links.
-- All network paths enforce TLS 1.2 or newer with certificate and
-  hostname verification.
+- Remote network paths enforce TLS 1.2 or newer with certificate and
+  hostname verification. A local server you point the app at over
+  plain `http://localhost` stays plain HTTP on your own machine, as
+  those servers expect.
 
 If your provider is reachable directly, you never need this feature,
 and you can leave it off.
@@ -196,7 +226,7 @@ interface is available in Persian, English and Arabic.
 
 1. Download `kaman-ai-translator-<version>-setup.exe` from the
    [latest release](../../releases/latest). The installer is the only
-   asset published with each release; do not download executables
+   asset published with the current release; do not download executables
    claiming to be this app from anywhere else.
 2. Run it. No Python is required. Installing over a previous version
    keeps your settings, keys and saved translations.
@@ -222,8 +252,12 @@ OpenAI-compatible engine with base URL `http://localhost:11434/v1`
 (Ollama) or `http://localhost:1234/v1` (LM Studio). The API key field
 can hold any non-empty placeholder for these two servers, because by
 default they do not check it locally; servers that enforce their own
-key need the real key they issued. Leave the model blank to use the
-first chat model the server advertises, or enter an exact model id.
+key need the real key they issued. Leave the model blank and the app
+asks the server for its model list: it picks the first explicitly
+chat-capable model when the server reports capabilities, otherwise
+the first advertised model. Or enter an exact model id. Scanned-page
+image reading needs a vision-capable model; a text-only local model
+cannot read scanned pages.
 For Ollama, raise the context window (for example
 `OLLAMA_CONTEXT_LENGTH=16384`) so long book sections are not silently
 truncated.
@@ -232,12 +266,16 @@ truncated.
 
 - Output quality, speed and cost depend on the provider, model, plan
   and current load you connect to. A busy, rate-limited or small model
-  can produce weaker or incomplete output; when a fallback model
-  answers instead of the one you picked, the connection test tells
-  you. Always review important translations.
+  can produce weaker or incomplete output. Gemini only: if the chosen
+  Gemini model is busy, the app may continue on a fallback Gemini
+  model — that option is **on by default** in Settings (turn it off
+  to use only the model you picked) and is always reported to you,
+  including in the connection test. Always review important
+  translations.
 - Whole-book translation of a long book uses many requests. Watch your
-  provider quota and balance; maximum-quality mode uses roughly twice
-  the requests of fast mode.
+  provider quota and balance; the exact count varies with the book,
+  the direction and how many sections the quality checks flag (the
+  live per-page request count is shown while translating).
 - Only translate books you have the right to translate, and follow
   your provider's terms of service and region rules.
 - Windows only. The interface languages are Persian, English and
@@ -258,17 +296,25 @@ truncated.
 
 ## Building from source
 
+On Windows with Python 3.11 or newer:
+
 ```bash
 git clone https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator.git
 cd kaman-ai-translator
 pip install -r requirements.txt
+python scripts/fetch_aether.py
 python translator_app_v3.py
 ```
 
-The Windows installer is built with PyInstaller and Inno Setup from
-this source; the bundled Aether/Psiphon binaries are the official,
-unmodified releases of those projects (see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+`fetch_aether.py` downloads the official Aether core (with Psiphon)
+into `vendor/` and verifies its SHA-256; without it the app still
+runs, but the built-in secure connection has no core to start. The
+published Windows installer is built from this source with PyInstaller
+and Inno Setup (`kaman-ai-translator.iss`); the PyInstaller packaging
+step itself is not scripted in this repository, so building the exact
+published installer from a fresh clone takes some manual setup. The
+bundled Aether/Psiphon binaries are the official, unmodified releases
+of those projects (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## License
 

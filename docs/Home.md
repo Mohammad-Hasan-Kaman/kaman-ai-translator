@@ -9,6 +9,6 @@ The interface itself is available in three languages — Persian, English and Ar
 - [Privacy and security](Privacy-and-Security)
 - [Troubleshooting](Troubleshooting)
 
-Download the Windows installer from the [latest release](https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator/releases/latest). The installer is the only asset published with each release.
+Download the Windows installer from the [latest release](https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator/releases/latest). The installer is the only asset published with the current release.
 
-No separate VPN is needed: if your provider is filtered or sanctioned on your connection, the app's optional built-in secure connection reaches it for you, used only for this app's own provider requests; if your provider is reachable directly, it stays off. This is a book-translation app, not a VPN. See the [README](https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator#readme) for the full feature list and honest limits.
+No separate VPN is needed: if your provider is filtered or sanctioned on your connection, the app's optional built-in secure connection reaches it for you, used only for this app's own traffic (provider requests, the "Get key" window, route checks, and the manual core update in Settings); if your provider is reachable directly, it stays off. This is a book-translation app, not a VPN. See the [README](https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator#readme) for the full feature list and honest limits.

@@ -2,7 +2,7 @@
 
 Thanks for investing your time in this project — contributions of any size are welcome and credited.
 
-The interface speaks Persian, English and Arabic with correct right-to-left and left-to-right layout in each, while all code, documentation and communication happen in English.
+The interface speaks Persian, English and Arabic with correct right-to-left and left-to-right layout in each. Documentation and communication happen in English; much of the existing code is commented in Persian.
 
 ## Ways to help
 
@@ -48,7 +48,7 @@ Long operations always run in a worker thread; the UI only reacts to signals.
 
 ## Conventions
 
-- English everywhere in code: comments, docstrings, identifiers, commit messages, docs.
+- English in identifiers, commit messages and docs. Existing code comments are largely Persian; match the file you are editing.
 - No Qt in `kaman_core.py`.
 - Errors shown to the user are plain and actionable in the interface language, never raw server text and never containing secrets.
 - API keys stay on the user's PC, encrypted with Windows DPAPI, and are sent only to the provider the user configured. See `SECURITY.md`.

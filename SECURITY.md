@@ -15,6 +15,10 @@ provider you configure yourself.
   Anthropic, or your OpenAI-compatible server), as part of requests
   you start. With a local server such as Ollama or LM Studio, nothing
   leaves your machine.
+- If Windows DPAPI itself fails, the app falls back to clearly
+  labelled base64 storage and records the failure (without the key)
+  in `encrypt_fallback.log` in the config folder; if you ever see
+  that log, delete and re-enter the key.
 - Your key is never in the source code, a release, or a log. If you
   ever find one in this repository, treat it as a security bug and
   report it privately (below) — and if it is your key, revoke it on
@@ -28,8 +32,10 @@ provider you configure yourself.
 - The app never sees, asks for, or stores your Google or Anthropic
   password. You sign in on the provider's page and paste the created
   key back into Settings yourself.
-- When the page opens through the app's secure connection, Chrome/Edge
-  use a separate window with a dedicated browser profile. That
+- When the page opens through the app's secure connection and your
+  default browser is Chromium-based (Chrome, Edge, Brave, Opera or
+  Vivaldi), it uses a separate window with a dedicated browser
+  profile. That
   sign-in persists for next time, stays apart from your everyday
   browsing, and can be cleared at any time in Settings → Advanced.
 - Prefer your normal browser? Create the key there and paste it in.
@@ -41,12 +47,13 @@ provider you configure yourself.
   issues, screenshots, or third-party websites. Anyone holding it can
   spend your quota or balance.
 - Download the installer only from this repository's releases page.
-  Each release publishes exactly one asset, the Windows installer
+  The current release publishes exactly one asset, the Windows installer
   (`kaman-ai-translator-<version>-setup.exe`). The installer is not
   code-signed, so Windows SmartScreen may warn; only proceed for a
   file you downloaded from the official release.
-- Watch quota and cost: whole-book translation uses many requests,
-  maximum-quality mode roughly doubles them, and Claude is a paid API.
+- Watch quota and cost: whole-book translation uses many requests
+  (the exact count varies with the book, direction and quality
+  checks), and Claude is a paid API.
   The app stops on quota errors instead of retrying, shows the live
   request count, and asks before a long Claude run estimated at about
   $1 or more — but your provider account is still yours to monitor.
@@ -58,19 +65,28 @@ provider you configure yourself.
 
 This is a translation app, not a VPN: it never routes your whole
 computer or other programs. The optional secure connection carries
-only this app's requests to your configured provider (and the
-"Get key" page window) when that provider is unreachable directly —
+only this app's own traffic: requests to your configured provider,
+the "Get key" page window, short connectivity/exit checks while the
+route is verified, and — only when you press it in Settings →
+Advanced — the manual update check/download for the bundled Aether
+core and Psiphon server list from their official GitHub/S3 locations,
+verified before use. No book text or API key is sent in those checks
+or downloads. It is used when that provider is unreachable directly —
 for example where it is filtered or sanctioned. It can be set to
 Automatic (default), Always secure, or Always direct (fully off).
-Local servers stay direct by default; an optional localhost setting,
-off unless you turn it on, can route a local service's own upstream
-traffic through the secure connection while the app itself still talks
-to localhost directly. No separate VPN is needed. The route is
+Local servers stay direct by default; an optional "Tunnel for
+localhost" setting, off unless you turn it on, keeps the tunnel up
+for a local engine and re-launches the local 9Router service (if
+present) through it, while the app itself still talks to localhost
+directly. It does not reroute arbitrary local services such as Ollama
+or LM Studio. No separate VPN is needed. The route is
 provided by the
 open-source Aether core with Psiphon as a fallback exit, bundled
 unmodified as a separate process; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). All network paths
-enforce TLS 1.2+ with certificate and hostname verification, and the
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Remote network
+paths enforce TLS 1.2+ with certificate and hostname verification
+(a local server you configure over plain `http://localhost` stays
+plain HTTP on your own machine), and the
 header badge always shows the real current route.
 
 ## Reporting a problem
