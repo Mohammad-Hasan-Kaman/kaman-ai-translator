@@ -2,7 +2,7 @@
 
 <h2 align="center">Telegram channel: <a href="https://t.me/mohaka_programmer">@mohaka_programmer</a></h2>
 
-<p align="center"><strong>Persian user guide:</strong> a Persian guide to using this app is posted on the <a href="https://t.me/mohaka_programmer">Telegram channel</a> — visit the channel to download it.</p>
+<p align="center"><strong>Video tutorial (Persian):</strong> <a href="https://youtu.be/7-6mN4oFBtQ">Watch on YouTube</a> · <strong>Persian tutorial on Telegram:</strong> <a href="https://t.me/mohaka_programmer/358">channel post</a></p>
 
 # Kaman AI Translator
 
